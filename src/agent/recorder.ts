@@ -1,0 +1,691 @@
+// Recording: what the person does in this version (trusted events only) becomes a Step addressed
+// by an anchor — the sensors of this file. When it goes to the portal, with the requests it
+// started and the navigation it caused, is the action's window (action-window.ts).
+// Synthetic events of a performed step are untrusted, so they are never recorded back: no loop.
+// Typing into what the page draws itself (an editable block, an editor's hidden field) is carried as keys, not a value.
+// What the engine cannot carry over (drag, the app's own context menu) is said as «unrepeated» instead of vanishing.
+import type { Anchor, AnchorFit } from "../compare/anchor.js";
+import type { AgentConfig, AgentMessage } from "../compare/protocol.js";
+import { EDIT_KEYS, type EnterDid, STEP_KEYS, type Step, type TypedKey } from "../compare/steps.js";
+import { ENTER_CLICK_MS, SAY_MS, SCROLL_BY_HAND_MS, TYPING_MS } from "../text/rules.js";
+import { type ActionWindow, type Aim, type Press, placeIn } from "./action-window.js";
+import { OVERLAY_ID } from "./capture.js";
+import {
+  closestOf,
+  drawnText,
+  eventElement,
+  type Field,
+  fieldValue,
+  inShadow,
+  isButtonInput,
+  isField,
+  isToggle,
+  offsetIn,
+  pickedOf,
+  submitsOnEnter,
+} from "./dom.js";
+import { tagOf } from "./own-dom.js";
+import type { Page } from "./page.js";
+import {
+  clickShare,
+  keysAfter,
+  recordedUntargeted,
+  sameOriginPath,
+  secretField,
+  unstableClick,
+  unstableInput,
+} from "./step-rules.js";
+
+/** What a key, a paste or a drop puts into an editable element as text. */
+const TEXT_INPUTS = new Set([
+  "insertText",
+  "insertReplacementText",
+  "insertFromPaste",
+  "insertFromDrop",
+  "insertFromYank",
+]);
+
+/**
+ * Keys typed into an editor settle into their step after this pause — far shorter than a field's `TYPING_MS`: the other
+ * version types them a moment behind the person, not a third of a second, so a page that reacts to typing for a while (an
+ * editor's chrome hiding as you type) is in the same phase in both when the states are compared. Runs of keys into
+ * one editor join into one step of the trail (`pushStep`).
+ */
+const KEYS_SETTLE_MS = 80;
+
+/** How far the pointer may go between press and release and still be a press, not a drag (px). */
+const PRESS_SLOP_PX = 5;
+/** The browser's click on what a drag began and ended in comes in the same task as its release; this is plenty. */
+const DRAG_CLICK_MS = 100;
+
+/** Keys that scroll what has the focus. */
+const SCROLL_KEYS = new Set([" ", "PageUp", "PageDown", "Home", "End", "ArrowUp", "ArrowDown"]);
+
+export interface RecorderHost {
+  cfg: AgentConfig;
+  post(msg: AgentMessage): void;
+  page: Page;
+  /** Where a made step goes: its window collects what it set off, then reports it. */
+  actionWindow: ActionWindow;
+  /** A step is being performed: its synthetic events are not the person's. */
+  performing(): boolean;
+}
+
+/** The element the person meant, its anchor, and where the portal can find it. */
+interface Target extends Aim {
+  anchor: Anchor;
+}
+
+/** A press of the person's: its target as it was then, where (viewport) and when (performance.now). */
+interface Pressed {
+  t: Target;
+  el: Element;
+  x: number;
+  y: number;
+  since: number;
+  /** The page's content at the press, before its handlers ran: the click's «before» (ActionWindow). */
+  content: string;
+}
+
+/** Our own overlay (the highlight): nothing of the person's happens on it. */
+const ours = (el: Element | null) => el !== null && closestOf(el, `#${OVERLAY_ID}`) !== null;
+
+/** Enter's held step while the browser shows its outcome (`Recorder.enterOutcome`). */
+interface EnterOutcome {
+  form: HTMLFormElement | null;
+  did: EnterDid | null;
+  finish: () => void;
+}
+
+/** The form a control belongs to — `form=` too — else the one around the element. */
+const formOf = (el: Element): HTMLFormElement | null =>
+  (el instanceof HTMLButtonElement || el instanceof HTMLInputElement ? el.form : null) ??
+  (closestOf(el, "form") as HTMLFormElement | null);
+
+/**
+ * A click's number in a quick series of the pointer (`Step` click `count`): 2 and 3 — a double and a triple click's
+ * last one; a single click and a key's click (`detail` 0) — none.
+ */
+const countOf = (e: MouseEvent): number | undefined =>
+  e.detail >= 2 ? Math.min(e.detail, 3) : undefined;
+
+export class Recorder {
+  private typing = new Map<Field, number>();
+  /**
+   * What the person's keys have put in each field (`keysAfter`), `shown` — the field when the last step of it was made, or
+   * null while keys are coming: a field that holds anything else by the next key was refilled by the page.
+   */
+  private typed = new WeakMap<Field, { keys: string; shown: string | null }>();
+  /** Each field as it was before the key on its way. */
+  private beforeKey = new WeakMap<Field, string>();
+  /** Containers being scrolled by the person: each settles into one scroll step. */
+  private scrolling = new Map<Element, number>();
+  /** When the person last wheeled, touched or pressed a scroll key here. */
+  private lastHand = -Infinity;
+  /** Enter in a field of this form was just recorded: the browser's own click on its submit follows. */
+  private entered: { form: HTMLFormElement; at: number } | null = null;
+  /**
+   * Enter's step, held until the browser has shown what it made of the
+   * key — the click on a submit button, the form submitted without one (or its fields found invalid), or nothing.
+   * `did` null — the button cannot be named: the step goes without an outcome, the other version follows the rule.
+   */
+  private enterOutcome: EnterOutcome | null = null;
+  /** When each unrepeatable kind was last said. */
+  private said = new Map<string, number>();
+  /**
+   * Keys typed into an element whose text the page draws itself, not reported yet: they settle into one `keys` step, as
+   * typing into a field settles into its value.
+   */
+  private keyed: { el: Element; keys: TypedKey[]; timer: number } | null = null;
+  /** The person's press (pointerdown) whose click has not come: its target as it was then, where and when. */
+  private pressed: Pressed | null = null;
+  /** When a drag step was made: the browser's click that may follow it is part of it. */
+  private draggedAt = -Infinity;
+
+  constructor(private host: RecorderHost) {
+    this.listen();
+  }
+
+  /** The person is typing, and the step it makes is not reported yet. */
+  get typingNow(): boolean {
+    return this.typing.size > 0 || this.keyed !== null;
+  }
+
+  /** A key typed into an element whose text the page draws itself: text runs together, an editing key stands alone. */
+  private keyInto(el: Element, k: TypedKey) {
+    if (this.keyed && this.keyed.el !== el) this.flushKeys();
+    if (!this.keyed) {
+      // The first key is the person's next action: the click before it is judged by what it did until now.
+      this.host.actionWindow.cut();
+      this.keyed = { el, keys: [], timer: 0 };
+    }
+    const now = this.keyed;
+    const last = now.keys.at(-1);
+    if ("text" in k && last && "text" in last) last.text += k.text;
+    else now.keys.push({ ...k });
+    clearTimeout(now.timer);
+    now.timer = window.setTimeout(() => this.flushKeys(), KEYS_SETTLE_MS);
+  }
+
+  /** The keys typed so far become their step — before any other step: a click may move the caret they were typed at. */
+  private flushKeys() {
+    const k = this.keyed;
+    if (!k) return;
+    this.keyed = null;
+    clearTimeout(k.timer);
+    const t = k.keys.length ? this.targetOf(k.el) : null;
+    if (!t) return;
+    this.host.actionWindow.emit(
+      { type: "keys", target: t.anchor, keys: k.keys },
+      t,
+      unstableClick(t.fit),
+    );
+  }
+
+  private onLoginPage() {
+    const l = this.host.cfg.login;
+    return !!l && location.pathname === l.path;
+  }
+
+  /**
+   * The element the person meant: the nearest one the page's newest capture keeps, and its
+   * anchor. `at` is where the portal can find it: its node in the published snapshot, or null
+   * when the element is newer than that (a dialog that opened a moment ago).
+   */
+  private targetOf(el: Element): Target | null {
+    const { page } = this.host;
+    const now = page.fresh();
+    const i = now.meaningfulNodeOf(el);
+    if (i === undefined) return null;
+    const target = now.refs[i] as Element;
+    const anchor = now.anchors.anchorOf(i);
+    const fit: AnchorFit = anchor.nth !== undefined ? "path" : "key";
+    return { anchor, fit, el: target, at: placeIn(page, target, false) };
+  }
+
+  /**
+   * The click step on the element the person meant. `el` — the element under the pointer; `pointed` — a press of the
+   * pointer at (x, y), not a key's click: where in the element it was is kept.
+   */
+  private clickStep(
+    t: Target,
+    el: Element,
+    x: number,
+    y: number,
+    pointed: boolean,
+    pressed?: Press,
+    count?: number,
+  ) {
+    // Fields record their value, not the click that focused or toggled them; an input that is a button is clicked.
+    if (
+      (isField(t.el) && !isButtonInput(t.el)) ||
+      (t.el instanceof HTMLLabelElement && t.el.control && isToggle(t.el.control))
+    )
+      return;
+    const at = clickShare(x, y, t.el.getBoundingClientRect());
+    // A plain link the app leaves to the browser loads a new page: where to is known now.
+    const link = closestOf(el, "a[href]");
+    const leaving =
+      link instanceof HTMLAnchorElement && (!link.target || link.target === "_self")
+        ? sameOriginPath(link.href, location.href)
+        : null;
+    this.host.actionWindow.emit(
+      {
+        type: "click",
+        target: t.anchor,
+        ...(at && pointed ? { at } : {}),
+        ...(count ? { count } : {}),
+      },
+      t,
+      unstableClick(t.fit),
+      leaving,
+      false,
+      pressed,
+    );
+  }
+
+  /**
+   * The pointer was pressed, moved and let go at (x, y). A drag the page drew as it went (its markup changed since the
+   * press) is a step: from the pressed element to what is under the release — not the element dragged along under the
+   * pointer. A drag that changed nothing (text selected) is no step.
+   */
+  private dragged(p: Pressed, x: number, y: number) {
+    if (this.host.page.lastChange < p.since) return;
+    // What the page drew for the drag (a proxy under the pointer, a placeholder) is not where it went: the other version
+    // has none of it until its own drag — golden-layout's proxy stood there, and the repeat waited for it in vain.
+    const born = this.bornDuringPress();
+    const over = document.elementsFromPoint(x, y).filter((el) => !ours(el) && !born(el));
+    const drop = over.find((el) => !p.t.el.contains(el) && !p.el.contains(el)) ?? over[0];
+    const to = drop ? this.targetOf(drop) : null;
+    if (!to) return;
+    this.flushKeys();
+    this.draggedAt = performance.now();
+    const at = clickShare(p.x, p.y, p.t.el.getBoundingClientRect());
+    const toAt = clickShare(x, y, to.el.getBoundingClientRect());
+    this.host.actionWindow.emit(
+      {
+        type: "drag",
+        target: p.t.anchor,
+        ...(at ? { at } : {}),
+        to: to.anchor,
+        ...(toAt ? { toAt } : {}),
+      },
+      p.t,
+      unstableClick(p.t.fit),
+    );
+  }
+
+  /** Elements added to the page since the press began (`watchBorn`), and the observer that collects them. */
+  private born = new WeakSet<Node>();
+  private bornWatch: MutationObserver | null = null;
+
+  /** From this press on, what the page adds is noted: it is the drag's own drawing, not a place on the page. */
+  private watchBorn() {
+    this.bornWatch?.disconnect();
+    this.born = new WeakSet();
+    this.bornWatch = new MutationObserver((records) => this.noteBorn(records));
+    this.bornWatch.observe(document.documentElement, { childList: true, subtree: true });
+  }
+
+  private noteBorn(records: MutationRecord[]) {
+    for (const r of records) for (const n of r.addedNodes) this.born.add(n);
+  }
+
+  /** Whether an element, or what it is in, was added since the press; the watch ends here. */
+  private bornDuringPress(): (el: Element) => boolean {
+    if (this.bornWatch) this.noteBorn(this.bornWatch.takeRecords());
+    this.bornWatch?.disconnect();
+    this.bornWatch = null;
+    const born = this.born;
+    return (el) => {
+      for (let x: Node | null = el; x; x = x.parentNode) if (born.has(x)) return true;
+      return false;
+    };
+  }
+
+  /** Something the engine does not carry over happened here: said once a while, not per event. */
+  private unrepeated(what: string) {
+    const now = performance.now();
+    if (now - (this.said.get(what) ?? -Infinity) < SAY_MS) return;
+    this.said.set(what, now);
+    this.host.post({ type: "unrepeated", what });
+  }
+
+  /** A container settled after the person scrolled it: a scroll step by the element at its top. */
+  private scrolled(box: Element) {
+    this.scrolling.delete(box);
+    if (!box.isConnected) return;
+    const r = box.getBoundingClientRect();
+    // Inside a web component the document names the component's host there: ask the box's own root.
+    const root = box.getRootNode();
+    const tree = root instanceof ShadowRoot ? root : document;
+    for (const dy of [4, 16, 40]) {
+      const hit = tree.elementFromPoint(r.left + r.width / 2, r.top + box.clientTop + dy);
+      if (!hit || hit === box || !box.contains(hit)) continue;
+      const t = this.targetOf(hit);
+      if (!t || t.el === box || !box.contains(t.el)) continue;
+      const offset = Math.round(offsetIn(t.el, box));
+      this.host.actionWindow.emit(
+        { type: "scroll", target: t.anchor, offset },
+        t,
+        unstableClick(t.fit),
+      );
+      return;
+    }
+  }
+
+  private listen() {
+    // Events are read by `eventElement`: inside an open web component their `target` is its host.
+    const skip = (e: Event) =>
+      !e.isTrusted || this.host.performing() || this.onLoginPage() || ours(eventElement(e));
+
+    addEventListener(
+      "click",
+      (e) => {
+        const el = eventElement(e);
+        if (skip(e) || !el) return;
+        // The browser's click on what a drag began and ended in: the drag is the step, already made.
+        if (performance.now() - this.draggedAt < DRAG_CLICK_MS) {
+          this.draggedAt = -Infinity;
+          return;
+        }
+        this.flushKeys();
+        // Enter in a field submitted the form, and the browser clicks its submit button for it:
+        // that click is the same submission, already recorded as the input with Enter — its outcome.
+        const entered = this.entered;
+        this.entered = null;
+        const owner = formOf(el);
+        if (
+          entered &&
+          e.detail === 0 &&
+          performance.now() - entered.at < ENTER_CLICK_MS &&
+          owner === entered.form
+        ) {
+          const out = this.enterOutcome;
+          if (out && out.form === owner && out.did === "keys") {
+            const button = this.targetOf(el);
+            out.did = button ? { click: button.anchor } : null;
+          }
+          return;
+        }
+        // The press it came of, when the pointer made it here: its window opens there.
+        const press = e.detail > 0 ? this.pressed : null;
+        this.pressed = null;
+        // The click went to an ancestor of what was pressed: the release came over something else (a menu the press
+        // opened in a layer of its own, a body the page made deaf to the pointer), and the browser clicks what both have
+        // in common — `html` itself. The person pressed the button: the step is its click at the press
+        // («click html» at a share of the whole document missed the button in a longer branch).
+        if (press && el !== press.el && el.contains(press.el)) {
+          this.clickStep(press.t, press.el, press.x, press.y, true, press, countOf(e));
+          return;
+        }
+        const t = this.targetOf(el);
+        if (t)
+          this.clickStep(t, el, e.clientX, e.clientY, e.detail > 0, press ?? undefined, countOf(e));
+      },
+      true,
+    );
+    // A press whose click never comes: the page redrew what was under the pointer on its mousedown (an editor's line, a
+    // card), and the browser sends no click to an element gone between the press and the release. The person pressed
+    // it: a click on what was there at the press (F2: the editor's caret and focus stayed in one version).
+    addEventListener(
+      "pointerdown",
+      (e) => {
+        this.pressed = null;
+        const el = eventElement(e);
+        if (skip(e) || !el || e.button !== 0 || !e.isPrimary) return;
+        // A field records its value, not its press: no target to take for it.
+        if (isField(el) && !isButtonInput(el)) return;
+        const t = this.targetOf(el);
+        if (t) {
+          const since = performance.now();
+          const content = this.host.page.fresh().hash;
+          this.pressed = { t, el, x: e.clientX, y: e.clientY, since, content };
+          this.watchBorn();
+        }
+      },
+      { capture: true, passive: true },
+    );
+    addEventListener(
+      "pointercancel",
+      () => {
+        this.pressed = null;
+        this.bornDuringPress();
+      },
+      { capture: true, passive: true },
+    );
+    addEventListener(
+      "pointerup",
+      (e) => {
+        const p = this.pressed;
+        if (!p || !e.isTrusted || !e.isPrimary) return;
+        // A click follows in the same task; a pointer that went far is a drag, not a press.
+        if (Math.hypot(e.clientX - p.x, e.clientY - p.y) > PRESS_SLOP_PX) {
+          this.pressed = null;
+          this.dragged(p, e.clientX, e.clientY);
+          return;
+        }
+        // A press, not a drag: what the page adds now is no drag's drawing.
+        this.bornDuringPress();
+        setTimeout(() => {
+          if (this.pressed !== p) return;
+          this.pressed = null;
+          this.flushKeys();
+          this.clickStep(p.t, p.el, p.x, p.y, true, p);
+        }, 0);
+      },
+      { capture: true, passive: true },
+    );
+
+    /** The field's step; with Enter — held, and the function that tells it with the key's outcome. */
+    const commit = (el: Field, enter = false): ((did: EnterDid | null) => void) | null => {
+      this.flushKeys();
+      clearTimeout(this.typing.get(el));
+      this.typing.delete(el);
+      const t = this.targetOf(el);
+      if (!t) return null;
+      const secret =
+        !(el instanceof HTMLSelectElement) &&
+        secretField({
+          type: el.type,
+          name: el.name,
+          autocomplete: el.getAttribute("autocomplete") ?? "",
+        });
+      const value = secret ? "" : fieldValue(el);
+      const picked = pickedOf(el);
+      const typed = this.typed.get(el);
+      if (typed) typed.shown = el.value;
+      const step: Step = {
+        type: "input",
+        target: t.anchor,
+        value,
+        ...(!secret && typed && typed.keys !== value ? { typed: typed.keys } : {}),
+        ...(enter ? { enter: true as const } : {}),
+        ...(secret ? { secret: true as const } : {}),
+        ...(picked ? { picked } : {}),
+      };
+      const tell = this.host.actionWindow.emit(
+        step,
+        t,
+        unstableInput(secret, value, t.fit),
+        null,
+        enter,
+      );
+      return enter ? (did) => tell(did ? { ...step, enterDid: did } : step) : null;
+    };
+    addEventListener(
+      "beforeinput",
+      (e) => {
+        const el = eventElement(e);
+        if (skip(e) || !el) return;
+        const drawn = drawnText(el);
+        if (drawn) {
+          // The text a key, a paste or a drop puts there; an editing key was taken at its keydown, a composition at its end.
+          const ie = e as InputEvent;
+          const text = TEXT_INPUTS.has(ie.inputType)
+            ? (ie.data ?? ie.dataTransfer?.getData("text/plain") ?? "")
+            : "";
+          if (text && !ie.isComposing) this.keyInto(drawn, { text });
+          return;
+        }
+        if (isField(el) && !isToggle(el)) this.beforeKey.set(el, el.value);
+      },
+      true,
+    );
+    addEventListener(
+      "input",
+      (e) => {
+        const el = eventElement(e);
+        if (skip(e) || (e as InputEvent).isComposing || !el) return;
+        // Carried as keys (beforeinput, keydown): its value is the page's drawing.
+        if (drawnText(el)) return;
+        if (!isField(el)) return;
+        if (isToggle(el) || el instanceof HTMLSelectElement) {
+          // Their step is made on `change`, which is not composed: from inside a web component it
+          // never reaches this page — there the `input` the browser fires just before stands in.
+          if (inShadow(el)) commit(el);
+          return;
+        }
+        // This listener is the first on the event's way: the field holds what was typed, before the page's handler.
+        const before = this.beforeKey.get(el) ?? "";
+        const had = this.typed.get(el);
+        const keys = had && (had.shown === null || had.shown === before) ? had.keys : undefined;
+        this.typed.set(el, {
+          keys: keysAfter(keys, before, el.value, e as InputEvent),
+          shown: null,
+        });
+        clearTimeout(this.typing.get(el));
+        this.typing.set(
+          el,
+          window.setTimeout(() => commit(el), TYPING_MS),
+        );
+      },
+      true,
+    );
+    addEventListener(
+      "compositionend",
+      (e) => {
+        const el = eventElement(e);
+        if (skip(e) || !el) return;
+        const drawn = drawnText(el);
+        const text = (e as CompositionEvent).data;
+        if (drawn) {
+          if (text) this.keyInto(drawn, { text });
+        } else if (isField(el)) commit(el);
+      },
+      true,
+    );
+    addEventListener(
+      "change",
+      (e) => {
+        const el = eventElement(e);
+        if (skip(e) || !el) return;
+        if (isField(el) && (isToggle(el) || el instanceof HTMLSelectElement)) commit(el);
+        else if (isField(el) && this.typing.has(el)) commit(el);
+      },
+      true,
+    );
+    // Enter's outcome without a button: the browser submitted the form itself — or found its fields invalid trying.
+    const submitted = (e: Event) => {
+      const out = this.enterOutcome;
+      const el = eventElement(e);
+      if (!e.isTrusted || !out || out.did !== "keys" || !el) return;
+      if ((el instanceof HTMLFormElement ? el : formOf(el)) === out.form && out.form)
+        out.did = "submit";
+    };
+    addEventListener("submit", submitted, true);
+    addEventListener("invalid", submitted, true);
+    addEventListener(
+      "keyup",
+      (e) => {
+        if (e.key === "Enter") this.enterOutcome?.finish();
+      },
+      true,
+    );
+    addEventListener(
+      "keydown",
+      (e) => {
+        if (skip(e) || e.isComposing) return;
+        const el = eventElement(e);
+        const drawn = el && drawnText(el);
+        if (drawn) {
+          // The key is the person's next action from its keydown on — a page that answers keydown itself (an editor hides
+          // its chrome) changes the page before any beforeinput: that is not the click's doing.
+          if (!this.keyed) this.host.actionWindow.cut();
+          // An editing key there is one of its keys; text comes by beforeinput; Escape is a key step of its own.
+          const edit = EDIT_KEYS.find((k) => k === e.key);
+          if (edit && !e.ctrlKey && !e.metaKey && !e.altKey) {
+            const selects =
+              e.shiftKey && edit !== "Enter" && edit !== "Backspace" && edit !== "Delete";
+            this.keyInto(drawn, { key: edit, ...(selects ? { shift: true as const } : {}) });
+            return;
+          }
+          if (e.key !== "Escape") return;
+        }
+        this.flushKeys();
+        if (e.key === "Enter") {
+          // Enter in a field is one step, in a form or not — the other version presses it
+          // there and does the implicit submission itself. With Control, Meta or Alt the browser submits nothing; on a
+          // button or a picker Enter is its click, recorded as one.
+          // What the browser makes of the key (a follow-up of the page) is seen by keyup, or a beat later at most.
+          if (el && submitsOnEnter(el) && !e.ctrlKey && !e.metaKey && !e.altKey) {
+            const tell = commit(el, true);
+            if (el.form) this.entered = { form: el.form, at: performance.now() };
+            this.enterOutcome?.finish();
+            if (!tell) return;
+            const out: EnterOutcome = {
+              form: el.form,
+              did: "keys",
+              finish: () => {
+                if (this.enterOutcome !== out) return;
+                this.enterOutcome = null;
+                tell(out.did);
+              },
+            };
+            this.enterOutcome = out;
+            setTimeout(out.finish, ENTER_CLICK_MS);
+          }
+          return;
+        }
+        const key = STEP_KEYS.find((k) => k === e.key);
+        if (!key || e.ctrlKey || e.metaKey || e.altKey) return;
+        // In a field arrows move the caret or change the value — the value is what is carried.
+        if (key.startsWith("Arrow") && el && (isField(el) || (el as HTMLElement).isContentEditable))
+          return;
+        // Typed text goes first: the key may close the form it was typed in.
+        if (el && isField(el) && this.typing.has(el)) commit(el);
+        const t = el && !recordedUntargeted("key", tagOf(el)) ? this.targetOf(el) : null;
+        this.host.actionWindow.emit(
+          {
+            type: "key",
+            key,
+            ...(t ? { target: t.anchor } : {}),
+            ...(key === "Tab" && e.shiftKey ? { shift: true as const } : {}),
+          },
+          t,
+          t ? unstableClick(t.fit) : null,
+        );
+      },
+      true,
+    );
+
+    // A scroll inside a container, by the person's hand: one step once it settles. The page's own
+    // scroll is followed by the viewport (by anchor), not recorded; an app scrolling a container
+    // itself (a chat after a message) is not the person — only a wheel, a touch, a scroll key is.
+    const scroll = (e: Event) => {
+      const box = eventElement(e);
+      if (!box || skip(e)) return;
+      if (performance.now() - this.lastHand > SCROLL_BY_HAND_MS) return;
+      clearTimeout(this.scrolling.get(box));
+      this.scrolling.set(
+        box,
+        window.setTimeout(() => this.scrolled(box), TYPING_MS),
+      );
+    };
+    const opts = { capture: true, passive: true };
+    // `scroll` is not composed: one inside an open web component never reaches the page. The hand
+    // (composed) passes through the shadow roots it is in first — each is listened to from then on.
+    const heard = new WeakSet<ShadowRoot>();
+    const hand = (e: Event) => {
+      if (!e.isTrusted) return;
+      // At the window the target is the outermost host: a page without web components pays nothing.
+      if (e.target instanceof Element && e.target.shadowRoot) {
+        for (const n of e.composedPath()) {
+          if (n instanceof ShadowRoot && !heard.has(n)) {
+            heard.add(n);
+            n.addEventListener("scroll", scroll, opts);
+          }
+        }
+      }
+      if (e instanceof KeyboardEvent) {
+        const el = eventElement(e);
+        const field = el !== null && isField(el);
+        if (field || !SCROLL_KEYS.has(e.key)) return;
+      }
+      this.lastHand = performance.now();
+    };
+    for (const type of ["wheel", "touchmove", "keydown"]) addEventListener(type, hand, opts);
+    addEventListener("scroll", scroll, opts);
+
+    // Not carried over, but said: a drag of what the app made draggable, its own context menu.
+    addEventListener(
+      "dragstart",
+      (e) => {
+        const el = eventElement(e);
+        if (!skip(e) && el && closestOf(el, '[draggable="true"]')) this.unrepeated("drag");
+      },
+      true,
+    );
+    addEventListener(
+      "contextmenu",
+      (e) => {
+        if (skip(e)) return;
+        // The app's own menu prevents the browser's; the browser's changes nothing in the app.
+        setTimeout(() => {
+          if (e.defaultPrevented) this.unrepeated("right click");
+        }, 0);
+      },
+      true,
+    );
+  }
+}

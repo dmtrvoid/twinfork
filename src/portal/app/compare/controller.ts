@@ -1,0 +1,1014 @@
+// The live compare screen: an adapter around CompareSession (src/compare/session.ts), which
+// makes every decision. Here only transport and time: the pair's view from the keeper (through
+// the injected keeper client — a fake one in tests), postMessage to and from the two iframes,
+// the auto-hide timer, the lens geometry.
+// Messages are accepted only from the two proxy origins of the selected app; the side is
+// decided by the origin, never by what the message says about itself, and what a message may do
+// by src/compare/inbound.ts (none decides: the branch's code can post them too).
+
+import type { SchemaChange, Windows } from "../../../backend/types.js";
+import type { BaseTestsReply, TestsMode } from "../../../basetests/types.js";
+import type { BranchMap } from "../../../branchmap/types.js";
+import {
+  type AnsweringEvent,
+  answering,
+  canPlay,
+  framesBehind,
+  pageApps,
+  pairEvent,
+  unavailable,
+  unavailableSides,
+} from "../../../compare/answering.js";
+import type { Command } from "../../../compare/engine.js";
+import type { PointedGroup } from "../../../compare/highlight.js";
+import { frameIntent, isLastWord } from "../../../compare/inbound.js";
+import { MIRROR_TIMING_GLOBAL, type MirrorTimingGlobal } from "../../../compare/mirror-timing.js";
+import type { Effect } from "../../../compare/observation.js";
+import {
+  type AgentMessage,
+  type DecisionKey,
+  isWire,
+  type PortalMessage,
+} from "../../../compare/protocol.js";
+import type { PlayItem } from "../../../compare/replay.js";
+import {
+  SELF_CHECK_GLOBAL,
+  SELF_CHECK_WROTE,
+  type SelfCheckGlobal,
+  type SelfCheckWroteGlobal,
+} from "../../../compare/self-check.js";
+import { CompareSession } from "../../../compare/session.js";
+import { sayAlong } from "../../../compare/step-cause.js";
+import type { PairView } from "../../../compare/view.js";
+import type { NoisyField } from "../../../data/types.js";
+import type { SayInput, SeenUpdate } from "../../../review/types.js";
+import type { RoundKind } from "../../../round/slice.js";
+import { READ_ONLY_HINT } from "../../../text/older-words.js";
+import { AUTO_HIDE_MS } from "../../../text/rules.js";
+import { PAUSED_ACCEPT_HINT } from "../../../text/unavailable-words.js";
+import { type Pair, reviewedCommit, SIDES, type Side } from "../../../types.js";
+import { type KeeperClient, keeper, type ReviewState } from "../../keeper.js";
+import { modalLayerOpen } from "../shell/layers";
+import { DataProbe } from "./data-probe";
+import { DecideJournal } from "./decide-journal";
+import { keyPressed } from "./key-hint";
+import { navigate } from "./keys";
+import {
+  type CompareStore,
+  canAccept,
+  canDecide,
+  composerActions,
+  initialState,
+  type LoadPart,
+  openFileAction,
+  pointAt,
+  type Scale,
+  type Sheet,
+  simpleStore,
+} from "./model";
+import { nextUnseen, Opening, pageCompared } from "./review/state";
+import { selfCheckSnap } from "./self-check-snap";
+
+/** The branch commit a screen stands on: a snapshot's is the commit it was taken on; none known — no claim. */
+const shownCommit = (pair: Pair | null): string | undefined =>
+  pair ? reviewedCommit(pair) : undefined;
+
+const RETRY_VIEW_MS = 2000;
+/** How often the tests of base are read again while they run, and how many times before a state comes. */
+const TESTS_POLL_MS = 1500;
+const TESTS_POLLS = 40;
+/**
+ * How long the screen waits by itself for a web app to answer «/» (a first compile), asking for the
+ * view every RETRY_VIEW_MS.
+ */
+export const WAIT_VIEW_MS = 60_000;
+/** The session's clock: run timeouts, landings, entries missing past their grace. */
+const POLL_MS = 250;
+
+// The iframes register here (Stage renders them, the controller talks to them).
+const frames: Record<Side, HTMLIFrameElement | null> = { base: null, branch: null };
+/** Who hears a frame finish loading a document (the live controller, while attached). */
+const loadListeners = new Set<(side: Side) => void>();
+const hooked = new WeakSet<HTMLIFrameElement>();
+/** The scale each frame is drawn at (1 — as it is). */
+const zooms: Record<Side, { k: number }> = { base: { k: 1 }, branch: { k: 1 } };
+/** Posts a frame its scale; the live controller sets it. */
+let sendZoom: ((side: Side) => void) | null = null;
+/** The stage draws a frame at scale `k`: its page keeps the overlay at the same size on screen. */
+export function setFrameZoom(side: Side, k: number) {
+  const next = { k: Math.round(k * 1000) / 1000 };
+  if (JSON.stringify(zooms[side]) === JSON.stringify(next)) return;
+  zooms[side] = next;
+  sendZoom?.(side);
+}
+/** Base's page opened once more out of sight (`SessionState.look`): the one frame `look` is heard from. */
+let lookFrame: HTMLIFrameElement | null = null;
+export function registerLookFrame(el: HTMLIFrameElement | null) {
+  lookFrame = el;
+}
+/** The branch's probe frame (src/portal/app/compare/data-probe.ts): the one frame `data-look` is heard from. */
+let dataFrame: HTMLIFrameElement | null = null;
+export function registerDataFrame(el: HTMLIFrameElement | null) {
+  dataFrame = el;
+}
+const dataFrameWindow = () => dataFrame?.contentWindow ?? null;
+/** The probe frame loaded: the screen's probe gives it the steps (set while a screen is up). */
+let onDataLoaded = () => {};
+export const dataFrameLoaded = () => onDataLoaded();
+export function registerFrame(side: Side, el: HTMLIFrameElement | null) {
+  frames[side] = el;
+  if (!el || hooked.has(el)) return;
+  hooked.add(el);
+  // Each document the frame loads, link clicks inside it included; a frame replaced since is not heard.
+  el.addEventListener("load", () => {
+    if (frames[side] === el) for (const fn of loadListeners) fn(side);
+  });
+}
+
+/** `loginOn`: the versions open signed in with the test user (false — anonymous). */
+export function createCompareController(
+  hash: string,
+  keeperClient: KeeperClient = keeper,
+  loginOn = true,
+): CompareStore {
+  const session = new CompareSession();
+  let hideTimer = 0;
+  let pollTimer = 0;
+  let retryTimer = 0;
+  /** The next read of the tests' state while its run goes (a run takes seconds to minutes; the keeper pushes nothing). */
+  let testsTimer = 0;
+  /** Between attach and dispose: the screen is up. */
+  let live = false;
+  /** When the pair the list was found on was made (`Pair.createdAt`); undefined — not heard yet. */
+  let pairRun: number | undefined;
+  /** False from a reopening of the stream until its list of pairs: the pair may be another run. */
+  let runChecked = true;
+  /** The keeper was started anew while the screen was open; the view is read again once the pair is up. */
+  let keeperRestarted = false;
+  let load: () => Promise<void> = async () => {};
+  let tick: () => void = () => {};
+  let frameLoaded: (side: Side) => void = () => {};
+  let onMessage: (e: MessageEvent) => void = () => {};
+  let unsubscribe: () => void = () => {};
+  let listen: () => () => void = () => () => {};
+  let disposeProbe: () => void = () => {};
+
+  const store = simpleStore(initialState(), (set, get) => {
+    const app = () => get().view?.apps.find((a) => a.service === get().app) ?? null;
+    /** The pair's schema diff as last read: it is the databases', whatever app or mode is on screen. */
+    let schema: SchemaChange[] | null = null;
+    /** The tests of base as last read — its items stay with the list as the schema's do. */
+    let baseTests: BaseTestsReply | null = null;
+    let testsPolls = 0;
+    /**
+     * The list starts anew on `path` in `app` (another app, another login mode): the schema items
+     * stay — `/schema` is read once per view.
+     */
+    const resetList = (path: string, service: string | null) => {
+      session.reset(path, service);
+      if (schema) session.setSchema(schema);
+      if (baseTests) session.setBaseTests(baseTests);
+      opening.unfollow();
+    };
+    /** The review opens on its first item nobody has looked at (review/state.ts, Opening). */
+    const opening = new Opening();
+    /** Do both versions answer on the pair as it is now (a scenario run waits for it). */
+    const answered = (e: AnsweringEvent) => {
+      set({ answering: answering(get().answering, e) });
+      checkAnswering();
+    };
+    /**
+     * Which versions do not answer now, and why; the session holds the list still while
+     * any does not. A version that has just gone silent: what its proxy gave its page is asked once.
+     */
+    const checkAnswering = () => {
+      const now = unavailable(get().answering, Date.now());
+      const was = get().unavailable;
+      if (JSON.stringify(now) === JSON.stringify(was)) return;
+      set({ unavailable: now });
+      run(session.setPaused(unavailableSides(now)));
+      if (SIDES.some((s) => now[s]?.why === "silent" && was[s]?.why !== "silent"))
+        void readAnswers();
+    };
+    const readAnswers = async () => {
+      const service = get().app;
+      const all = await keeperClient.answers(hash).catch(() => null);
+      if (!all || !service) return;
+      set({ answers: { base: all.base[service] ?? null, branch: all.branch[service] ?? null } });
+    };
+    /** The frames load anew from the view: their hellos count from here. */
+    const framesAnew = () => {
+      const sha = get().view?.sides.branch?.sha;
+      if (sha) answered({ type: "frames", sha });
+    };
+
+    /** A write to the review on an older commit is refused here, the keeper is not asked (`canDecide`). */
+    const decides = () => {
+      if (!canDecide(get())) throw new Error(READ_ONLY_HINT);
+    };
+
+    /**
+     * The tab tells the keeper the branch commit whose page it compared
+     * (`SeenUpdate.opened`) — the going round of that commit is opened by the person. Told until the keeper's review
+     * says its going round of the commit is opened; asked once per look (`asked`: the frames' load, the commit, the
+     * round as the keeper last said it) — a round anew on a commit told before (the branch back on it) is a new look,
+     * and an answer without the stamp (the pair went to an older commit meanwhile) is asked again at the next one.
+     * `flying` — the updates on their way: the commit is told with none in flight, so the round has what the list found
+     * when it counts as opened.
+     */
+    let asked: string | null = null;
+    let flying = 0;
+    /**
+     * Autonomous: the person looks at the tab — a page compared in a hidden tab is
+     * no look; told once it is shown again (the clock's next run). No document (the controller's tests): shown.
+     */
+    const shown = () => typeof document === "undefined" || document.visibilityState === "visible";
+    /** What to tell now: the frames are of the pair as it is (both said hello) and the page in front is compared. */
+    const openedNow = (): { sha: string; look: string } | null => {
+      const s = get();
+      const sha = s.answering.frames?.sha;
+      if (!sha || flying || !shown()) return null;
+      const going = s.review?.review.rounds.at(-1);
+      if (going?.branch === sha && going.openedAt) return null;
+      const look = `${s.frameLoads}␟${sha}␟${going?.n ?? 0}`;
+      // The same error from both versions is a page reached, nothing on it was compared (the screen's opening
+      // still waits for a page, `pageCompared`: it goes on to the round's first item from there).
+      // While the versions are diverged nothing on screen is compared.
+      if (
+        look === asked ||
+        !canPlay(s.answering) ||
+        !pageCompared(s) ||
+        s.diff.state === "both-error" ||
+        s.diverged
+      )
+        return null;
+      return { sha, look };
+    };
+    /** What the list found (`seen`) and the commit compared (`opened`), in one update; its answer settles both. */
+    const tell = async (seen: SeenUpdate | null, opened: { sha: string; look: string } | null) => {
+      flying++;
+      let taken = false;
+      try {
+        // A fake client's method that is not faked throws at once: inside `try`, not lost.
+        await keeperClient.review.seen(hash, {
+          ...seen,
+          ...(opened ? { opened: opened.sha } : {}),
+        });
+        taken = true;
+      } catch {
+        if (seen) session.seenFailed(seen);
+      } finally {
+        flying--;
+      }
+      if (!taken) return;
+      if (seen) session.seenSent(seen);
+      // Whether the round is opened now is the keeper's review to say (its event follows the stamp).
+      if (opened) asked = opened.look;
+      // An entry the list dropped while this update flew is let go now, not at some later snapshot.
+      run([]);
+    };
+
+    /** A message for `side`'s agent, now. */
+    const post = (side: Side, msg: PortalMessage) => {
+      const a = app();
+      const w = frames[side]?.contentWindow;
+      if (w && a) w.postMessage({ twinfork: 1, pair: hash, side, ...msg }, a[side]);
+    };
+    /**
+     * Per version: what its agent still waits to hear behind a scenario's answer rule on its way to the keeper; null —
+     * nothing, a message goes at once.
+     */
+    const held: Record<Side, Promise<void> | null> = { base: null, branch: null };
+    /**
+     * A scenario's answer step is set by the portal itself — the keeper's route under the token, never the
+     * page (its code is the branch's) — and its agent hears the step once the rule holds; what comes for that version
+     * after it waits its turn. A refusal fails the step there, in the keeper's words. Only the player makes such a step:
+     * a frame's own step of that kind is heard by nobody (src/compare/inbound.ts).
+     */
+    const deliver = (side: Side, msg: PortalMessage) => {
+      const step = msg.type === "perform" && msg.step.type === "answer" ? msg.step : null;
+      if (!step && !held[side]) return post(side, msg);
+      const turn: Promise<void> = (held[side] ?? Promise.resolve()).then(async () => {
+        if (msg.type !== "perform" || !step) return post(side, msg);
+        try {
+          const { method, path, state } = step;
+          await keeperClient.answerRule(hash, {
+            method: (method ?? "GET").toUpperCase(),
+            path,
+            state,
+          });
+        } catch (e) {
+          const detail = `the portal did not set the answer (${(e as Error).message})`;
+          return run(
+            session.onAgent(side, {
+              type: "performed",
+              act: msg.act,
+              ok: false,
+              reason: "rejected",
+              detail,
+            }),
+          );
+        }
+        post(side, msg);
+      });
+      held[side] = turn;
+      void turn.finally(() => {
+        if (held[side] === turn) held[side] = null;
+      });
+    };
+
+    /** The branch's probe of a data file the branch changed (made below, once `run` is). */
+    let probe: DataProbe | null = null;
+
+    /**
+     * While the versions are diverged no page becomes seen. The
+     * keeper is told when it starts and ends (`parted`: the requests of that time are not heard), and the documents' reports
+     * of what they loaded and drew wait here (`pending`). Ended by a new document in both versions («Reload both»: the pages
+     * opened again) — the reports of those documents go; ended by aligning, by a click — none: the page counts once opened
+     * again. `helloAt` — when each version's document said hello.
+     */
+    const parting = {
+      on: false,
+      since: 0,
+      helloAt: { base: 0, branch: 0 } as Record<Side, number>,
+      pending: [] as Array<{ side: Side; doc: number; send: () => Promise<unknown> }>,
+    };
+    const syncParted = () => {
+      const on = session.state.diverged !== null;
+      if (on === parting.on) return;
+      parting.on = on;
+      void keeperClient.branchmap.parted(hash, on).catch(() => {});
+      if (on) {
+        parting.since = Date.now();
+        return;
+      }
+      const reloaded = SIDES.every((side) => parting.helloAt[side] > parting.since);
+      const held = parting.pending;
+      parting.pending = [];
+      if (!reloaded) return;
+      for (const r of held) if (r.doc === parting.helloAt[r.side]) void r.send().catch(() => {});
+    };
+
+    /** Carry out the session's commands and mirror its state into the screen's store. */
+    const run = (cmds: Command[]) => {
+      for (const { side, msg } of cmds) deliver(side, msg);
+      const switched = session.state.top !== get().top;
+      set(session.state);
+      syncParted();
+      // Backend observation of finished actions: the keeper compares their requests and queries.
+      for (const e of session.drainEffects()) void observe(e);
+      // A document no observed action led to — its requests are read now.
+      const ask = session.drainRequestsAsk();
+      if (ask) void readRequests(ask);
+      // What the list found or lost goes into the review both tabs share — of the pair it was found
+      // on: not while the pair is removed, nor after a break of the stream until the list of pairs
+      // says it is still that pair (a new one of the same branch resets the list, `pairChanged`).
+      const silent = get().removed || !runChecked || !canDecide(get());
+      const seen = silent ? null : session.drainSeen();
+      const opened = silent ? null : openedNow();
+      // Only the keeper's answer says it has it; a lost update goes again with the next run.
+      if (seen || opened) void tell(seen, opened);
+      // A version switch hid the marks: bring them back after a beat (a newer switch restarts it).
+      if (switched) {
+        clearTimeout(hideTimer);
+        hideTimer = window.setTimeout(() => run(session.showMarks()), AUTO_HIDE_MS);
+      }
+      openOnFirst();
+      goWanted();
+      probe?.tick();
+    };
+    probe = new DataProbe({
+      hash,
+      service: () => get().app ?? undefined,
+      probe: (h) => keeperClient.probe(h),
+      probeSwap: (h, v) => keeperClient.probeSwap(h, v),
+      target: () => (get().removed ? null : session.dataTarget()),
+      heard: (key, deps) => run(session.heardData(key, deps)),
+      frameWindow: dataFrameWindow,
+    });
+    onDataLoaded = () => probe?.loaded();
+    disposeProbe = () => {
+      probe?.dispose();
+      onDataLoaded = () => {};
+    };
+
+    /** The item to go to once its app is on screen and compared; the person's next choice takes its place. */
+    let wanted: string | null = null;
+    /** An item of another web app: that app comes on screen first, then the way to the item. */
+    const goTo = (uid: string | null, here: () => Command[]) => {
+      const away = session.elsewhere(uid);
+      wanted = null;
+      if (!away || !get().view?.apps.some((a) => a.service === away.app)) return run(here());
+      actions.setApp(away.app, away.path);
+      wanted = uid;
+    };
+    const goStep = (d: 1 | -1) => {
+      const next = session.stepTarget(d);
+      goTo(next?.kind === "entry" ? next.uid : null, () => session.step(d));
+    };
+    const goWanted = () => {
+      if (wanted === null || !canPlay(get().answering) || !pageCompared(get())) return;
+      const uid = wanted;
+      wanted = null;
+      run(session.select(uid));
+    };
+
+    const openOnFirst = () => {
+      const step = opening.next(get());
+      if (step && "open" in step) actions.open(step.open);
+      else if (step) actions.select(step.select);
+    };
+
+    const observe = (effect: Effect) =>
+      Promise.all([
+        keeperClient.observe(hash, effect).then(
+          (findings) => run(session.addFindings(effect.act, findings)),
+          // the keeper is gone or restarting: the next action is observed again
+          () => {},
+        ),
+        // What each version's document fetched so far, values and all.
+        readRequests(session.requestWindows()),
+      ]);
+    const readRequests = (windows: Windows) =>
+      keeperClient.requests(hash, windows).then(
+        (requests) => run(session.setRequests(requests, windows)),
+        // the keeper is restarting: the next facts ask again
+        () => session.requestsFailed(windows),
+      );
+    /** A load of `part` ended: a failure goes into the screen's banner, a success out of it. */
+    const loaded = (part: LoadPart, ok: boolean) => {
+      const failed = get().failed;
+      if (ok !== failed.includes(part)) return;
+      set({ failed: ok ? failed.filter((p) => p !== part) : [...failed, part] });
+    };
+    const loadSchema = async () => {
+      try {
+        schema = await keeperClient.schema(hash);
+        run(session.setSchema(schema));
+        loaded("schema", true);
+      } catch {
+        loaded("schema", false);
+      }
+    };
+
+    /**
+     * The state of the tests of base on the branch's code. While the project asked for them and the run goes (or
+     * has not begun on this commit), it is read again every TESTS_POLL_MS — at most TESTS_POLLS times without a state.
+     */
+    const loadBaseTests = async () => {
+      clearTimeout(testsTimer);
+      try {
+        const reply = await keeperClient.baseTests(hash);
+        baseTests = reply;
+        set({ baseTests: reply });
+        run(session.setBaseTests(reply));
+        const going =
+          reply.on && (reply.state ? reply.state.phase === "running" : testsPolls++ < TESTS_POLLS);
+        if (going && live)
+          testsTimer = window.setTimeout(() => void loadBaseTests(), TESTS_POLL_MS);
+        else testsPolls = 0;
+      } catch {
+        // the keeper is restarting: the next view reads it again
+      }
+    };
+
+    /** The project's noisy fields; a keeper that does not answer leaves them as they were. */
+    const loadNoise = async () => {
+      try {
+        set({ noise: await keeperClient.noise(hash) });
+      } catch {
+        // the keeper is restarting: the next view reads them again
+      }
+    };
+
+    const setReview = (review: ReviewState) => {
+      set({ review });
+      run(session.setReview(review.review.items, review.review.rounds.at(-1)?.n ?? 0));
+      loaded("review", true);
+    };
+    const setBranchMap = (branchmap: BranchMap) => {
+      // Every recompute of the keeper is broadcast; the revision names the content (service.ts).
+      const had = get().branchmap?.revision;
+      if (had !== undefined && had === branchmap.revision) return loaded("branchmap", true);
+      set({ branchmap });
+      // Where a root's place in the code is looked up.
+      run(session.setBranchMap(branchmap));
+      loaded("branchmap", true);
+    };
+    const loadReview = async () => {
+      try {
+        setReview(await keeperClient.review.get(hash));
+      } catch {
+        loaded("review", false);
+      }
+    };
+    const loadBranchMap = async () => {
+      try {
+        setBranchMap(await keeperClient.branchmap.get(hash));
+      } catch {
+        loaded("branchmap", false);
+      }
+    };
+    const LOAD: Record<LoadPart, () => Promise<void>> = {
+      review: loadReview,
+      branchmap: loadBranchMap,
+      schema: loadSchema,
+    };
+    listen = () => {
+      let opened = false;
+      return keeperClient.events.subscribe({
+        // The stream came back after a break: the review and the map changed meanwhile are read
+        // again (the server sends only the pairs anew). Its first opening — `load` reads them.
+        open: (restarted) => {
+          if (opened) {
+            runChecked = false;
+            void LOAD.review();
+            void LOAD.branchmap();
+            // A keeper started anew has no proxies for this screen until the view is asked for again —
+            // the frames at the old addresses would find nobody: the view is read once the pair is up (`pairChanged`).
+            if (restarted) keeperRestarted = true;
+          }
+          opened = true;
+        },
+        review: (e) => {
+          if (e.hash === hash) setReview(e);
+        },
+        branchmap: (e) => {
+          if (e.hash === hash) setBranchMap(e.map);
+        },
+        // The pair restarts on a new commit or by hand: its proxies close with it, and the
+        // keeper brings them back on their ports once it is up — then the frames load anew there.
+        pair: (p) => {
+          if (p.hash === hash) pairChanged(p);
+        },
+        // The stream (re)opened with the whole list: events missed meanwhile are in it — the
+        // removal too, when a pair the screen showed is not there any more.
+        pairs: (list) => {
+          runChecked = true;
+          const p = list.find((x) => x.hash === hash);
+          if (p) pairChanged(p);
+          else if (get().status === "ready") pairRemoved();
+        },
+        removed: (e) => {
+          if (e.hash === hash) pairRemoved(e.discarded === true);
+        },
+      });
+    };
+    /** The frames leave the pair's addresses (stage.tsx), the banner says why. */
+    const pairRemoved = (discarded = false) => {
+      clearTimeout(retryTimer);
+      set({ removed: true, discarded });
+    };
+    const pairChanged = (p: Pair) => {
+      // Another run: the branch was reviewed anew (`clean`, a playground reset) under the same hash.
+      // What the frames found was the removed pair's — not this review's (a repeated review
+      // of the same branch); its addresses were too, so once it is up the frames load anew, even
+      // when the stream missed its start.
+      const anew = pairRun !== undefined && p.createdAt !== pairRun;
+      pairRun = p.createdAt;
+      if (anew) {
+        // The removed pair's databases: the new one's schema is read with its view (reload).
+        schema = null;
+        baseTests = null;
+        set({ baseTests: null });
+        session.reset(get().path, get().app);
+        run([]);
+      }
+      set({ pair: p });
+      // The keeper's run on another commit than the one the line of state is about (a new round): read it.
+      const tests = get().baseTests;
+      if (tests?.on && p.status === "ready" && tests.state?.sha !== p.sides.branch.sha) {
+        void loadBaseTests();
+      }
+      // On an older commit the list is that commit's own, the review's entries are the tip's.
+      const moved = session.setOlder(p.older !== undefined, get().path);
+      if (moved) run(moved);
+      answered(pairEvent(p));
+      if (get().status !== "ready") return;
+      // A keeper started anew: asking for the view makes it open the proxies the frames stand on.
+      if (keeperRestarted && p.status === "ready") {
+        keeperRestarted = false;
+        return void reload();
+      }
+      // Another run of the pair, or one the frames let go: other addresses, maybe.
+      if ((anew || get().removed) && p.status === "ready") return void reload();
+      if (!framesBehind(get().answering)) return;
+      if (sameApps(p)) framesBack(p);
+      else void reload();
+    };
+    /** The pair's web apps, by its health step, are the ones the view lists (`pageApps`). */
+    const sameApps = (p: Pair) => {
+      const apps = pageApps(p);
+      const listed = get().view?.apps.map((a) => a.service) ?? [];
+      return apps?.length === listed.length && apps.every((s) => listed.includes(s));
+    };
+    /**
+     * Up again with the web apps the view lists: the keeper has
+     * brought their proxies back on their ports (ProxyRegistry.follow; the portal says the pair is
+     * up only then) — the frames load anew at the addresses they had, on the event's commits, and
+     * what a view's load reads besides is read again (a new commit may change the schema).
+     */
+    const framesBack = (p: Pair) => {
+      const view = get().view;
+      if (!view) return;
+      const sides = {
+        base: { ...view.sides.base, sha: p.sides.base.sha },
+        branch: { ...view.sides.branch, sha: p.sides.branch.sha },
+      };
+      set({ view: { ...view, subject: p.subject, sides }, frameLoads: get().frameLoads + 1 });
+      framesAnew();
+      run([]);
+      void loadSchema();
+      void loadBaseTests();
+      void loadReview();
+      void loadBranchMap();
+    };
+    /**
+     * No web app has answered «/» yet: the view is asked again every
+     * RETRY_VIEW_MS until WAIT_VIEW_MS have passed since the screen began to wait; then the person
+     * asks again («Try again», `waitAgain`).
+     */
+    const waitFor = (body: PairView) => {
+      const since = get().appWait?.since ?? Date.now();
+      const over = Date.now() - since >= WAIT_VIEW_MS;
+      set({ status: "waiting", appWait: { services: body.waiting, since, over } });
+      if (!over && live) retryTimer = window.setTimeout(load, RETRY_VIEW_MS);
+    };
+
+    const actions = {
+      setTop: (side: Side) => run(session.setTop(side)),
+      toggleTop: () => run(session.toggleTop()),
+      toggleHighlight: () => run(session.toggleHighlight()),
+      select: (id: string | null) => goTo(id, () => session.select(id)),
+      selectTask: (uid: string | null) => run(session.selectTask(uid)),
+      next: () => goStep(1),
+      prev: () => goStep(-1),
+      setPanelOpen: (panelOpen: boolean) => set({ panelOpen }),
+      openLens: (id: string | null) => run(session.openLens(id)),
+      openGroupLens: (key: string | null) => run(session.openGroupLens(key)),
+      pickInGroupLens: (uid: string) => run(session.pickInGroupLens(uid)),
+      measureLens: () => run(session.measureLens()),
+      setApp: (service: string, path?: string) => {
+        if (service === get().app) return;
+        wanted = null;
+        resetList(path ?? get().view?.routes[0] ?? "/", service);
+        set({ app: service });
+        framesAnew();
+        run([]);
+      },
+      setShowAll: (on: boolean) => run(session.setShowAll(on)),
+      retryLogin: () => run(session.retryLogin()),
+      setLogin: async (on: boolean) => {
+        if (on === loginOn) return;
+        loginOn = on;
+        // The proxies switch first, then the stage loads both versions anew on this page.
+        const res = await keeperClient.view(hash, on).catch(() => null);
+        if (res?.state !== "ready") return;
+        resetList(get().path, get().app);
+        set({ view: res.view });
+        framesAnew();
+        run([]);
+      },
+      toggleMirror: () => run(session.toggleMirror()),
+      alignDiverged: (on: boolean) => run(session.alignDiverged(on)),
+      setMode: (mode: "overlay" | "split") => run(session.setMode(mode)),
+      toggleMode: () => run(session.toggleMode()),
+      setScale: (scale: Scale) => set({ scale }),
+      dismissRoute: (uid: string) => run(session.dismissRoute(uid)),
+      dropLeft: (uids: readonly string[]) => run(session.dropLeft(uids)),
+      pointNoise: (on: boolean) => run(session.pointNoise(on)),
+      pointGroup: (point: PointedGroup | null) => run(session.pointGroup(point)),
+      pointMember: (uid: string | null) => run(session.pointMember(uid)),
+      hideOffTab: (uids: readonly string[], round?: Readonly<Record<string, RoundKind>>) =>
+        run(session.hideOffTab(uids, round)),
+      stopRun: () => run(session.stopRun()),
+      nextStep: (rest?: boolean) => run(session.nextStep(rest)),
+      stepTo: (target: number) => run(session.stepTo(target)),
+      playScenarios: (items: PlayItem[], mode: "all" | "step") =>
+        run(session.playScenarios(items, mode)),
+      startRecording: () => {
+        session.startRecording();
+        run([]);
+      },
+      stopRecording: () => {
+        const r = session.stopRecording();
+        run([]);
+        return r;
+      },
+      say: async (item: string, input: SayInput) => {
+        decides();
+        // Neither version answers — nothing is accepted, whatever input asked (a button, A, a group, the lens, a frame).
+        if (input.type === "accept" && !canAccept(get())) throw new Error(PAUSED_ACCEPT_HINT);
+        // A decision is written: the panel no longer points at a button.
+        set({ decisionPoint: null });
+        // A step done in one version stands under its element — accepted (or taken back) with it.
+        for (const c of sayAlong(item, input, get().entries))
+          await keeperClient.review.say(hash, c.uid, c.input);
+      },
+      accept: async (item: string) => {
+        await actions.say(item, { type: "accept" });
+        const next = nextUnseen(get().entries, get().review, item, get());
+        if (next) actions.select(next);
+      },
+      returnWork: async (opts?: { updateFromMain?: boolean }) => {
+        decides();
+        return keeperClient.review.returnWork(hash, opts);
+      },
+      wakeState: async () => (await keeperClient.review.wakeState(hash)).state,
+      hasChat: async () => (await keeperClient.review.chat(hash)).chat,
+      openChat: async () => {
+        await keeperClient.review.openChat(hash);
+      },
+      codeOf: async (paths: readonly string[]) =>
+        (await keeperClient.review.code(hash, paths)).files,
+      merge: async (force: boolean) => {
+        decides();
+        const sheet = get().sheet;
+        return keeperClient.review.merge(
+          hash,
+          force,
+          sheet?.kind === "merge" ? sheet.seen : undefined,
+        );
+      },
+      discard: () => keeperClient.review.discard(hash),
+      // A merge dialog remembers the commit the screen stood on as it opened — not the one it stands on
+      // later, the pair moves on by itself.
+      setSheet: (sheet: Sheet | null) =>
+        set({
+          sheet:
+            sheet?.kind === "merge" && sheet.seen === undefined
+              ? { ...sheet, seen: shownCommit(get().pair) }
+              : sheet,
+        }),
+      ...composerActions(set, get),
+      pointDecision: (kind: DecisionKey | null) => set(pointAt(get(), kind)),
+      reload: () => {
+        for (const part of get().failed) void LOAD[part]();
+      },
+      openTestCard: (uid: string | null) => set({ testCard: uid }),
+      openCode: (on: boolean) => set({ codePanel: on }),
+      openData: (uid: string | null) => set({ dataBand: uid }),
+      openFile: (path: string | null): void => openFileAction(set, get, () => actions)(path),
+      runBaseTestsAgain: () => {
+        void keeperClient.baseTestsAgain(hash).then(() => {
+          testsPolls = 0;
+          void loadBaseTests();
+        });
+      },
+      stopBaseTests: () => {
+        void keeperClient.baseTestsStop(hash).then(() => void loadBaseTests());
+      },
+      setTestsMode: (mode: TestsMode) => {
+        void keeperClient.baseTestsMode(hash, mode).then(() => {
+          testsPolls = 0;
+          void loadBaseTests();
+        });
+      },
+      setTestsAuto: (on: boolean) => {
+        void keeperClient.baseTestsAuto(hash, on).then(() => void loadBaseTests());
+      },
+      // The stage makes both frames anew on a new count (stage.tsx), opened where the screen is now.
+      reloadFrames: () => {
+        set({ frameLoads: get().frameLoads + 1 });
+        framesAnew();
+        run([]);
+      },
+      waitAgain: () => {
+        const wait = get().appWait;
+        if (!wait) return;
+        clearTimeout(retryTimer);
+        set({ appWait: { ...wait, since: Date.now(), over: false } });
+        void load();
+      },
+      // The pair's own events say the rest: «restarting», then up — the frames anew.
+      restart: () => keeperClient.pairs.start(hash),
+      // The keeper brings the pair to the tip (a new round); its events say the rest, as above.
+      // `committed` — «Back to the commit»: the tip without the folder's uncommitted work.
+      reviewTip: (opts?: { committed?: boolean }) =>
+        keeperClient.pairs.create({ branch: get().view?.branch ?? "", ...opts }),
+      followEdits: async (on: boolean) => {
+        await keeperClient.pairs.followEdits(hash, on);
+      },
+      commits: () => keeperClient.pairs.commits(hash),
+      hold: (sha: string | null) => keeperClient.pairs.hold(hash, sha),
+      // The versions restart on their databases; the pair's events reload the frames.
+      savePoint: async (name?: string) => (await keeperClient.pairs.savePoint(hash, name)).point,
+      resetTo: async (id: string) => (await keeperClient.pairs.resetTo(hash, id)).point,
+      loadNoise: () => void loadNoise(),
+      // The marks come with the page's requests: read them again, the analysis drops (or brings back) the item.
+      markNoise: async (field: NoisyField, on: boolean) => {
+        const { marked } = await keeperClient.markNoise(hash, field, on);
+        set({ noise: { marked, found: get().noise?.found ?? [] } });
+        // The marks travel with the answers: the page's answers come again whole — the item goes (or comes back) at once.
+        const windows = session.requestWindows(true);
+        await keeperClient.requests(hash, windows).then(
+          (requests) => run(session.marksChanged(requests, windows)),
+          // the keeper is restarting: the mark is saved, the review opened again reads it
+          () => {},
+        );
+      },
+      open: (path: string) =>
+        run(session.playScenarios([{ name: `Open ${path}`, start: path, steps: [] }], "all")),
+      openTab: (uid: string, path: string, tab: string) => run(session.openTab(uid, path, tab)),
+    };
+
+    onMessage = (e: MessageEvent) => {
+      const a = app();
+      if (!a || !isWire(e.data) || e.data.pair !== hash) return;
+      // The branch's unseen probe frame says one thing (its origin is the probe port's, no version's).
+      if (e.source !== null && e.source === dataFrameWindow()) {
+        if (e.data.type === "data-look")
+          probe?.heard(e.data as unknown as Extract<AgentMessage, { type: "data-look" }>);
+        return;
+      }
+      const side = SIDES.find((s) => a[s] === e.origin);
+      // A document that has gone has no window: the last words of a page a link just left (the step and
+      // its action) come with no source, once the frame has its next document. The origin says whose they are: a page
+      // of this origin can say anything from the frame anyway, and nobody else posts to this window.
+      if (!side) return;
+      // Base's unseen frame says one thing, and is no version on screen.
+      if (e.source !== null && e.source === lookFrame?.contentWindow) {
+        const said =
+          side === "base" ? frameIntent(e.data, { holdsFocus: false, layerOpen: false }) : null;
+        if (said?.kind === "session" && said.msg.type === "look") run(session.heardLook(said.msg));
+        return;
+      }
+      const heard =
+        e.source === null ? isLastWord(e.data.type) : e.source === frames[side]?.contentWindow;
+      if (!heard) return;
+      // A key counts only from the frame the portal's focus is in (inbound.ts). What the portal
+      // knows itself is where its focus is. (A page can still draw the focus into its frame by script and speak for the
+      // person there: a known limit.)
+      const holdsFocus = e.data.type === "hotkey" && document.activeElement === frames[side];
+      // While a dialog, a sheet or a menu is open the person's keys are its own, from a frame too.
+      const intent = frameIntent(e.data, { holdsFocus, layerOpen: modalLayerOpen() });
+      switch (intent?.kind) {
+        // In the app whose frame it is — its paths are read by that app's module map; the
+        // keeper keeps only the paths this version's proxy served.
+        case "loaded":
+        // The components the document drew there, the same way.
+        case "drawn": {
+          const send = () =>
+            intent.kind === "loaded"
+              ? keeperClient.branchmap.loaded(hash, side, intent.path, intent.urls, a.service)
+              : keeperClient.branchmap.drawn(
+                  hash,
+                  side,
+                  intent.path,
+                  intent.urls,
+                  a.service,
+                  intent.passing,
+                );
+          // The versions diverged — the report waits for how it ends (`syncParted`).
+          if (parting.on) parting.pending.push({ side, doc: parting.helloAt[side], send });
+          else void send().catch(() => {});
+          return;
+        }
+        // The proxy's 502 page (no agent there) says the version's server did not answer.
+        case "down":
+          answered({ type: "down", side, status: intent.status, error: intent.error });
+          return;
+        // The panel's keys pressed while the focus is in the site.
+        case "navigate":
+          navigate(intent.key, get(), actions);
+          keyPressed(intent.key);
+          return;
+        // A or C pressed in the site: the panel points at the button; the focus stays where it is.
+        case "point":
+          actions.pointDecision(intent.key);
+          return;
+        case "session":
+          if (intent.msg.type === "hello") {
+            parting.helloAt[side] = Date.now();
+            answered({ type: "hello", side });
+            // A document just loaded knows nothing of the scale it is drawn at.
+            sendZoom?.(side);
+          }
+          run(session.onAgent(side, intent.msg));
+      }
+    };
+
+    // ---- the pair's view ----
+    load = async () => {
+      try {
+        const res = await keeperClient.view(hash, loginOn);
+        if (res.state === "not-ready") {
+          set({ status: "not-ready", appWait: null });
+          // Asked again while the screen is up; a screen attached later asks itself (attach).
+          if (live) retryTimer = window.setTimeout(load, RETRY_VIEW_MS);
+          return;
+        }
+        const body = res.view;
+        if (!body.apps.length) {
+          if (body.waiting.length) return waitFor(body);
+          throw new Error("No branch service answers HTML at “/” — nothing to show.");
+        }
+        const service = get().app ?? body.apps[0]?.service ?? null;
+        if (!get().view) session.reset(body.routes[0] ?? "/", service);
+        session.secondLook(body.secondLook === true);
+        set({
+          status: "ready",
+          appWait: null,
+          removed: false,
+          discarded: false,
+          view: body,
+          app: service,
+          frameLoads: get().frameLoads + 1,
+        });
+        framesAnew();
+        // The versions loaded anew (a new round, a restart): the probe asks for its ports and judges again.
+        probe?.reset();
+        run(session.forgetData());
+        void loadSchema();
+        void loadBaseTests();
+        void loadReview();
+        void loadBranchMap();
+        void loadNoise();
+      } catch (e) {
+        set({ status: "error", error: (e as Error).message });
+      }
+    };
+    void load();
+    /** One reload at a time: the pair's events come in bursts while it starts. */
+    let reloading: Promise<void> | null = null;
+    const reload = () => {
+      reloading ??= load().finally(() => {
+        reloading = null;
+        // It moved on again while the view was loading.
+        if (get().status === "ready" && framesBehind(get().answering)) void reload();
+      });
+      return reloading;
+    };
+
+    /**
+     * The «Decide» journal: each change of «Decide» with no word of the person's, a line next to the
+     * review's draft. Reads the screen only; a tab of its own (two tabs of one pair write two journals' lines, each with its id).
+     */
+    const tab = Math.random().toString(36).slice(2, 8);
+    const journal = new DecideJournal({
+      snap: () => selfCheckSnap(get()),
+      stepsAfter: (t) => session.stepsAfter(t),
+      wrote: (span) => keeperClient.wrote(hash, span),
+      write: (line) => keeperClient.review.decideLog(hash, { ...line, tab }),
+    });
+    tick = () => {
+      run(session.poll());
+      // A frame's silence is said after SILENT_MS: the clock decides, not an event.
+      checkAnswering();
+      if (get().status === "ready") {
+        try {
+          journal.tick();
+        } catch {
+          // The journal is Twinfork's own record: a snapshot it could not take costs a line, never the screen.
+        }
+      }
+    };
+    // A removed pair's frames load about:blank: no hello comes from there, and none is waited for.
+    frameLoaded = (side) => {
+      if (!get().removed) answered({ type: "load", side, at: Date.now() });
+    };
+    return actions;
+  });
+  // Symmetric, so React's mount → unmount → mount (StrictMode) leaves exactly one listener.
+  store.attach = () => {
+    live = true;
+    window.addEventListener("message", onMessage);
+    pollTimer = window.setInterval(() => tick(), POLL_MS);
+    loadListeners.add(frameLoaded);
+    sendZoom = (side) => {
+      const { view, app } = store.get();
+      const a = view?.apps.find((x) => x.service === app);
+      const w = frames[side]?.contentWindow;
+      if (w && a)
+        w.postMessage({ twinfork: 1, pair: hash, side, type: "zoom", ...zooms[side] }, a[side]);
+    };
+    unsubscribe = listen();
+    // The pair was not ready when the screen went away (or before it came), or no web app had
+    // answered yet and the wait was not over: ask again.
+    const { status, appWait } = store.get();
+    if (status === "not-ready" || (status === "waiting" && !appWait?.over)) void load();
+  };
+  store.dispose = () => {
+    disposeProbe();
+    live = false;
+    window.removeEventListener("message", onMessage);
+    loadListeners.delete(frameLoaded);
+    sendZoom = null;
+    unsubscribe();
+    clearTimeout(hideTimer);
+    clearTimeout(retryTimer);
+    clearTimeout(testsTimer);
+    clearInterval(pollTimer);
+  };
+  // Read-only handle for browser checks (Playwright) and debugging in the console.
+  (window as unknown as { __twinforkCompare?: CompareStore }).__twinforkCompare = store;
+  // How long the repeats took (the tutorial reads it; not part of the screen's state).
+  (window as unknown as MirrorTimingGlobal)[MIRROR_TIMING_GLOBAL] = () => session.mirrorTimings();
+  // The list as the self-checks read it (src/compare/self-check.ts, scripts/self-check.ts): read only.
+  (window as unknown as SelfCheckGlobal)[SELF_CHECK_GLOBAL] = (step) =>
+    selfCheckSnap(store.get(), step);
+  // …and what the versions wrote over a span, for the probe's «Decide» lines: read only too.
+  (window as unknown as SelfCheckWroteGlobal)[SELF_CHECK_WROTE] = (t0, t1) =>
+    keeperClient.wrote(hash, { t0, t1 });
+  return store;
+}

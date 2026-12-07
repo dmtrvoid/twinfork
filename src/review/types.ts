@@ -1,0 +1,632 @@
+// The review of one branch: every item the person has seen (or must see), what they decided,
+// and the conversation with the agent about it. Lives as `.twinfork/state.json` in the branch;
+// between returns, the pair keeper keeps a draft in the main checkout.
+// Pure data, shared by the pair keeper, the portal and the CLI (`twinfork reply`).
+import type { Anchor } from "../compare/anchor.js";
+import type { Entry } from "../compare/list.js";
+import type { ValuePair } from "../data/types.js";
+import type { TaskPage, TaskSource, TaskTarget } from "../tasks/types.js";
+import type { FileWaits } from "./counting.js";
+
+/**
+ * Version 2 — one change of format: an element's item is one per change in the code, its pages inside (`ElementEntry.on`); an
+ * off-page item's `page` is a path (the page its action was on), never the name of a group; a word on one change inside
+ * an item carries `part` (the marks on the lens's rows). A file of version 1 is read as version 2 (review/migrate.ts).
+ */
+export const REVIEW_VERSION = 2;
+
+export interface ReviewFile {
+  version: typeof REVIEW_VERSION;
+  branch: string;
+  /** Each round compares one commit of the branch with base; the last one is going on. */
+  rounds: Round[];
+  items: ReviewItem[];
+  /**
+   * The last merge into main stopped on a conflict: the main branch (`main`, `master`), its commit
+   * then and the files both changed.
+   * `feedback.md` tells the agent; a new round (new code) clears it.
+   */
+  conflict?: { at: string; main: string; sha: string; files: string[] };
+  /**
+   * Comments on the whole branch, not on an item — written with `say(BRANCH_UID, remark)`, told to the
+   * agent in `feedback.md` («To the whole branch»; one ending in «?» is a question). Each with the round it was made in.
+   * Absent — none.
+   */
+  branchNotes?: BranchNote[];
+  /**
+   * The life of the versions' databases its session-action items were found in: when they last got
+   * their data anew (`filledAt` of the pair). Absent — before any, or saved before the mark.
+   */
+  filledAt?: number;
+  /**
+   * Version 2: items that turned out to be one change in the code with another and were joined into it —
+   * their id → the id they live on as (review/join.ts). A copy that still has such an item (the branch's file of an
+   * earlier return, the agent's reply to its old id) is read into the item it joined. Absent — none.
+   */
+  joined?: Record<string, string>;
+}
+
+export interface Round {
+  /** 1, 2, … */
+  n: number;
+  base: string;
+  branch: string;
+  /** ISO time the round started (the pair was created or moved to a new commit). */
+  at: string;
+  /**
+   * ISO time the pair was first up on this round's commit: from then on the person reviews it. The
+   * last such round is the commit a merge takes.
+   */
+  readyAt?: string;
+  /**
+   * ISO time the person last returned the branch to the agent in this round: what was said before it went out. Stamped by the
+   * keeper once the commit of the return is in the branch (`ReviewStore.returned`), so the committed copy never has its own.
+   */
+  returnedAt?: string;
+  /**
+   * ISO time the branch map of the round's commits was first computed and
+   * gave the review its files — the comparison computed the round. The keeper's own: a copy from the branch never
+   * brings it (review/checked.ts).
+   */
+  comparedAt?: string;
+  /**
+   * ISO time a portal tab first compared the round's page on screen and said so under the
+   * portal's token (`SeenUpdate.opened`) — the person opened the round's compare screen. The keeper's own, as above.
+   */
+  openedAt?: string;
+}
+
+// Where a changed line stands, read from the
+// code by branchmap/edit-place.ts (the keeper's side), kept on a file subject as `place`, said by review/place-words.ts.
+// Here, with the subjects: branchmap reads review, and the portal and `feedback.md` read both.
+/** What runs the code an edit is in, as far as the file says. */
+export type Where =
+  /** Not told: not JS or TS, not parsed, deleted. */
+  | { kind: "unknown" }
+  /** The top level of the module. */
+  | { kind: "module" }
+  /** The body of a component or of a top-level function, with what runs along with it (`.map`, `useMemo`, a helper it calls). */
+  | { kind: "function"; name: string | null }
+  /** Right after the body, without an action: `useEffect`, a `ref`, `DOMContentLoaded`. */
+  | { kind: "effect"; of: string }
+  /** A function inside; what calls it is not told. `of` — the call it was given to («transaction»). */
+  | { kind: "inner"; of: string | null }
+  /** After an action: an `onX` prop, a listener. `event` — «onClick», «submit». */
+  | { kind: "handler"; event: string }
+  /** After a delay: `setTimeout`, `setInterval`. */
+  | { kind: "timer"; of: string }
+  /** The handler of a server's route: «POST», «/login» as the file writes it (a mount's prefix is another file's). */
+  | { kind: "route"; method: string; path: string | null }
+  /** A server's action: `"use server"`, a route module's `action`. */
+  | { kind: "action"; name: string | null };
+
+/**
+ * A condition: `if` and its `else`, `catch` (a promise's too), `case` and `default`, `a && …`, `a ? … : …`, and a `fallback`
+ * (`a ?? …`, `a || …`). `text` — as it is said: «if (onlyInStock)», «paid ? … :», «case "x"».
+ */
+export interface Condition {
+  kind: "if" | "catch" | "case" | "and" | "ternary" | "fallback";
+  text: string;
+}
+
+/**
+ * Where a file's edit stands, as data — the keeper
+ * reads it (branchmap/edit-place.ts, `editAtOf` of branchmap/edit-at.ts), the portal and `feedback.md` say it. The first changed line that asks
+ * for a press, else the first: `line` of the branch's file, what runs it, the condition it is under or in, the early return
+ * above it. `asks` — that place may not have run as the page opened (`askPlace`): the file waits for «✓ Looked, accept»
+ * until an item shows the edit (./counting.ts). Absent — the edit is in no place the parse could tell.
+ */
+export interface EditAt {
+  line: number;
+  where: Where;
+  fn: string | null;
+  under: Condition | null;
+  test: Condition | null;
+  exit: string | null;
+  asks: boolean;
+}
+
+/**
+ * A run of changed lines of a file credited to the items of
+ * its page that no item shows (branchmap/unshown.ts) — one card of «CODE · N lines no item shows». `line`..`end` — lines of the
+ * branch's file; `minus` / `plus` — the removed and added lines there, trimmed (a removed line is numbered by the branch line it
+ * stood before); `param` — the address parameter the lines read («page»: «Open /?page=… in both»), absent — none known.
+ */
+export interface Unshown {
+  line: number;
+  end: number;
+  minus: string[];
+  plus: string[];
+  param?: string;
+  /**
+   * Of a server file, the lines that took a field out of an answer (`field`, of the request `at`, «GET
+   * /api/items») that a file of the web code still reads (`file`, `line`: «apps/desk/src/pages/ItemPage.tsx», 42) — the other
+   * client of the endpoint that would break (branchmap/still-read.ts). Absent — none known.
+   */
+  reads?: StillRead;
+  /** What the review's screen cannot prove of these lines (branchmap/beyond.ts); absent — nothing known. */
+  beyond?: Beyond;
+}
+
+/**
+ * Lines the preview cannot prove: they depend on an environment a desktop Chromium is not (`on` — «touch», «Safari», «the
+ * on-screen keyboard», in the order they are said), or run after a timer, racing the person's clicks.
+ */
+export type Beyond = { kind: "device"; on: string[] } | { kind: "timer" };
+
+/** A field an answer lost, and the first file of the web code that still reads it. */
+export interface StillRead {
+  field: string;
+  at: string;
+  file: string;
+  line: number;
+}
+
+/** A changed file of the branch as a review item (the «Branch» tab). */
+export interface FileSubject {
+  kind: "file";
+  /** `file␟<path>` (`fileUid`, ./uid.ts). */
+  uid: string;
+  /** The file name; `detail` — «+12 −3». */
+  label: string;
+  detail: string;
+  /** Repo-relative path. */
+  path: string;
+  added: number;
+  removed: number;
+  /** A hash of its changed lines against base: an accept holds while it is the same. */
+  digest?: string;
+  /** What the file is (the branch map's layer): `feedback.md` says how to make it visible. */
+  layer?: "web" | "backend" | "schema" | "other";
+  /**
+   * Where the branch map puts it now. A file that was seen, or a backend file an API, schema or
+   * data item points to, is judged through those items; the rest wait for a verdict of their own.
+   */
+  group: "unseen" | "behind-action" | "seen" | "backend" | "unlinked";
+  /** Behind an action: whether the compared pages drew the component (`FileGroup.drawn`); absent — not known. */
+  drawn?: boolean;
+  /** Behind an action: a module of functions or data (`FileGroup.module`) — it waits for the page where it differs. */
+  module?: true;
+  /** Behind an action: drawn only in passing states, a hover (`FileGroup.passing`) — it waits for the person. */
+  passing?: true;
+  /** Behind an action: what its changed lines touch (`FileGroup.touches`); absent — kept before the map read them. */
+  touches?: "nothing" | "masked" | "style" | "text" | "code";
+  /** The pages it is on that were compared in part (`FileGroup.inPart`): it waits for the person. */
+  inPart?: string[];
+  /** The `api-shape` items whose endpoint its changed lines call (`MapFile.adapts`). */
+  adapts?: string[];
+  /**
+   * Where its edit stands (`FileGroup.place`) — behind an action, or seen by its route with no item of its
+   * own. `place.asks`: it waits for «✓ Looked, accept» (counting.ts `fileWait`).
+   */
+  place?: EditAt;
+  /**
+   * Seen through the items of its page, the runs of its changed lines no item shows
+   * (`FileGroup.unshown`): it waits for «✓ Looked, accept» (counting.ts `fileWait`, `unshown`). Absent — every line is shown.
+   */
+  unshown?: Unshown[];
+  /**
+   * Of a file that waits by its place (not checked, behind an action, may not have run), the runs of its changed lines the
+   * screen cannot prove (`MapFile.beyond`): «N not provable here» counts them. Absent — none known.
+   */
+  beyond?: Unshown[];
+}
+
+/**
+ * A task the person set in an external tool and imported into the branch (the bridge). Its person's
+ * remark (round 0) is the task text, so `twinfork reply`, the second round and `feedback.md` work as for any item.
+ */
+export interface TaskSubject {
+  kind: "task";
+  /** `task␟<source>␟<sourceId>` (`taskUid`): the same task imported again is the same item. */
+  uid: string;
+  /** The target's label («Submit button»); `detail` — the task text, clipped. */
+  label: string;
+  detail: string;
+  source: TaskSource;
+  sourceId: string;
+  page: TaskPage;
+  target: TaskTarget;
+  screenshot?: string;
+  /** Set by the comparison screen (phase 2): where the target is on base and what changed there. */
+  link?: TaskLink;
+}
+
+/** A task resolved on the base version of a review and tied to the list entries at its element. */
+export interface TaskLink {
+  /** The round the link was made in. */
+  round: number;
+  /** The target on base; null — neither the selector nor the text fallback found it. */
+  anchor: Anchor | null;
+  /** How the target was found. */
+  fit: "css" | "text" | "none";
+  /** List entries (uids) of the change at the target; empty — no change in the markup there. */
+  entries: string[];
+  /**
+   * How the page was compared this round. "rewritten" — not element by element (rewritten and not
+   * shown in full, or new): `entries` say nothing. Absent — element by element (links stored before it read so).
+   */
+  compared?: "rewritten";
+}
+
+export type Subject = Entry | FileSubject | TaskSubject;
+
+export interface ReviewItem {
+  /** Stable across sessions and rounds: the list entry's uid, or `fileUid(path)`. */
+  id: string;
+  /** What it is, as last seen. A list entry is stored not live. */
+  subject: Subject;
+  /** Where to look in the code: changed files of the branch the item's page loaded. */
+  files: string[];
+  /** The last round the item was seen in. */
+  seenIn: number;
+  /** Its state was visited again in this round and it no longer differs. */
+  gone?: number;
+  /**
+   * The «Round N» tab: the round the item was first seen in. Absent — seen before the
+   * mark (a review saved earlier): of no round the tab shows, never «new».
+   */
+  firstIn?: number;
+  /**
+   * The last round its look changed in — the signature of what is seen (`signatureOf`, the one an accept
+   * stands on) became another. Absent — never changed since it was first seen, or saved before the mark.
+   */
+  changedIn?: number;
+  /**
+   * When the keeper first had the item (ms, this machine's clock) — a finding of a time a version's
+   * Postgres was down goes once it is up (`ReviewStore.dbRevived`). Absent — had before the mark, or not a finding of
+   * the screen (a file, a task).
+   */
+  foundAt?: number;
+  /** The history of the item: what was asked and answered, oldest first. Append only. */
+  thread: Message[];
+}
+
+interface MessageBase {
+  /** Unique within the review; merging two copies is a union by id. */
+  id: string;
+  /** ISO time. */
+  at: string;
+  round: number;
+}
+
+/**
+ * Version 2: the change inside the item an accept is about — an opaque id
+ * of one of its changes inside (the rows of the lens): `<kind>␟<anchorKey>` (compare/one-change.ts `withParts`), not a
+ * diff item's `id` as it is (`DiffItem.id` is `nodeKey#n`, which is not stable between rounds nor between the pages of
+ * one item). Absent — the item as a whole. The marks on the lens's rows are `accept` /
+ * `unaccept` with `part`; an element is accepted once each of its changes inside is (thread.ts `decided`, `partMark`).
+ * A comment or a question about a row is the item's (remarks have no `part`.
+ */
+interface OnPart {
+  part?: string;
+}
+
+/**
+ * The remark is an exception to a group's rule — the group of items one change in
+ * the code made (compare/groups.ts), the rule the person says for the whole of it. Every exception of one group carries the
+ * same rule; `feedback.md` says the rule once and lists the exceptions under it. The group is a view, not an item: only
+ * the remarks hold it, so a group the list no longer draws is still said right.
+ */
+export interface RemarkGroup {
+  /** The group's key (`Group.key`). */
+  key: string;
+  /** How the group is named for the agent: «Actions · App», the cause step's words. */
+  label: string;
+  /** How many items the group had when the person spoke. */
+  size: number;
+  /** What the person says is right for the whole group. */
+  rule: string;
+}
+
+export interface PersonRemark extends MessageBase {
+  from: "person";
+  type: "remark";
+  /** What is wrong and what to do — or the question. */
+  text: string;
+  /** A question: the agent answers in words and does not touch the code. */
+  question?: true;
+  /**
+   * A fix whatever its last character: «Make it a fix» on a comment that ends in «?». The agent changes
+   * code for it; it is no question (`isQuestion`).
+   */
+  fix?: true;
+  /** An exception to a group's rule. */
+  group?: RemarkGroup;
+  /**
+   * What the item was when the person spoke, in one line (`describeSubject(…).acceptedAs`, as an accept keeps it): the
+   * fixed item's «round N → round N+1» shows it struck out over what it is now. Absent — said before 2026-12-04, or of
+   * the whole branch.
+   */
+  was?: string;
+}
+
+/** A comment on the whole branch: a remark of the person's, of no item. */
+export interface BranchNote extends PersonRemark {
+  round: number;
+  /**
+   * The person took it back at this ISO time: it stays, struck out, and holds nothing.
+   * `sent` — the agent had it by then: the next return tells it withdrawn (`withdrawalsToTell`).
+   */
+  withdrawn?: { at: string; sent: boolean };
+}
+
+export interface PersonVerdict extends MessageBase, OnPart {
+  from: "person";
+  /** `unaccept` takes an accept back (the item is unseen again). */
+  type: "accept" | "unaccept";
+  /** «refactoring, nothing on screen» for a file accepted without looking. */
+  note?: string;
+  /** An accept: the signature of what was accepted (signature.ts) — it holds while that is the same. */
+  sig?: string;
+  /** An accept: what was accepted, in one line («Expenses → Website»), for the history. */
+  was?: string;
+}
+
+export interface AgentReply extends MessageBase {
+  from: "agent";
+  /** taken — working on it; done — changed the code (text: what); answered — words only. */
+  type: "taken" | "done" | "answered";
+  /** What is answered: id of a PersonRemark or a PersonObjection of the same item. */
+  re: string;
+  text?: string;
+}
+
+/**
+ * One Effect of a Root cause, as the person saw it when objecting. An echo on screen is
+ * found again by its page and anchor keys (its label when it has no keys); a folded item of parts
+ * 2–3 by its review item id.
+ */
+export interface EffectRef {
+  /** Page (path + search) it was seen on. */
+  page: string;
+  /** «VAT», «Cell “Net”». */
+  label: string;
+  /** The element's anchor keys «side␟anchor key» (`effectKey`, compare/anchor.ts; EchoRef.keys); empty — not on screen then. */
+  keys: string[];
+  /** What the screen showed in each version (an echo on screen). */
+  value?: ValuePair;
+  /** A folded item under the root: its review item id. */
+  item?: string;
+}
+
+/**
+ * «this element should not have changed» about one Effect of a Root cause, in the root's
+ * thread. The root's accept does not cover it: it holds the branch «not ready» until withdrawn.
+ */
+export interface PersonObjection extends MessageBase {
+  from: "person";
+  type: "objection";
+  effect: EffectRef;
+  /** What should have happened instead; empty — the objection says it all. */
+  text?: string;
+}
+
+/** The person takes an objection back (the agent answered, or it was a mistake). */
+export interface PersonWithdraw extends MessageBase {
+  from: "person";
+  type: "withdraw";
+  /** The objection withdrawn: id of a PersonObjection of the same item. */
+  re: string;
+}
+
+export type Message = PersonRemark | PersonVerdict | PersonObjection | PersonWithdraw | AgentReply;
+
+/**
+ * What the person decided, from the thread: the last of remark / accept / unaccept wins. `changed` —
+ * accepted, but seen in a later round as something else: open again, like `unseen`. `fixed` — the person's last word
+ * is a remark and the agent's latest answer to it is «done»: the comment is the person's again, the
+ * item is open — to accept or to comment again. Nothing goes back to the agent for it until the person speaks.
+ */
+export type Verdict = "unseen" | "accepted" | "remark" | "changed" | "fixed";
+
+/** Where the last remark stands with the agent; null — there is no remark. */
+export type AgentState = "waiting" | "taken" | "done" | "answered";
+
+/** An objection with where it stands. `open` — not withdrawn: it holds readiness. */
+export interface ObjectionState {
+  objection: PersonObjection;
+  agent: AgentState;
+  open: boolean;
+}
+
+/**
+ * The review counted in DECISIONS — the unit the head of the panel says: a group
+ * of changes (src/compare/groups.ts) is one, a step that stands under its element is decided with it, every other item,
+ * file, test of base is one. Every place that says «N of M accepted» reads this and no other count (review/decisions.ts).
+ */
+export interface DecisionCount {
+  total: number;
+  accepted: number;
+  /** Decisions that keep the branch from being ready: one of their items is not accepted or holds an open objection. */
+  open: number;
+  /** Accepted decisions with an item accepted in an earlier round that this round has not seen. */
+  recheck: number;
+  /** Of `open`, those with an item under «Earlier states» nobody has said a word on. */
+  earlier: number;
+}
+
+/** Every open item and whether the branch is ready to merge (all accepted). */
+export interface Readiness {
+  ready: boolean;
+  accepted: number;
+  total: number;
+  /** Items that keep it from being ready, list order. */
+  open: string[];
+  /** Open objections to Effects: each holds the branch not ready, accepted root or not. */
+  objections: number;
+  /**
+   * Accepted items this round has not seen — accepted in an earlier one, their page not opened since: still
+   * accepted, but they hold the branch not ready. List order; not in `open`.
+   */
+  recheck: string[];
+  /**
+   * The comments on the whole branch made this round (`notesOfRound`), questions
+   * aside (answered in words, they hold nothing). Each holds the branch not ready, as a comment on an item does, until the
+   * agent's next commit opens a new round.
+   */
+  notes: number;
+  /**
+   * Of `total` and `accepted`, the files: while the count holds files only, the head says
+   * «Nothing to accept · N files not checked». `byWait` — those not accepted, by why they wait
+   * (`fileWait`): `cannot-see` is «N files to look at», `in-part` goes by `partPages`, those pages, each once: «N pages to
+   * look at», and the other two are «not checked» (`notCheckedOf`).
+   */
+  files: {
+    total: number;
+    accepted: number;
+    byWait: FileWaits;
+    partPages: number;
+    /** The lines of the files that wait on `unshown` — «N lines to look at» (review/unshown-rows.ts). */
+    unshownLines: number;
+  };
+  /** Of `open`, the items under «Earlier states» nobody has said a word on (`leftWithoutVerdict`). */
+  earlier: number;
+  /**
+   * The same review in decisions, not items (`DecisionCount`): what every counter on a screen, in the CLI, in a refusal and in a
+   * commit message says. `accepted`, `total`, `open`, `recheck` and `earlier` above stay the items' — they say what holds the
+   * merge, item by item, and what `feedback.md` lists.
+   */
+  decisions: DecisionCount;
+}
+
+/** What the list tells the review after a visit (see `see`). */
+export interface SeenUpdate {
+  upsert?: Subject[];
+  /** Item id → changed files of the branch it leads to. */
+  files?: Record<string, string[]>;
+  /** Items whose state was visited and no longer differs. */
+  gone?: string[];
+  /** Items that left the list for good (a stale guess): removed only if nobody wrote about them. */
+  drop?: string[];
+  /**
+   * Items the list found to be another's change on another page (one change in the code — `from` → `into`):
+   * `from` joins `into` with its pages and its thread (review/join.ts); nothing said is lost.
+   */
+  moved?: Record<string, string>;
+  /**
+   * An upserted element of several pages → the page it is on screen on now. The
+   * keeper stamps that page with the going round (`PageResult.seenIn`); the item's other pages keep the round they were
+   * seen in — «to recheck» goes once each of them is seen.
+   */
+  seenOn?: Record<string, string>;
+  /**
+   * The branch commit whose page this tab compared on screen — its frames
+   * on that commit, the page's list done. The going round of that commit is opened by the person (`Round.openedAt`);
+   * another round's commit opens nothing. Taken only from the portal's routes, under its token.
+   */
+  opened?: string;
+}
+
+/**
+ * What the person says on an item: a remark or a question, a verdict — or, on a Root cause, an
+ * objection to one of its Effects and its withdrawal. One input for the store, the
+ * routes and the screen.
+ */
+export type SayInput =
+  | {
+      type: "remark";
+      text: string;
+      question?: boolean;
+      /** A fix, though it ends in «?». With `re` — the person's saved remark of that id is changed to a fix in place. */
+      fix?: boolean;
+      re?: string;
+      group?: RemarkGroup;
+    }
+  | {
+      type: "accept" | "unaccept";
+      note?: string;
+      part?: string;
+      /** Sent with others («Accept N», A on a group) — a critical test item refuses it; never written down. */
+      batch?: boolean;
+    }
+  | ObjectionInput;
+
+/**
+ * An Effect as the screen names it — an echo on screen by its page and anchor keys (its
+ * label when it has none), or a folded item by its review item id.
+ */
+export interface EffectAddress {
+  page?: string;
+  keys?: string[];
+  label?: string;
+  item?: string;
+}
+
+/**
+ * An objection to an Effect of a Root cause, or its withdrawal. The effect is addressed
+ * as an echo on screen (its page and anchor keys, or its label when it has none) or as a folded
+ * item (`item`); the store writes down the effect as the root has it.
+ */
+export type ObjectionInput =
+  | { type: "objection"; effect: EffectAddress; text?: string }
+  | { type: "withdraw"; re: string };
+
+/**
+ * Why a merge is refused, as a code: the portal decides by it — «Merge anyway» for a round not
+ * compared or items not accepted — never by the words, which may change. The table of every refusal, the state it comes
+ * from and its next step — src/review/refusals.test.ts.
+ */
+export const MERGE_REFUSALS = [
+  /** The branch is already in main. */
+  "merged",
+  /** The branch's tip is in main, the commit the review looked at is not: it was set back to main. */
+  "reset",
+  /** The pair never came up on the branch's commit: nothing was checked. */
+  "not-reviewed",
+  /** The branch took main in after the check. */
+  "base-moved",
+  /** The review looked at a snapshot of uncommitted work. */
+  "uncommitted",
+  /** New code after the check and the review is stopped: no round comes by itself. */
+  "stopped",
+  /** New code after the check; the review comes up on it by itself. */
+  "new-commit",
+  /** The going round was not compared on screen — «Merge anyway» goes past it. */
+  "not-compared",
+  /** Items not accepted — «Merge anyway» goes past them. */
+  "not-ready",
+  /** The checkout of the branch is in the middle of a merge or a rebase: nothing is written into it. */
+  "agent-busy",
+  /** No main branch, or only a remote one. */
+  "no-main",
+  "no-local-main",
+  /** Main is checked out in no folder. */
+  "main-not-open",
+  /** The main checkout is in the middle of a merge or a rebase (an interrupted merge, say). */
+  "main-busy",
+  /** The main checkout has uncommitted changes. */
+  "main-dirty",
+  /** An untracked review file of main is in the way. */
+  "untracked",
+  /** The branch and main changed the same places (`conflicts`). */
+  "conflict",
+  /** git itself failed; nothing changed. */
+  "failed",
+] as const;
+export type MergeRefusal = (typeof MERGE_REFUSALS)[number];
+
+/** Merge into main: done, or why not (conflicting files listed). */
+export type MergeResult =
+  | { ok: true; sha: string }
+  | { ok: false; code: MergeRefusal; reason: string; conflicts?: string[] };
+
+/** A refusal's code from an answer of the keeper (the body of a 409, a thrown error): an unknown one is `failed`. */
+export const mergeRefusalOf = (code: unknown): MergeRefusal =>
+  (MERGE_REFUSALS as readonly unknown[]).includes(code) ? (code as MergeRefusal) : "failed";
+
+/** Why a discard is refused. */
+export type DiscardRefusal =
+  /** The branch is main. */
+  | "main"
+  /** The branch is checked out in a folder: `command` frees it. */
+  | "checked-out"
+  /** The pair could not be removed (a step of it still runs): nothing was deleted, the branch is there. */
+  | "pair-busy"
+  /** git could not delete the branch. */
+  | "failed";
+
+/** Discard: done — `sha` is the tip of the branch deleted (`git branch <name> <sha>` restores it) — or why not. */
+export type DiscardResult =
+  | { ok: true; sha: string }
+  | { ok: false; code: DiscardRefusal; reason: string; command?: string };

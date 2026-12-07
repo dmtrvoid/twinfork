@@ -1,0 +1,472 @@
+// The cursor inside one version. Where the real cursor is, this version reports what is under
+// it — an element with a pair, or its nearest ancestor with one, or a block only this version
+// has — by the cursor map the portal sends. Where the cursor is not, in split view it draws the
+// ghost: on the paired element, at the same share of its box; translucent when only an ancestor
+// paired; hidden with a label at the edge when the element is missing here; an arrow at the edge
+// when the pair is out of view. In either view the element under it looks hovered (service
+// classes) and the page hears the pointer come (`Repeat`); the same for the focus.
+import type { Point } from "../compare/anchor.js";
+import type { AgentMessage, PortalMessage } from "../compare/protocol.js";
+import { REPEAT_SETTLE_MS } from "../text/rules.js";
+import { OVERLAY_ID } from "./capture.js";
+import { levelOf } from "./cursor-level.js";
+import { closestOf, eventElement, focusedElement, nodeUnder, pointIn } from "./dom.js";
+import type { Page } from "./page.js";
+import { kindColor } from "./palette.js";
+import { installPseudoStates, type PseudoStates } from "./pseudo.js";
+import { Repeat } from "./repeat.js";
+import { adoptStyles } from "./sheet.js";
+import { nativeHasFocus } from "./stand-in.js";
+import { measureContext } from "./text-width.js";
+
+type Ghost = Extract<PortalMessage, { type: "ghost" }>;
+type Caret = Extract<PortalMessage, { type: "caret" }>;
+
+export interface CursorHost {
+  post(msg: AgentMessage): void;
+  /** The page: the current snapshot, its elements and the lookups between them. */
+  page: Page;
+  /** The pointer or the focus moved here, the person's or its repeat (`HoverStates`). */
+  touched(): void;
+  /** The page had its moment after that: publish it as it is now, if it changed. */
+  settled(): void;
+}
+
+const CSS = `
+.g { position: fixed; left: 0; top: 0; pointer-events: none; transition: transform .12s ease-out, opacity .12s; will-change: transform; }
+.g svg { display: block; filter: drop-shadow(0 1px 1.5px rgba(0,0,0,.35)); }
+.g .t { position: absolute; left: 14px; top: 16px; font: 700 10px -apple-system, system-ui, sans-serif;
+  background: #171717; color: #fff; border-radius: 999px; padding: 1px 6px; white-space: nowrap; }
+.g.approx { opacity: .45; }
+.box { position: fixed; border: 1.5px dashed rgba(23,23,23,.45); border-radius: 8px; pointer-events: none; }
+.edge { position: fixed; display: inline-flex; gap: 6px; align-items: center; pointer-events: none;
+  font: 600 11.5px -apple-system, system-ui, sans-serif; color: #171717; background: #fff; border-radius: 999px;
+  padding: 4px 9px 4px 7px; box-shadow: 0 0 0 1px #ddd, 0 2px 6px rgba(0,0,0,.08); white-space: nowrap;
+  left: 50%; transform: translateX(-50%); }
+.edge i { width: 8px; height: 8px; border-radius: 50%; display: block; }
+.ring { position: fixed; width: 26px; height: 26px; margin: -13px 0 0 -13px; border: 2px solid #171717;
+  border-radius: 50%; pointer-events: none; animation: ring .45s ease-out forwards; }
+@keyframes ring { from { opacity: .7; transform: scale(.5); } to { opacity: 0; transform: scale(1.3); } }
+.caret { position: fixed; width: 2px; background: #171717; pointer-events: none; animation: blink 1s steps(1) infinite; }
+@keyframes blink { 50% { opacity: 0; } }
+`;
+
+/** The pointer's arrow, built by the DOM: a site's Trusted Types refuse `innerHTML` with a string. */
+function arrow(): SVGSVGElement {
+  const svgOf = <K extends "svg" | "path">(tag: K, attrs: Record<string, string>) => {
+    const el = document.createElementNS("http://www.w3.org/2000/svg", tag);
+    for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
+    return el;
+  };
+  const svg = svgOf("svg", { width: "16", height: "20", viewBox: "0 0 16 20" });
+  svg.append(
+    svgOf("path", {
+      d: "M1 1v15l4-3.6 2.6 6 2.6-1.1-2.5-5.9H13z",
+      fill: "#171717",
+      stroke: "#fff",
+      "stroke-width": "1.3",
+    }),
+  );
+  return svg;
+}
+
+export class Cursor {
+  private split = false;
+  private map: { seq: number; paired: Set<number>; only: Set<number> } | null = null;
+  private pseudo: PseudoStates | null = null;
+  private layer: HTMLElement;
+  private ghostEl: HTMLElement;
+  private box: HTMLElement;
+  private edge: HTMLElement;
+  private caretEl: HTMLElement;
+  private ghost: Ghost | null = null;
+  private caret: Caret | null = null;
+  private down = false;
+  private frame = 0;
+  private pending: { x: number; y: number; el: Element } | null = null;
+  /** The last cursor message sent, to skip identical ones (60 per second otherwise). */
+  private sent = "";
+  /** The ghost's markup as drawn: rebuilt only when the leader or the level changes. */
+  private drawn = "";
+  /** The other version's pointer and focus, for this page's handlers. */
+  private repeat: Repeat;
+  /** The browser's real focus is on something of this page (its `focusin`, no `focusout` since). */
+  private focusHere = false;
+  /** Waiting for the page to have its moment after the pointer or the focus moved. */
+  private settling = 0;
+
+  constructor(
+    private host: CursorHost,
+    root: ShadowRoot,
+  ) {
+    this.repeat = new Repeat({ post: host.post, touched: () => this.touched() });
+    adoptStyles(root, CSS);
+    this.layer = document.createElement("div");
+    this.ghostEl = document.createElement("div");
+    this.ghostEl.className = "g";
+    this.box = document.createElement("div");
+    this.box.className = "box";
+    this.edge = document.createElement("div");
+    this.edge.className = "edge";
+    this.caretEl = document.createElement("div");
+    this.caretEl.className = "caret";
+    this.layer.append(this.box, this.ghostEl, this.edge, this.caretEl);
+    root.append(this.layer);
+    this.hide();
+    this.listen();
+    const redraw = () => this.draw();
+    addEventListener("scroll", redraw, { capture: true, passive: true });
+    addEventListener("resize", redraw, { passive: true });
+  }
+
+  setMode(split: boolean) {
+    this.split = split;
+    if (split) this.forced();
+    else {
+      this.pseudo?.dispose();
+      this.pseudo = null;
+      this.ghost = null;
+      this.caret = null;
+      this.hide();
+    }
+  }
+
+  /**
+   * The pointer or the focus moved here, either way. Once it rests the page is taken as it is: what only CSS shows
+   * (`:hover`, or a service class) moves no clock of the page, and the two versions are to be compared under it.
+   */
+  private touched() {
+    this.host.touched();
+    clearTimeout(this.settling);
+    this.settling = window.setTimeout(() => {
+      this.host.settled();
+      this.repeat.done();
+    }, REPEAT_SETTLE_MS);
+  }
+
+  /** The service classes: from the first element they are for (overlay), or from entering split view. */
+  private forced(): PseudoStates {
+    this.pseudo ??= installPseudoStates();
+    return this.pseudo;
+  }
+
+  setMap(m: Extract<PortalMessage, { type: "cursor-map" }>) {
+    this.map = { seq: m.seq, paired: new Set(m.paired), only: new Set(m.only) };
+    // Nothing need move for the pointer or the focus to name another node now: the other version is told again.
+    this.sent = "";
+    const p = this.pending;
+    if (p) {
+      if (!p.el.isConnected) p.el = document.elementFromPoint(p.x, p.y) ?? p.el;
+      this.report();
+    }
+    if (this.focusHere) this.postCaret();
+  }
+
+  // ---------- where the real cursor is ----------
+
+  private listen() {
+    const track = (e: PointerEvent) => {
+      const el = eventElement(e);
+      if (!e.isTrusted || !el) return;
+      this.pending = { x: e.clientX, y: e.clientY, el };
+      if (this.frame) return;
+      this.frame = requestAnimationFrame(() => {
+        this.frame = 0;
+        this.report();
+      });
+    };
+    addEventListener("pointermove", track, { capture: true, passive: true });
+    // No move comes when the page moves under a still pointer (a scroll, a layout), only these do.
+    addEventListener(
+      "pointerover",
+      (e) => {
+        if (!e.isTrusted) return;
+        this.touched();
+        // The real pointer is here now: before the page's own handlers hear it.
+        this.repeat.pointer(null);
+        track(e);
+      },
+      { capture: true, passive: true },
+    );
+    addEventListener("pointerout", (e) => e.isTrusted && this.touched(), {
+      capture: true,
+      passive: true,
+    });
+    const press = (down: boolean) => (e: PointerEvent) => {
+      const el = eventElement(e);
+      if (!e.isTrusted || !el) return;
+      this.down = down;
+      if (down && this.split) this.ring(e.clientX, e.clientY);
+      this.pending = { x: e.clientX, y: e.clientY, el };
+      this.report();
+    };
+    addEventListener("pointerdown", press(true), { capture: true, passive: true });
+    addEventListener("pointerup", press(false), { capture: true, passive: true });
+    document.documentElement.addEventListener("pointerleave", (e) => {
+      if (!e.isTrusted) return;
+      this.pending = null;
+      this.touched();
+      this.host.post({ type: "cursor-out" });
+    });
+    // The focus and a field's caret, for the other version to show the same.
+    addEventListener(
+      "focusin",
+      (e) => {
+        if (!e.isTrusted) return;
+        this.focusHere = true;
+        this.touched();
+        this.postCaret();
+      },
+      true,
+    );
+    addEventListener(
+      "focusout",
+      (e) => {
+        if (!e.isTrusted) return;
+        this.touched();
+        // To another element here its `focusin` says it.
+        if ((e as FocusEvent).relatedTarget) return;
+        // A page that moves the focus inside its own blur (a picker giving it back to its control as it closes) leaves
+        // this blur without a `relatedTarget` though the focus stays here: whether it left is seen a moment later (F2:
+        // the other version heard the focus go and come back, and the picker opened its list again).
+        setTimeout(() => {
+          const el = focusedElement();
+          if (nativeHasFocus() && el && el !== document.body && el !== document.documentElement)
+            return;
+          this.focusHere = false;
+          this.host.post({ type: "caret-out" });
+        }, 0);
+      },
+      true,
+    );
+    const caret = (e: Event) => {
+      if (e.isTrusted) this.postCaret();
+    };
+    document.addEventListener("selectionchange", caret);
+    addEventListener("keyup", caret, true);
+  }
+
+  /** Where the focus is now, and a field's caret; nothing of the page has it — nothing to say. */
+  private postCaret() {
+    const el = focusedElement();
+    if (!el || el === document.body || el === document.documentElement) return;
+    if (closestOf(el, `#${OVERLAY_ID}`)) return;
+    const { page } = this.host;
+    let start: number | null = null;
+    let end: number | null = null;
+    if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
+      try {
+        start = el.selectionStart;
+        end = el.selectionEnd;
+      } catch {
+        // types without a selection (number, email): focus only
+      }
+    }
+    this.host.post({ type: "caret", seq: page.seq, i: page.indexOf(el) ?? null, start, end });
+  }
+
+  /** What is under the cursor, by the map of the last snapshot. */
+  private report() {
+    const p = this.pending;
+    const { page } = this.host;
+    const snapshot = page.snapshot;
+    const map = this.map;
+    if (!p || !snapshot) return;
+    const i = page.nodeOf(p.el);
+    if (i === undefined || !map || map.seq !== snapshot.seq) {
+      this.postCursor({
+        type: "cursor",
+        seq: snapshot.seq,
+        i: null,
+        at: { x: 0, y: 0 },
+        level: "approx",
+        down: this.down,
+      });
+      return;
+    }
+    const hit = levelOf(snapshot.nodes, map, i);
+    if (!hit) return;
+    const { level, target } = hit;
+    const el = page.refs[target];
+    if (!el) return;
+    const r = el.getBoundingClientRect();
+    const at: Point = {
+      x: r.width ? Math.min(1, Math.max(0, (p.x - r.left) / r.width)) : 0.5,
+      y: r.height ? Math.min(1, Math.max(0, (p.y - r.top) / r.height)) : 0.5,
+    };
+    this.postCursor({
+      type: "cursor",
+      seq: snapshot.seq,
+      i: target,
+      at,
+      level,
+      down: this.down,
+    });
+  }
+
+  private ring(x: number, y: number) {
+    const d = document.createElement("div");
+    d.className = "ring";
+    d.style.left = `${x}px`;
+    d.style.top = `${y}px`;
+    this.layer.append(d);
+    setTimeout(() => d.remove(), 500);
+  }
+
+  // ---------- where the ghost is ----------
+
+  setGhost(g: Ghost) {
+    const wasDown = this.ghost?.down ?? false;
+    this.ghost = g;
+    this.draw();
+    const el = this.ghostTarget();
+    if (el && g.down && !wasDown && this.split) {
+      const r = el.getBoundingClientRect();
+      this.ring(r.left + r.width * g.at.x, r.top + r.height * g.at.y);
+    }
+    const node = g.hover ?? g.i;
+    const under = this.host.page.element(g.seq, node);
+    // A snapshot newer than the portal's: it names the element again once it has this one (`setMap`).
+    if (node !== null && !under) return;
+    this.forced().set({ hover: under, active: g.down ? under : null });
+    if (g.still || !under) return this.repeat.pointer(null);
+    const point = pointIn(under, g.at);
+    this.repeat.pointer(nodeUnder(under, point), point);
+  }
+
+  /** The ghost goes; `release` — the pointer has left the pair, not only the portal's knowledge of it. */
+  ghostOff(release: boolean) {
+    this.ghost = null;
+    this.draw();
+    if (!release) return;
+    this.pseudo?.set({ hover: null, active: null });
+    this.repeat.pointer(null);
+  }
+
+  private ghostTarget(): Element | null {
+    const g = this.ghost;
+    return g ? this.host.page.element(g.seq, g.i) : null;
+  }
+
+  /** Post a cursor message unless it says exactly what the previous one did. */
+  private postCursor(m: Extract<AgentMessage, { type: "cursor" }>) {
+    const key = `${m.seq}|${m.i}|${m.level}|${m.down}|${m.at.x.toFixed(3)}|${m.at.y.toFixed(3)}`;
+    if (key === this.sent) return;
+    this.sent = key;
+    this.host.post(m);
+  }
+
+  setCaret(c: Caret) {
+    this.caret = c;
+    const el = this.host.page.element(c.seq, c.i);
+    if (el) {
+      this.forced().set({ focus: el });
+      this.repeat.focus(c.still ? null : el);
+    }
+    if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
+      try {
+        if (c.start !== null && c.end !== null) el.setSelectionRange(c.start, c.end);
+      } catch {
+        // no selection on this input type
+      }
+    }
+    this.draw();
+  }
+
+  /** The focus has left the pair. */
+  caretOff() {
+    this.caret = null;
+    this.pseudo?.set({ focus: null });
+    this.repeat.focus(null);
+    this.draw();
+  }
+
+  private hide() {
+    for (const el of [this.ghostEl, this.box, this.edge, this.caretEl]) el.style.display = "none";
+  }
+
+  private draw() {
+    if (!this.split) return;
+    this.hide();
+    this.drawCaret();
+    const g = this.ghost;
+    if (!g) return;
+    if (g.level === "absent") {
+      const color = g.kind ? kindColor(g.kind) : "#999";
+      // The dot's colour by the CSSOM, not a `style` attribute a strict CSP refuses.
+      const dot = document.createElement("i");
+      dot.style.background = color;
+      this.edge.replaceChildren(dot, `this element is not here${g.label ? ` · ${g.label}` : ""}`);
+      this.edge.style.top = "";
+      this.edge.style.bottom = "10px";
+      this.edge.style.display = "inline-flex";
+      return;
+    }
+    const el = this.ghostTarget();
+    if (!el) return;
+    const r = el.getBoundingClientRect();
+    const x = r.left + r.width * g.at.x;
+    const y = r.top + r.height * g.at.y;
+    if (y < 0 || y > innerHeight) {
+      // The pair is out of view: an arrow at the edge toward it.
+      const down = y > innerHeight;
+      this.edge.textContent = `${down ? "↓ cursor below" : "↑ cursor above"}`;
+      this.edge.style.top = down ? "" : "10px";
+      this.edge.style.bottom = down ? "10px" : "";
+      this.edge.style.display = "inline-flex";
+      return;
+    }
+    const approx = g.level === "approx";
+    this.ghostEl.className = approx ? "g approx" : "g";
+    const words = `${g.lead}${approx ? " · approximately" : ""}`;
+    if (words !== this.drawn) {
+      const t = document.createElement("span");
+      t.className = "t";
+      t.textContent = words;
+      this.ghostEl.replaceChildren(arrow(), t);
+      this.drawn = words;
+    }
+    this.ghostEl.style.transform = `translate(${x}px, ${y}px)`;
+    this.ghostEl.style.display = "block";
+    if (approx) {
+      Object.assign(this.box.style, {
+        left: `${r.left - 3}px`,
+        top: `${r.top - 3}px`,
+        width: `${r.width + 6}px`,
+        height: `${r.height + 6}px`,
+        display: "block",
+      });
+    }
+  }
+
+  /** A thin blinking line where the leader's caret is, measured with the field's own font. */
+  private drawCaret() {
+    const c = this.caret;
+    const el = c ? this.host.page.element(c.seq, c.i) : null;
+    if (
+      !c ||
+      c.start === null ||
+      !(el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement)
+    )
+      return;
+    const cs = getComputedStyle(el);
+    const ctx = measureContext();
+    if (!ctx) return;
+    ctx.font = cs.font;
+    const w = ctx.measureText(el.value.slice(0, c.start)).width;
+    const r = el.getBoundingClientRect();
+    const fs = Number.parseFloat(cs.fontSize) || 14;
+    const left =
+      r.left +
+      (Number.parseFloat(cs.paddingLeft) || 0) +
+      (Number.parseFloat(cs.borderLeftWidth) || 0) +
+      w -
+      el.scrollLeft;
+    Object.assign(this.caretEl.style, {
+      left: `${Math.min(r.right - 3, left)}px`,
+      top: `${r.top + (r.height - fs * 1.25) / 2}px`,
+      height: `${fs * 1.25}px`,
+      display: "block",
+    });
+  }
+}

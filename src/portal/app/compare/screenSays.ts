@@ -1,0 +1,59 @@
+// What the screen says of the page in front, as it stands now (was loginHint.ts) — one place for the panel and the page banners
+// (one screen state read by every reader). Whether the branch's public page
+// is hidden from the logged-in test user — the banner says so, and the list must not say «base and branch match» of
+// a page it was not shown.
+import { hiddenByLogin, type LoginHint } from "../../../branchmap/login-hint.js";
+import { isLive } from "../../../compare/list.js";
+import type { CompareState } from "./model";
+
+type Sight = Pick<
+  CompareState,
+  "status" | "view" | "paused" | "branchmap" | "path" | "left" | "app"
+>;
+
+export function loginHintOf(state: Sight): LoginHint | null {
+  const login = state.view?.login;
+  if (state.status !== "ready" || !login || state.paused.length) return null;
+  return hiddenByLogin(state.branchmap, {
+    loginOn: login.on,
+    path: state.path,
+    left: state.left,
+    app: state.app,
+  });
+}
+
+/** What the list and the banners say of the page in front. */
+export interface ListSays {
+  /**
+   * Why the list does not compare now: a version does not answer (`paused`), or one has not caught up (`held`, the
+   * row «Comparing…»); null — it compares. A page state read off snapshots that did not meet is not told.
+   */
+  stopped: "paused" | "held" | null;
+  /** The login hides the branch's page here (its banner says it); null — it does not. */
+  hint: LoginHint | null;
+  /**
+   * The line of a list with no live entry on a page really compared: its requests are being read (data items
+   * may still come — said «Checking the page’s requests…»), the login hides the branch's page (`hidden`: «Logged in, this page is not shown», the reason
+   * under it) or base and branch match; null — no line.
+   */
+  line: "reading" | "hidden" | "match" | null;
+}
+
+type Seen = Sight & Pick<CompareState, "entries" | "held" | "diff" | "requests">;
+
+/**
+ * One reading of the screen for the panel and the banners. Where the login hides the branch's page the empty list
+ * says `hidden` (its own words, not «match»). «Match» is said only of a page the versions were really
+ * compared on: not while a version has not caught up, not on pause, not where the login hides the branch's page —
+ * and «nothing» only from a positive «compared» (an empty list is not «nothing changed»).
+ */
+export function listSays(state: Seen): ListSays {
+  const stopped = state.paused.length ? "paused" : state.held ? "held" : null;
+  const hint = loginHintOf(state);
+  const normal = state.diff.state === "normal";
+  const empty = normal && !stopped && !state.entries.some(isLive);
+  // An item on screen speaks for itself while the requests are read: the data item to come stands in the list
+  // («Checking the page’s requests…») — no line over it.
+  const line = !empty ? null : state.requests === "reading" ? "reading" : hint ? "hidden" : "match";
+  return { stopped, hint, line };
+}

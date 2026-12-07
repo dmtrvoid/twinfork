@@ -1,0 +1,259 @@
+// The file `.twinfork/scenarios/<name>.json`: where the core starts, the steps to play in both
+// versions and the places where a change was noticed. One format for every source — the
+// person's recording and the agent's hand-written file. The core does not know which it got.
+// Steps and anchors are exactly src/compare/steps.ts and anchor.ts; an agent writes anchors by
+// hand, so the validation says which step and which field is wrong, in words.
+import { z } from "zod";
+import type { Anchor } from "../compare/anchor.js";
+import {
+  ALL_ANSWERS,
+  ANSWER_STATES,
+  EDIT_KEYS,
+  STEP_KEYS,
+  STEP_KINDS,
+  type Step,
+} from "../compare/steps.js";
+import { NAME_MAX, NAME_RE } from "./names.js";
+
+export { defaultName, slugOf, validName } from "./names.js";
+
+export type ScenarioSource = "person" | "agent";
+
+/** A row of the scenario list: enough to show it and to know if it can be played. */
+export interface ScenarioInfo {
+  name: string;
+  source: ScenarioSource;
+  start: string;
+  /** Number of steps. */
+  steps: number;
+  /** The file could not be read or did not pass validation. */
+  error?: string;
+}
+
+export interface ScenarioFile {
+  version: 1;
+  name: string;
+  /** Start path + search; login comes from config.yml, never from the file. */
+  start: string;
+  steps: Step[];
+  /** Where a change was noticed: after which step (0-based index), which element. */
+  marks?: Array<{ after: number; target: Anchor; note?: string }>;
+  source: ScenarioSource;
+}
+
+const ANCHOR_FIELDS = ["testid", "id", "name", "text", "tag", "role"] as const;
+const text = z.string().min(1, "cannot be empty");
+
+/** The step types a file may hold: every kind the engine has (STEP_KINDS). */
+const STEP_TYPES: string[] = Object.keys(STEP_KINDS);
+
+const AnchorSchema: z.ZodType<Anchor> = z
+  .object({
+    testid: text.optional(),
+    id: text.optional(),
+    name: text.optional(),
+    tag: text.optional(),
+    role: text.optional(),
+    text: text.optional(),
+    get within() {
+      return AnchorSchema.optional();
+    },
+    nth: z.number().int("must be an integer").min(0, "cannot be below 0").optional(),
+  })
+  .refine((a) => ANCHOR_FIELDS.some((f) => a[f] !== undefined), {
+    message: `empty anchor: needs at least one of ${ANCHOR_FIELDS.join(", ")}`,
+  });
+
+const share = z.number().min(0, "a share from 0 to 1").max(1, "a share from 0 to 1");
+const PointSchema = z.object({ x: share, y: share });
+const startPath = z.string().refine((p) => p.startsWith("/") && !p.startsWith("//"), {
+  message: "the path starts with “/”, e.g. /projects",
+});
+
+const StepSchema: z.ZodType<Step> = z.discriminatedUnion(
+  "type",
+  [
+    z.object({ type: z.literal("goto"), path: startPath }),
+    z.object({
+      type: z.literal("click"),
+      target: AnchorSchema,
+      at: PointSchema.optional(),
+      count: z.number().int().min(2).max(3).optional(),
+    }),
+    z.object({
+      type: z.literal("input"),
+      target: AnchorSchema,
+      value: z.string(),
+      typed: z.string().optional(),
+      enter: z.literal(true).optional(),
+      enterDid: z
+        .union([z.object({ click: AnchorSchema }), z.literal("submit"), z.literal("keys")])
+        .optional(),
+      secret: z.literal(true).optional(),
+      picked: z.array(z.string()).optional(),
+    }),
+    z.object({
+      type: z.literal("scroll"),
+      target: AnchorSchema.nullable(),
+      offset: z.number(),
+    }),
+    z
+      .object({
+        type: z.literal("wait"),
+        target: AnchorSchema.optional(),
+        ms: z.number().min(0, "cannot be below 0").optional(),
+      })
+      .refine((w) => w.target !== undefined || w.ms !== undefined, {
+        message: "a wait without target or ms waits for nothing: set target or ms",
+      }),
+    z.object({
+      type: z.literal("key"),
+      key: z.enum(STEP_KEYS, { error: `key — one of ${STEP_KEYS.join(", ")}` }),
+      target: AnchorSchema.optional(),
+      shift: z.literal(true).optional(),
+    }),
+    z.object({
+      type: z.literal("keys"),
+      target: AnchorSchema,
+      keys: z.array(
+        z.union([
+          z.object({ text: z.string().min(1, "text typed: at least one character") }),
+          z.object({
+            key: z.enum(EDIT_KEYS, { error: `key — one of ${EDIT_KEYS.join(", ")}` }),
+            shift: z.literal(true).optional(),
+          }),
+        ]),
+      ),
+    }),
+    z.object({
+      type: z.literal("drag"),
+      target: AnchorSchema,
+      at: PointSchema.optional(),
+      to: AnchorSchema,
+      toAt: PointSchema.optional(),
+    }),
+    // An API answer set alike in both versions (src/proxy/answers.ts).
+    z
+      .object({
+        type: z.literal("answer"),
+        method: z
+          .string()
+          .regex(/^[A-Za-z]+$/, "an HTTP method, e.g. GET or POST")
+          .optional(),
+        path: z.string().refine((p) => p === ALL_ANSWERS || startPath.safeParse(p).success, {
+          message: `a path template starting with “/”, e.g. /api/projects/:id — or “${ALL_ANSWERS}”`,
+        }),
+        state: z.enum([...ANSWER_STATES, "real"], {
+          error: `state — ${ANSWER_STATES.join(", ")} or real`,
+        }),
+      })
+      .refine((a) => a.path !== ALL_ANSWERS || a.state === "real", {
+        message: `the path “${ALL_ANSWERS}” only lifts every rule: its state is real`,
+      }),
+  ],
+  { error: `unknown step type: use ${STEP_TYPES.join(", ")}` },
+);
+
+const ScenarioSchema = z.object({
+  version: z.literal(1, { error: "format version is 1" }).optional(),
+  name: z.string().optional(),
+  start: startPath,
+  steps: z.array(StepSchema),
+  marks: z
+    .array(
+      z.object({
+        after: z.number().int().min(0),
+        target: AnchorSchema,
+        note: z.string().optional(),
+      }),
+    )
+    .optional(),
+  source: z.enum(["person", "agent"], { error: "source: person or agent" }).optional(),
+});
+
+/** «Step 3 (click), field “target.testid”: …» from a zod issue path. */
+function where(path: PropertyKey[], root: unknown): string {
+  const [head, index, ...rest] = path;
+  const field = rest.length ? `field “${rest.join(".")}”` : "";
+  if (head === "steps" && typeof index === "number") {
+    const step = (root as { steps?: unknown[] })?.steps?.[index];
+    const type = (step as { type?: unknown } | undefined)?.type;
+    const kind = typeof type === "string" && STEP_TYPES.includes(type) ? ` (${type})` : "";
+    return [`Step ${index + 1}${kind}`, field].filter(Boolean).join(", ");
+  }
+  if (head === "marks" && typeof index === "number") {
+    return [`Mark ${index + 1}`, field].filter(Boolean).join(", ");
+  }
+  return path.length ? `Field “${path.join(".")}”` : "File";
+}
+
+const TYPE_WORD: Record<string, string> = {
+  string: "string",
+  number: "number",
+  int: "integer",
+  boolean: "true/false",
+  array: "list",
+  object: "object",
+  null: "null",
+};
+const typeWord = (t: string) => TYPE_WORD[t] ?? t;
+
+function wording(issue: z.core.$ZodIssue): string {
+  if (issue.code === "invalid_type") {
+    const received = /received (\w+)/.exec(issue.message)?.[1];
+    return received === "undefined"
+      ? "missing field"
+      : `expected: ${typeWord(issue.expected)}${received ? `, got: ${typeWord(received)}` : ""}`;
+  }
+  if (issue.code === "unrecognized_keys") return `unknown fields: ${issue.keys.join(", ")}`;
+  return issue.message;
+}
+
+export type ParseResult = { ok: true; scenario: ScenarioFile } | { ok: false; error: string };
+
+/**
+ * Validate a scenario file. `defaults` fills what a hand-written file may leave out: the name
+ * (the file name) and the source (the folder it lies in) — the store always says both.
+ */
+export function parseScenario(
+  json: unknown,
+  defaults: { name?: string; source?: ScenarioSource } = {},
+): ParseResult {
+  if (typeof json !== "object" || json === null || Array.isArray(json)) {
+    return { ok: false, error: "The file must be a JSON object: { start, steps, … }" };
+  }
+  const parsed = ScenarioSchema.safeParse(json);
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0];
+    if (!issue) return { ok: false, error: "The file failed validation" };
+    return { ok: false, error: `${where(issue.path, json)}: ${wording(issue)}` };
+  }
+  const d = parsed.data;
+  const name = d.name ?? defaults.name;
+  if (!name) return { ok: false, error: "Field “name”: missing field" };
+  if (name.length > NAME_MAX || !NAME_RE.test(name)) {
+    return {
+      ok: false,
+      error: `Field “name”: “${name}” is not a valid file name — letters, digits, “-”, “_”, “.”, up to ${NAME_MAX} characters`,
+    };
+  }
+  const bad = d.marks?.find((m) => m.after >= d.steps.length);
+  if (bad) {
+    return {
+      ok: false,
+      error: `Mark after step ${bad.after}: the scenario has ${d.steps.length} steps, counting from 0`,
+    };
+  }
+  const scenario: ScenarioFile = {
+    version: 1,
+    name,
+    start: d.start,
+    steps: d.steps,
+    ...(d.marks?.length ? { marks: d.marks } : {}),
+    source: d.source ?? defaults.source ?? "agent",
+  };
+  return { ok: true, scenario };
+}
+
+/** The file as it is written to disk: stable key order, readable. */
+export const serialize = (s: ScenarioFile): string => `${JSON.stringify(s, null, 2)}\n`;

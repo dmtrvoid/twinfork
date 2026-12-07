@@ -1,0 +1,122 @@
+# Twinfork
+
+Local review of AI agents' work. Twinfork starts two isolated versions of your app — the point the
+branch left from (base) and the branch — and shows them in two overlaid iframes with an instant
+switch or side by side. Differences of the interface and of the backend's behaviour are gathered into
+a list, you accept the items one by one, comments go back to the agent, and in the end one thing is
+decided: merge or discard.
+
+Twinfork starts no agent of its own and depends on none; the Claude Code plugin is optional glue.
+
+This is a beta. What works: both versions up in isolation, comparison of the interface and of the
+backend's behaviour, recorded scenarios, the review with an agent, the “Branches” screen, the value
+item (a difference traced to its root cause), and tasks taken from Drawbridge and Agentation.
+
+The full guide — every step, the screen, the commands, `config.yml` — is [docs/guide.md](docs/guide.md).
+
+## Requirements
+- macOS (the only platform the first version is built and checked on), Node 22+ and git.
+- Docker is not needed: each version gets its own Postgres 17 server from a package (`embedded-postgres`).
+- Checked on Node projects. `init` finds the services in `package.json` scripts, a `Procfile` or a
+  `Makefile`/`justfile`; for another stack check the proposed `.twinfork/config.yml` by hand.
+
+## Quick start
+```bash
+npm install -g twinfork@0.1.0-beta.1   # a pre-release: name the exact version
+cd your-project
+npx twinfork                           # the portal: the “Branches” screen, a review of any branch by a button
+```
+
+The first run detects the project and writes `.twinfork/config.yml` (commit it with the project). It
+asks one thing in a terminal, and only when the front falls back to a `localhost` port no service of
+the config listens on: the start command of that server. `npx twinfork review [branch]` starts the
+same review from a terminal.
+
+## How a review goes
+1. **Two versions.** base and the branch start whole — their own worktrees, Postgres servers,
+   backend and frontend on their own ports. Your running dev servers and database are not touched.
+2. **Comparison.** Overlaid (a switch) or side by side; what you do in one version is repeated in the other.
+3. **The list.** Changed elements of the interface, and meaningful changes of the backend: API
+   response shapes and status codes, the database schema, slower requests, N+1 queries, writes. A
+   number that differs is traced to its root cause — frontend, backend or input — with the place in
+   the branch's code.
+4. **Scenarios.** Steps to hidden states (a dialog, a form step) are recorded once and replayed in both versions.
+5. **“Off the page”.** Changed files no page you opened explains wait for your look before the merge.
+6. **Decisions.** Each item is accepted or commented (a comment can be a question).
+7. **Send back to the agent.** Twinfork commits `.twinfork/feedback.md` into the branch: what to
+   fix and where to look. The agent answers each item with `npx --no-install twinfork reply <id> …`.
+8. **Next round.** The review moves to the agent's new commit and shows what changed since.
+9. **Merge or Discard.** Merge is `git merge --no-ff` of exactly the commit you checked; Discard is
+   `git branch -D`, with the command to get the branch back.
+
+## Commands
+```bash
+npx twinfork                    # the repository's portal (writes the config first if there is none)
+npx twinfork init               # detect the project again, with questions, and propose .twinfork/config.yml
+npx twinfork review [branch]    # start base and the branch, open the portal
+npx twinfork status [branch]    # the state of the branch's review
+npx twinfork merge [branch]     # merge a reviewed branch
+npx twinfork discard [branch]   # delete a reviewed branch, print how to get it back
+npx twinfork stop --all         # stop every review; nothing is deleted
+npx twinfork plugin             # how to install the Claude Code plugin
+```
+
+All commands and options — [Commands](docs/guide.md#commands) in the guide.
+
+## Agents
+Any agent works through the CLI and a block for `AGENTS.md` that `init` puts into `.twinfork/`:
+it asks for stable `data-testid`, the branch's intent and scenarios, and says how to answer the
+review. The **Claude Code plugin** gives that block to every session, opens the review when a turn
+ends with a change, and adds `/twinfork-feedback`, `/twinfork-open`, `/twinfork-tasks` and
+`/twinfork-stop`. Install it with the commands `npx twinfork plugin` prints. Details —
+[Agents](docs/guide.md#agents) in the guide.
+
+## What leaves the machine
+Everything is local except one place: **the summary** (the “Summary” item of the decision menu opens a
+sheet; its button “Send to Anthropic API” sends, opening the sheet does not) calls the Anthropic API (`@anthropic-ai/sdk`, needs the key `ANTHROPIC_API_KEY` in the
+Twinfork daemon's environment). The request carries `.twinfork/intent.md` (the first 4000
+characters), page addresses **without query and fragment**, the items' “before → after” texts, the
+paths of changed files and the items' states — no code, but with what is seen on screen; at most 60
+items (not accepted first), the answer is awaited up to 30 seconds. No summary needed — do not press
+that button. Twinfork sends nothing else over the network.
+
+The protection of the local setup (who can open the portal, frame a version, get the test user's
+password) — in [docs/SECURITY.md](docs/SECURITY.md).
+
+## Limits of the first version
+- It does not edit the code of the project under review: only `.twinfork/` goes into the repository.
+  If the project cannot start without code edits, Twinfork says so and stops.
+- Web only, the local machine only. Postgres only: another database gets no server of the review's
+  own, and `migrate` and `seed` are refused for it.
+- Styles and pictures are not compared — markup, the size and place of elements, and the backend's behaviour are.
+- base is `git merge-base`, not the current main; Twinfork does not connect to a running instance of main.
+
+More — [What Twinfork does not do](docs/guide.md#what-twinfork-does-not-do) in the guide.
+
+## Development
+```bash
+git clone https://github.com/dmtrvoid/twinfork.git && cd twinfork
+npm ci                # installs from the lockfile
+npm run build         # tsc + vite (the portal and the agent script)
+npm link              # `twinfork` on your PATH, linked to this folder
+npm run check:pack    # builds the package, installs the tarball into a fresh project and runs it
+```
+
+The public repository holds the sources the package is built from; the test suite, the demo project and the
+tutorial are not published yet. Bugs and questions — [GitHub issues](https://github.com/dmtrvoid/twinfork/issues).
+What each version brought — [CHANGELOG.md](CHANGELOG.md).
+
+## License
+Twinfork is source-available, not open source: the code is public, and its use is governed by the
+[PolyForm Noncommercial License 1.0.0](LICENSE). In plain words (the [LICENSE](LICENSE) text is what
+counts, this is only a summary):
+
+- **Free for noncommercial use** — learning, personal and hobby projects, research, trying Twinfork
+  out for yourself. Charities, schools, public research bodies and government institutions may use it
+  free as well.
+- **Commercial use needs a commercial licence** — using Twinfork at work or for a client, and building
+  or offering a product or service on its code.
+- **Commercial licences** are planned for individual developers (to bring Twinfork to work) and for
+  companies. To get one, write to the author: dmitrii.igorevich.agapov@gmail.com.
+
+Third-party code and notices — [NOTICE](NOTICE). Contributing — [CONTRIBUTING.md](https://github.com/dmtrvoid/twinfork/blob/main/CONTRIBUTING.md) in the source repository.

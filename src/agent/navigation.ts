@@ -1,0 +1,100 @@
+// Navigation of the app's page: noticing it (history API, popstate, hashchange) and doing it
+// (`go`: a pushState the app's router follows, a real load as the fallback).
+import { here } from "./dom.js";
+import type { Page } from "./page.js";
+
+/**
+ * The address names a file — its last segment ends in a
+ * dot and letters (`widget.html`, `tickets.json`, `logo.png`). A router follows any address it is handed and draws its
+ * own 404 for a file only the server has (React Router asks `<path>.data` of the server: 404), so a file is never a route
+ * to go to by history: it is loaded for real, as the browser's own address bar would. A real load is always right for a
+ * route too, only the page's state is lost — nothing a file address could keep.
+ */
+export function namesFile(path: string): boolean {
+  const pathname = path.split(/[?#]/, 1)[0] ?? "";
+  return /\.[a-z][a-z0-9]{0,7}$/i.test(pathname.slice(pathname.lastIndexOf("/") + 1));
+}
+
+/**
+ * The address carries a `#fragment`. A hash router (Compiler Explorer's layout in `#g:!(…)`) reads its state from the
+ * fragment when its document loads and hears no `pushState`, so such an address is loaded for real, as the browser's own
+ * address bar would: the fragment reaches the app as typed.
+ */
+export const hasFragment = (path: string): boolean => path.includes("#");
+
+/** A real load of `path`; a fragment-only difference moves the browser inside the document, so it is reloaded after. */
+const loadFor = (path: string): void => {
+  const here = new URL(location.href);
+  const to = new URL(path, here);
+  const sameDocument =
+    to.origin === here.origin && to.pathname + to.search === here.pathname + here.search;
+  location.assign(path);
+  if (sameDocument && hasFragment(path)) location.reload();
+};
+
+export class Navigation {
+  /** Where the page stood at the last navigation: a change of the hash only is not another route. */
+  private at = here();
+  /** The whole address then: a history call that keeps it moved nothing, whatever state it wrote. */
+  private href = location.href;
+
+  /**
+   * `changed` runs after every history call and move the page makes, by the app or by `go`; `at` — when it
+   * happened (Date.now(): the page's requests start from then, whenever the portal hears); `moved` — the
+   * address changed, that is a navigation: a router writing its own state over the same address is none (React Router
+   * does it once on start; told as one, it cut the page load's window in two); `traversed` — the browser's
+   * history took it to another route (Back, Forward).
+   */
+  constructor(
+    private page: Page,
+    report: (at: number, moved: boolean, traversed: boolean) => void,
+    /** A real load of `path`: a new document (a seam for the tests, whose own document must stay). */
+    private load: (path: string) => void = loadFor,
+  ) {
+    const changed = (at: number, byHistory = false) => {
+      const now = here();
+      const route = now !== this.at;
+      const moved = location.href !== this.href;
+      // Another route is drawn anew — its snapshots say `loading` until it is.
+      if (route) page.navigated();
+      this.at = now;
+      this.href = location.href;
+      report(at, moved, byHistory && route);
+    };
+    for (const name of ["pushState", "replaceState"] as const) {
+      const orig = history[name];
+      history[name] = function (this: History, ...args: Parameters<History["pushState"]>) {
+        const r = orig.apply(this, args);
+        const at = Date.now();
+        queueMicrotask(() => changed(at));
+        return r;
+      };
+    }
+    // Only the browser's own is trusted: `go` below and a router's dispatch are not a move of the history.
+    addEventListener("popstate", (e) => changed(Date.now(), e.isTrusted));
+    addEventListener("hashchange", () => changed(Date.now()));
+  }
+
+  /**
+   * SPA navigation with a real load as fallback; `fresh` — always a real load. A router
+   * that drew the address changed what the comparison sees (`lastChange`); a clock ticking or a transition ending on a
+   * server's page (`lastMutation`) is no proof the page went anywhere — it is loaded for real. Until then the old page
+   * at the new address tells nothing (`Page.away`). Nothing of the page's own environment is wrapped to tell a router:
+   * the agent never changes what the app runs on.
+   */
+  go(path: string, fresh = false) {
+    if (fresh || namesFile(path) || hasFragment(path)) {
+      this.load(path);
+      return;
+    }
+    if (here() === path) return;
+    const before = this.page.lastChange;
+    this.page.sentAway();
+    history.pushState({}, "", path);
+    dispatchEvent(new PopStateEvent("popstate", { state: {} }));
+    // A router that ignored the synthetic popstate leaves the page alone: load for real.
+    setTimeout(() => {
+      if (this.page.lastChange === before) this.load(path);
+    }, 500);
+  }
+}

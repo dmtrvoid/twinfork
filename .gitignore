@@ -1,0 +1,24 @@
+node_modules/
+dist/
+# The portal built by the tests (React dev build, scripts/build-web.ts)
+dist-test/
+coverage/
+*.log
+.DS_Store
+
+# Twinfork state inside the demo project under review
+demo/.twinfork/
+
+# Twinfork's own state when it reviews this repository
+/.twinfork/
+
+# Worktree temp folders, if created inside the repo
+.twinfork-worktrees/
+tmp/
+.claude/worktrees/
+
+# Personal Claude Code settings
+.claude/settings.local.json
+
+# The tutorial page, written by every `npm run tutorial`
+tutorial/

@@ -1,0 +1,11 @@
+{
+  "extends": "./tsconfig.json",
+  "exclude": [
+    "src/**/*.test.ts",
+    "src/portal/app",
+    "src/agent",
+    "src/**/testing.ts",
+    "src/**/*.testing.ts",
+    "src/data/fixtures.ts"
+  ]
+}

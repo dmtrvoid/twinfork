@@ -1,0 +1,800 @@
+// What crosses the iframe boundary: the agent injected into each version's pages talks to
+// the portal only through postMessage (different ports are different origins). Shapes here
+// are the contract between src/agent, src/proxy and the portal; nothing in this file may
+// touch the DOM or Node, because both sides import it.
+
+import type { FrontFacts, RequestOrigin } from "../data/types.js";
+import type { DocumentStart } from "../document.js";
+import type { RoundKind } from "../round/slice.js";
+import type { TimeSaid } from "../text/moments.js";
+import type { Own } from "../text/own.js";
+import type { Side } from "../types.js";
+import type { Anchor, Point } from "./anchor.js";
+import type { Step } from "./steps.js";
+import type { TextMark } from "./text-mark.js";
+
+/**
+ * The proxy puts it, as JSON, into the `data-twinfork-config` attribute of the agent's own
+ * <script src> tag (AGENT_CONFIG_ATTRIBUTE) — an inline script would not run under a page's
+ * `script-src 'self'`; a script from the page's own origin does.
+ */
+/**
+ * Where the document begins, as its proxy stamped the page (`DocumentStart`, src/document.ts):
+ * `asked` — its page request reached the proxy, `doc` — the page went out (its epoch). Filled per response
+ * like `status`; absent — a page no proxy served (a test page).
+ */
+export interface AgentConfig extends Partial<DocumentStart> {
+  side: Side;
+  /** Pair hash, to tell messages of two open pairs diverged. */
+  pair: string;
+  /**
+   * The run of the pair: when it was made (`Pair.createdAt`). A new pair of the same branch has the
+   * same hash and often the same ports, so the same tab storage — what the agent keeps there (the
+   * login hand-over) is of one run. Absent — one run only (a test page).
+   */
+  run?: number;
+  /** Exact origin of the portal page; the agent posts only there. */
+  portalOrigin: string;
+  /** HTTP status of this document as the proxy saw it (404 → page missing on this side). */
+  status: number;
+  /** The page is the answer to a form the browser posted, not what its address opens. */
+  posted?: true;
+  /** Prefix the proxy adds to cookie names; the agent applies it to document.cookie. */
+  cookiePrefix: string;
+  /**
+   * Test user from config.yml; null — no auto login. No password: the page never carries it, the
+   * agent asks the proxy for it (AGENT_LOGIN_PATH) when it stands on the login page.
+   */
+  login: { path: string; user: string } | null;
+  /**
+   * The seed both versions of the pair draw their randomness from (config.yml `random: same`, src/agent/random.ts);
+   * absent — each version its browser's own.
+   */
+  random?: string;
+  /**
+   * What this version listens on and runs in (its ports, its folders): the page's text and the
+   * proxy's values mask them (src/text/own.ts), so two versions on ports of their own print the same. Absent — a
+   * page no keeper's proxy served (a test page): nothing is masked.
+   */
+  own?: Own;
+}
+
+/** A request the page started during an action (fetch, XHR, form submit). */
+export interface Started {
+  method: string;
+  url: string;
+  /** A beacon: no answer the page reads, base's second open leaves it out. */
+  beacon?: boolean;
+}
+
+/**
+ * How sure the ghost cursor is: "exact" — the element itself has a pair; "approx" — only an
+ * ancestor has; "absent" — the element exists only in the leading version.
+ */
+export type CursorLevel = "exact" | "approx" | "absent";
+
+/** Why a step could not be done in a version. */
+export type PerformFailure = "not-found" | "timeout" | "rejected" | "secret";
+
+/**
+ * Where a repeated step spent its time in the version repeating it. All are
+ * `Date.now()` of that version's agent — the same wall clock the leader's `t0` is read from (the two iframes
+ * of one window agree to a millisecond). `arrived` — the `perform` reached the
+ * agent; `found` — its target was there (equal to `arrived` for a step with none); `sent` — just before the
+ * event is dispatched on the page; `waits` — how many times the search for the target slept (B had to wait).
+ */
+export interface PerformMarks {
+  arrived: number;
+  found: number;
+  sent: number;
+  waits: number;
+}
+
+/** The attribute of the agent's <script> tag that holds its config (JSON; `dataset.twinforkConfig`). */
+export const AGENT_CONFIG_ATTRIBUTE = "data-twinfork-config";
+/** Path the proxy serves the agent script at, on the app's own origin. */
+export const AGENT_SCRIPT_PATH = "/__twinfork/agent.js";
+/** Path the proxy serves the test user's password at, to the page itself only (`{password}`). */
+export const AGENT_LOGIN_PATH = "/__twinfork/login";
+/**
+ * Where the agent told its proxy a scenario's answer step. The proxy refuses it — the
+ * page could say it as well as the agent; the scenario player sets the pair's rules through the keeper instead.
+ */
+export const AGENT_ANSWERS_PATH = "/__twinfork/answers";
+/**
+ * Where the agent asks its proxy the original place of a Server Component's frame (`?file=&line=&column=`, src/proxy/server-source.ts):
+ * the frame names the server's own chunk, which only the proxy can read. `{file, line, column}`, or `null`.
+ */
+export const AGENT_SOURCE_PATH = "/__twinfork/source";
+/** The file of a Server Component's frame: React names the server's chunk under its own scheme (`about://React/Server/file:///…`). */
+export const SERVER_FRAME = /^(?:about|rsc):\/\/React\/[^/]+\//;
+
+/**
+ * Base's page opened once more, in a frame nobody sees (`src/compare/second-look.ts`). The frame's name tells
+ * the agent what it is in, across the frame's documents; the address's mark tells the proxy that a page is for it, and the
+ * header — that a request is: neither reaches the app. What such a frame asks is no request of the version's page.
+ */
+export const LOOK_FRAME = "twinfork-second-look";
+export const LOOK_HEADER = "x-twinfork-look";
+
+/**
+ * The branch opened once more out of sight on its probe port (ProxyRegistry.probeView), where a data
+ * file the branch changed is answered with its values moved (src/compare/data-look.ts). The frame's name tells the agent what
+ * it is in; the probe port's own origin keeps its requests apart from the page on screen, so no mark is needed.
+ */
+export const DATA_FRAME = "twinfork-data-look";
+const LOOK_MARK = "__twinfork_look=1";
+
+/** `address` (path and query, or a whole URL) with the mark, as the last word of its query. */
+export function markLook(address: string): string {
+  const hash = address.indexOf("#");
+  const [head, tail] = hash < 0 ? [address, ""] : [address.slice(0, hash), address.slice(hash)];
+  return `${head}${head.includes("?") ? "&" : "?"}${LOOK_MARK}${tail}`;
+}
+
+/** `address` without the mark, byte for byte what it was before `markLook`; null — it has none. */
+export function unmarkLook(address: string): string | null {
+  const at = address.search(/[?&]__twinfork_look=1(?=&|#|$)/);
+  if (at < 0) return null;
+  const rest = address.slice(at + 1 + LOOK_MARK.length);
+  return (
+    address.slice(0, at) +
+    (address[at] === "?" && rest.startsWith("&") ? `?${rest.slice(1)}` : rest)
+  );
+}
+
+export interface Rect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+/** One element of the page. Indexes are valid only within the snapshot that holds them. */
+/** What words said at their marks, by whose words: «text», «attr:<name>», «state:<name>». */
+export type Times = Record<string, TimeSaid>;
+
+export interface SnapNode {
+  i: number;
+  /** Index of the parent node, -1 for the root. */
+  parent: number;
+  tag: string;
+  testid?: string;
+  /** Only ids that look stable: generated ones (`:r1:`, uuids, long hex) are dropped. */
+  id?: string;
+  name?: string;
+  /** Explicit role or the implicit one of the tag (button, link, heading …). */
+  role?: string;
+  /** Accessible-ish name: aria-label, label[for], placeholder, alt, title, own text. */
+  label?: string;
+  /** Normalized text: own text for leaves, whole text for atomic elements (button, a, h1…). */
+  text: string;
+  /** Key attributes only: href, src, type, placeholder, aria-label, alt, title, disabled… */
+  attrs: Record<string, string>;
+  /** Classes without generated ones (CSS-modules hashes, emotion, styled-components). */
+  classes: string[];
+  visible: boolean;
+  /** Document coordinates at capture time. */
+  rect: Rect;
+  /**
+   * Where the element stands in its parent's box, px, the parent's own scroll taken out: what a scroll of the page or
+   * of a panel does not move. Absent where that does not hold or means nothing: the root, an element with no box, one
+   * pinned by `position: fixed` or `sticky` (its document coordinates ride the scroll) — and a snapshot saved before.
+   */
+  place?: Pick<Rect, "x" | "y">;
+  /** Worth a list item on its own; wrappers only give structure. */
+  meaningful: boolean;
+  /** Page area the element lives in: "Header", "Form", heading of its section… (src/text/areas.ts) */
+  area: string;
+  /** Template signature (tag + stable classes) — repeated elements share it. */
+  sig: string;
+  /**
+   * What the element is in now, beyond its attributes: a field's value (never a secret's), checked,
+   * the selected options, `open`, aria-expanded / checked / selected / current / disabled / pressed.
+   * Absent when it has none.
+   */
+  state?: Record<string, string>;
+  /** Text past the first 200 characters, as a hash: a change there is a change of the text. */
+  tail?: string;
+  /**
+   * The first `TAIL_KEEP` characters of that text, as they are (the comparison shows a change there as a piece around
+   * it): all of it when it is shorter. Absent where the page's budget for them ran out and in a snapshot saved before;
+   * a change in what is not kept is known by `tail` only.
+   */
+  tailText?: string;
+  /** The times of day its words hold marks for (src/text/moments.ts), which the comparison reads. */
+  times?: Times;
+  /** Inside an open shadow root (a web component): walked like the page. */
+  shadow?: true;
+  /** A truncated page: some of its children are not in the snapshot (unknown, not removed). */
+  partial?: true;
+  /** `aria-modal="true"`: a dialog whatever its role says — one self-contained thing (a card). */
+  modal?: true;
+}
+
+/**
+ * What the page has that the snapshot does not compare: counted, so the screen can say so. Only
+ * in a snapshot that has any of it.
+ */
+export interface Uncompared {
+  /** Web components with a closed shadow root: only the host element is compared. */
+  closed: number;
+  /** Frames: a document of their own. */
+  frames: number;
+  /** Canvases: pixels, not elements. */
+  canvases: number;
+  /** SVG with text inside: the svg is one element, its text is not compared. */
+  svgText: number;
+}
+
+/** A snapshot cut at the node limit: `nodes` taken of about `of` elements on the page. */
+export interface Truncated {
+  nodes: number;
+  of: number;
+}
+
+export type LoginState = "none" | "trying" | "ok" | "failed";
+
+/** The dev server whose error overlay covers a page (`Broken`). */
+export type OverlayBy = "vite" | "webpack" | "next";
+
+/**
+ * A page the version did not draw: blank (nothing visible — no text, no media, no control), or covered by its dev
+ * server's error overlay (a build or runtime error: Vite's, webpack's or rspack's, Next's). Nothing on it is comparable:
+ * an answer of `/` with 200 says the server is up, not that the page drew. `message` — the overlay's first words, or
+ * the page's last uncaught error on a blank page; absent when there is none.
+ */
+export type Broken =
+  | { how: "blank"; message?: string }
+  | { how: "overlay"; by: OverlayBy; message?: string }
+  /** The app's own printed line of its uncaught error (em's red «Uncaught Error: …» bar): the page's last error is on it in words. */
+  | { how: "error"; message: string }
+  /**
+   * A sign-in form where the app should be: a visible password field and next to nothing else, with no test user
+   * signed in. On both sides it is the page under review, not a block (`diffSnapshots`).
+   */
+  | { how: "signin" };
+
+export interface Snapshot {
+  side: Side;
+  /** Grows with every capture of this document; marks and focus refer to one seq. */
+  seq: number;
+  href: string;
+  /** Path + search, what the other version navigates to. */
+  path: string;
+  status: number;
+  title: string;
+  /** The page says "not found" (SPA without a 404 status). */
+  notFound: boolean;
+  login: LoginState;
+  nodes: SnapNode[];
+  /**
+   * The page has more elements than a snapshot takes: the visible ones and open dialogs first,
+   * then `main`, then the rest — what is cut is not compared. Absent on a page taken whole.
+   */
+  truncated?: Truncated;
+  /** Open shadow roots walked into (their elements are marked `shadow`). */
+  shadowRoots?: number;
+  /** What is on the page but not compared; absent when there is none. */
+  uncompared?: Uncompared;
+  /** The page is not drawn — blank or under an error overlay; absent on a drawn page. */
+  broken?: Broken;
+  /**
+   * Taken while the person's typing or action here is not reported yet — the page is
+   * ahead of the steps the portal knows, and the list waits for the next snapshot.
+   */
+  ahead?: true;
+  /**
+   * Taken before this document was first quiet — its DOM and its network both — the
+   * version may still be drawing the page; the list waits for its next snapshot.
+   */
+  loading?: true;
+  /**
+   * Taken while a data request of this document (fetch, XHR) had no
+   * answer yet — the page may be drawn without its data (an API that does not answer), and a page
+   * equal in both versions then says nothing about the items: the list waits for the next snapshot.
+   */
+  unanswered?: true;
+  /**
+   * The page is in a state the person's pointer or focus brought here, or their repeat from the other
+   * version — a hover, a focus, with no step since (`HoverStates`). It goes with them: a real difference of it is
+   * compared, but it is no state a route reaches, and the other version may not be there (yet).
+   */
+  hovered?: true;
+}
+
+/** A node's template signature (`SnapNode.sig`): its tag and its first three classes — repeated elements share it. */
+export const sigOf = (tag: string, classes: readonly string[]): string =>
+  [tag, ...classes.slice(0, 3)].join(".");
+
+export type ItemKind = "changed" | "added" | "removed" | "moved" | "reworked" | GeometryKind;
+
+/**
+ * An ordinary element that changed its size or its place by itself (`geometry.ts`). Not «moved»: that is an
+ * element that went elsewhere in the page's structure, with a seam where it stood; here the markup stands as it was.
+ */
+export type GeometryKind = "resized" | "shifted";
+
+export const isGeometryKind = (kind: string): kind is GeometryKind =>
+  kind === "resized" || kind === "shifted";
+
+/** The kind of an element only `side` has: added on branch, removed on base. */
+export const onlyKind = (side: Side): "added" | "removed" =>
+  side === "branch" ? "added" : "removed";
+
+/** The version an element of this kind exists only in; null — it is in both. */
+export const onlySide = (kind: ItemKind): Side | null =>
+  kind === "added" ? "branch" : kind === "removed" ? "base" : null;
+
+/** How the agent draws one element. */
+/**
+ * `fill` — an element inside a reworked one that only this version has, filled with its kind's colour
+ * (no words over it); `ghost` — where the element stood in the other version (`Mark.ghost`), a dashed frame.
+ */
+export type MarkStyle = "glow" | "tint" | "outline" | "dot" | "fill" | "ghost";
+
+export interface Mark {
+  i: number;
+  kind: ItemKind;
+  style: MarkStyle;
+  /**
+   * The mark belongs to the subject of the check — the group pointed at or
+   * the selected item — and stands out with a strong frame; `lit` — the one the person is on (the selected item, the
+   * member whose chip is under the pointer): a white ring as well; `faint` — not of the group pointed at, stepped back.
+   */
+  strong?: true;
+  lit?: true;
+  faint?: true;
+  /** The item's number in the portal's list, drawn beside its element (repeats go without). */
+  n?: number;
+  /**
+   * What the round brought to the item, said at its number; its frame takes the
+   * kind's colour (amber changed, blue code, green new), dashed once accepted. Absent — another tab.
+   */
+  round?: RoundKind;
+  /**
+   * `ghost`: where the element stood in the other version — its box relative to the box of `at` (a
+   * node of this version that both versions have) — and what moved («→ 30 px · ↔ 46 → 40 px»). Drawn from `at`'s live box.
+   */
+  ghost?: { at: number; box: { x: number; y: number; w: number; h: number }; label: string };
+  /**
+   * The person's verdict on the item: the number turns dark when accepted, a remark gets ✎;
+   * `changed` — accepted, but seen in a later round as something else (the callout says so).
+   */
+  verdict?: "accepted" | "remark" | "changed";
+  /** The remark is a question. */
+  question?: boolean;
+  /** Where the agent stands with the remark; the callout says it. */
+  agent?: "waiting" | "taken" | "done" | "answered";
+  /**
+   * The element shows a value of a data root — «root» its headline (a solid outline of
+   * the data colour with the number), «echo» a value that followed from it (a dashed outline with
+   * «↳N»). «noise» — a value base says differently on another open, under
+   * the person's pointer on the block that shows it (a grey dashed outline).
+   */
+  data?: "root" | "echo" | "noise";
+  /** An echo (Effect): the number of its root (Root cause) — the «N» of its «↳N». */
+  effectOf?: number;
+  /**
+   * An Effect the person objected to — a remark's contour instead of the thin one, and
+   * a callout «objection · waiting for agent» with its numbers and the root it should not have followed.
+   */
+  objection?: {
+    label: string;
+    value?: { base: string; branch: string };
+    root: string;
+    agent: "waiting" | "taken" | "done" | "answered";
+  };
+}
+
+/**
+ * The card of a selected task at its element — the task's number («✎ T3»), the
+ * tool it was set in, where the agent stands, the task's words and what changed at the element.
+ */
+export interface TaskCard {
+  n: number;
+  /** The tool's name («Drawbridge»). */
+  tool: string;
+  agent?: "waiting" | "taken" | "done" | "answered";
+  text: string;
+  /** The changes at the element, one line each; empty — none to list (`none` says why, if anything does). */
+  found: Array<{ label: string; before?: string; after?: string }>;
+  /**
+   * What the card says with no change to list — no change in the markup at the element, or the
+   * page not compared element by element. Absent — nothing (the task is not linked yet).
+   */
+  none?: "nothing" | "rewritten";
+}
+
+/** What a focused element is drawn with — one kind or the other, never a mix of both. */
+export type FocusDecor =
+  | {
+      kind: "entry";
+      spotlight: boolean;
+      /** Text of the callout under the element, e.g. "Add task → Create task". */
+      callout: string | null;
+      /**
+       * The callout of an item one decides: it says «Decide in the panel →» — no buttons on the page (the page never moves
+       * the focus to a decision button). The overlay's
+       * `EntryDecor.decide`, under the same name.
+       */
+      decide: boolean;
+      /**
+       * The callout's head: the item's kind, how many items there are and how many more elements
+       * repeat it. Its number and state are read from the element's mark, so they follow the review.
+       */
+      card?: { kind: ItemKind; of: number; more: number };
+    }
+  /** The element is a selected task's — a dashed frame, its pin and its card instead of the callout. */
+  | { kind: "task"; task: TaskCard };
+
+/** A line between two elements: where a moved element used to stand. */
+export interface Seam {
+  /** Draw below this node … */
+  after?: number;
+  /** … or above this one. */
+  before?: number;
+  kind: ItemKind;
+  label: string;
+}
+
+/** Scroll position expressed by an element both versions share, not by pixels. */
+export interface ScrollAnchor {
+  /** Node of the sender's snapshot at the top of the viewport, or null. */
+  i: number | null;
+  /** Viewport y of that node's top. */
+  offset: number;
+  /** Fallback: scrollY / (scrollHeight - innerHeight). */
+  ratio: number;
+}
+
+/**
+ * Keys pressed in the site that belong to the portal: the version, the highlight, mirroring, and
+ * the item panel's — L expand / collapse, Shift+L move, A accept, C remark, J / K next / previous —
+ * and the folds': B the sidebar, T the toolbar, F the focus, Z the lens.
+ */
+export type HotKey =
+  | "toggle-side"
+  | "toggle-highlight"
+  | "toggle-mirror"
+  | "panel"
+  | "move-panel"
+  | "accept"
+  | "remark"
+  | "next"
+  | "prev"
+  | "fold-sidebar"
+  | "fold-toolbar"
+  | "focus"
+  | "lens";
+
+/** The keys that stand for a decision: the portal moves the focus to the item's button, never decides. */
+export type DecisionKey = Extract<HotKey, "accept" | "remark">;
+
+// The keys go by one table (keytable.ts); `panelKey` is its item-panel lookup.
+export { panelKey } from "./keytable.js";
+
+/** What the other version needs to repeat a step of the person: the «step» and the «action» of one act both carry it. */
+export interface StepToRepeat {
+  step: Step;
+  /** The target in this version's last snapshot. */
+  at: { seq: number; i: number } | null;
+  /** Why a replay of this step may fail: a unique-looking value, a target found by path. */
+  unstable: string | null;
+  /** When the person's event happened (this agent's clock). */
+  t0: number;
+}
+
+/**
+ * The field the browser found invalid as a click sent its form, and the
+ * browser's own hint for it («Please fill out this field.») — the form did not go.
+ */
+export interface Blocked {
+  field: Anchor;
+  message: string;
+}
+
+export type AgentMessage =
+  /**
+   * A new document and where it begins, as its config says (AgentConfig's `DocumentStart`); `traversed` — the browser's
+   * history loaded it (Back, Forward); `posted` — it answers a form the browser posted.
+   */
+  | ({
+      type: "hello";
+      status: number;
+      href: string;
+      traversed?: true;
+      posted?: true;
+    } & Partial<DocumentStart>)
+  | { type: "snapshot"; snapshot: Snapshot }
+  /**
+   * The page as base's second open shows it (`LOOK_FRAME`, the only frame it is heard from); `wrote` — the
+   * page tried to write, and was stopped: what it shows now is not what it shows when left alone.
+   */
+  | { type: "look"; snapshot: Snapshot; wrote?: true }
+  /**
+   * The branch on its probe port (`DATA_FRAME`), after the steps it was given (`data-steps` of the same `n`);
+   * `failed` — a step found no target, what it shows is no state the page on screen is in; `wrote` — as `look`.
+   */
+  | { type: "data-look"; n: number; snapshot: Snapshot; failed?: string; wrote?: true }
+  /**
+   * Same-origin files this document loaded since the last report (paths), with the page then; none
+   * — a page reached inside the app that loaded nothing new, said once: it was shown.
+   */
+  | { type: "modules"; path: string; urls: string[] }
+  /**
+   * The files (paths) of the React components this document drew on the
+   * page since the last report there; none — on a page not reported yet: it drew no component of the app.
+   * `passing` — drawn in a passing snapshot only (`PassingStates`, a hover).
+   */
+  | { type: "drawn"; path: string; urls: string[]; passing?: true }
+  /** The React components behind snapshot `facts.seq` and the requests made so far. */
+  | { type: "facts"; facts: FrontFacts }
+  /**
+   * A request this document started and the code that made it, as soon
+   * as that is known — a request that changes nothing on screen does not wait for the next facts.
+   */
+  | { type: "origin"; origin: RequestOrigin }
+  /**
+   * An in-app navigation of the page (history API, popstate, hashchange); `at` — when it happened,
+   * the agent's Date.now().
+   * `act` — it happened in the window of an action (`action.act`) or of a performed step
+   * (`performed.act`), and `at` is when that began: told at once, since the next page's requests
+   * start at once, while the action or the step carries it
+   * too (`navTo`). Such a «nav» only borders this version's page for the data analysis: nobody follows it.
+   * `traversed` — the browser's history brought it here (Back, Forward); as on `hello`, the person's move.
+   */
+  | { type: "nav"; href: string; path: string; at?: number; act?: number; traversed?: true }
+  | { type: "scroll"; seq: number; anchor: ScrollAnchor }
+  /**
+   * A key the person pressed in the site. The page's code can post anything, so a hotkey never decides: the portal only
+   * navigates by it, and A / C point at the item's button in the panel — no focus moved.
+   */
+  | { type: "hotkey"; key: HotKey }
+  | { type: "login"; state: LoginState }
+  /** Reply to `focus`: where the element ended up in the viewport. */
+  | {
+      type: "focused";
+      seq: number;
+      i: number;
+      rect: Rect | null;
+      /** Asked by `focus.text`: the changed words' boxes from the element's top left (a caret — width 0); none found — empty. */
+      words?: Rect[];
+    }
+  /**
+   * The person did something in this version — told the moment it happened,
+   * with what the other version needs to repeat it (the same fields as its `action`, which follows under the same
+   * `act` once the step's window closes, with what the step set off). Not told for a target that waits for its
+   * place in a snapshot (`action.waited`): that step goes with its `action` only. A portal that does not know it
+   * repeats the step on the `action`, as it always did.
+   */
+  | ({ type: "step"; act: number } & StepToRepeat)
+  /**
+   * The person did something in this version (trusted events only). Sent ~150 ms after the
+   * event, when the requests it started are known; a navigation it caused comes here as
+   * `navTo` (and, at once, as a "nav" of this `act`). `at` — the target in this version's last snapshot.
+   * Told at the event already as a «step» of this `act`, unless `waited`.
+   */
+  | (StepToRepeat & {
+      type: "action";
+      act: number;
+      started: Started[];
+      navTo: string | null;
+      /**
+       * `navTo` is where the step posted a form, not a page that was opened: asked for by its address, it is another
+       * page or none («Method Not Allowed»). Where the form led the document says itself.
+       */
+      posted?: true;
+      /**
+       * `at` was found after the event: the target (one of several alike) was newer than the
+       * snapshot, and the recorder waited for the next one. The other version may lag behind it.
+       */
+      waited?: true;
+      /**
+       * A click after which nothing
+       * happened in its window — no request, no navigation, no change of the page's markup. An inspection,
+       * not an action: no «done in X only» comes of it, and the data window goes on.
+       */
+      inspection?: true;
+      /**
+       * The page's markup changed in its window, however the window closed: with `navTo` or a
+       * request `started`, a sure sign the step did something here — an absent `inspection` is not, when the window
+       * was cut short.
+       */
+      changed?: true;
+      /**
+       * The page asked the person in a native dialog (alert, confirm, prompt) in the click's window: what came
+       * of it is the person's answer, not the branch's (src/agent/asking.ts).
+       */
+      asked?: true;
+      /** The page failed in the click's window — an error thrown or reported (src/agent/failing.ts). */
+      failed?: true;
+      /** The browser stopped a form here in the click's window (src/agent/blocking.ts). */
+      blocked?: Blocked;
+    })
+  /**
+   * The person did something here the engine does not carry over (contenteditable, drag, the
+   * app's own context menu): it happened in this version only.
+   */
+  | { type: "unrepeated"; what: string }
+  /** The network went quiet after an action or a performed step: the end of its window. */
+  | { type: "settled"; act: number; t1: number }
+  /** Reply to "perform". `value` — what the field holds afterwards (masks, autoformat). */
+  | {
+      type: "performed";
+      act: number;
+      ok: true;
+      value: string | null;
+      navTo: string | null;
+      t0: number;
+      /**
+       * A click after which nothing happened here in its window either, as an
+       * action's `inspection`. Absent — it did something here (or it is no click): the leader's inspection, if it
+       * was one, is an ordinary step of the journal.
+       */
+      inspection?: true;
+      /** The step set off a request here in its window (as an action's `started`, only whether). */
+      started?: true;
+      /** The page asked the person in a native dialog in the step's window here (src/agent/asking.ts). */
+      asked?: true;
+      /** The page failed in the step's window here (src/agent/failing.ts). */
+      failed?: true;
+      /** The browser stopped a form here in the step's window (src/agent/blocking.ts). */
+      blocked?: Blocked;
+      /**
+       * The clock marks of this repeat (see `PerformMarks`). Absent from an
+       * agent that does not take them, and from a step that is no event on the page (an answer rule).
+       */
+      marks?: PerformMarks;
+    }
+  | { type: "performed"; act: number; ok: false; reason: PerformFailure; detail: string }
+  /**
+   * The real cursor moved here (≤ 1 per frame). `i` — the element under it if it has a pair, else its nearest ancestor
+   * with one ("approx"), or the root of a block that exists only here ("absent"); decided with the cursor map of
+   * snapshot `seq`. Null — no map of that snapshot yet: it comes again with the map.
+   */
+  | {
+      type: "cursor";
+      seq: number;
+      i: number | null;
+      at: Point;
+      level: CursorLevel;
+      /** A mouse button is down: the ghost shows the click circle, the pair looks :active. */
+      down: boolean;
+    }
+  | { type: "cursor-out" }
+  /**
+   * The focus came to an element here, or a field's caret moved. `i` null — on an element the snapshot has no node of
+   * (yet): it comes again with the next map.
+   */
+  | { type: "caret"; seq: number; i: number | null; start: number | null; end: number | null }
+  /** The focus left this version's elements. */
+  | { type: "caret-out" }
+  /**
+   * The leading version's pointer or focus is being repeated here (`settled` false), or it is and the
+   * page had its moment to show what came of it (true): what this version shows now is compared.
+   */
+  | { type: "repeat"; settled: boolean }
+  /** The nodes of snapshot `seq` each task's selector matched (none — matched nothing or invalid). */
+  | { type: "located"; seq: number; found: Array<{ id: string; i: number[] }> };
+
+export type PortalMessage =
+  | { type: "navigate"; path: string }
+  | { type: "scrollTo"; seq: number; anchor: ScrollAnchor }
+  | {
+      type: "highlight";
+      seq: number;
+      visible: boolean;
+      marks: Mark[];
+      seams: Seam[];
+      /** What the page says over itself — the group pointed at has nothing on this side; absent — nothing. */
+      note?: string;
+      /**
+       * The person turned the highlight off (H): nothing of Twinfork over the page — the focused element's spotlight, card and
+       * task frame too, not only the marks. Apart from `visible`, which the auto-hide after
+       * a switch and a page not compared also put out: the card stays through those.
+       */
+      off?: true;
+    }
+  | {
+      type: "focus";
+      seq: number;
+      i: number;
+      /**
+       * "center" — the element in the middle of the viewport (the list and the lens); "top" — pinned
+       * to the viewport top (no caller now).
+       */
+      align: "center" | "top";
+      /** What is drawn at the element: an entry's spotlight and callout, or a selected task's frame and card. */
+      decor: FocusDecor;
+      /** The lens: the changed words to find in the element and measure. */
+      text?: TextMark;
+    }
+  | { type: "blur" }
+  /** The portal draws this page at scale `k` (split view, lens): the overlay draws at 1 / k to keep its size on screen. */
+  | { type: "zoom"; k: number }
+  | { type: "resnapshot" }
+  | { type: "login-retry" }
+  /**
+   * Do one step here: a mirrored action, or a step of a route or a scenario. `fresh` on a goto:
+   * load the page anew even if it is the current one (a route needs a clean in-memory state). `submit` — a click whose
+   * target is paired by structure alone: pressed only as the one submit of its form.
+   */
+  | {
+      type: "perform";
+      act: number;
+      step: Step;
+      timeoutMs: number;
+      fresh: boolean;
+      submit?: true;
+    }
+  /** The steps from the page's address to the state the probe looks at (`DATA_FRAME` only), then a snapshot. */
+  | { type: "data-steps"; n: number; steps: Step[] }
+  /** View mode: in split view the agent draws the ghost and the caret. */
+  | { type: "mode"; split: boolean }
+  /**
+   * The cursor map of this version's snapshot `seq`: elements that have a pair, and roots of
+   * blocks that exist only here (added on branch, removed on base).
+   */
+  | { type: "cursor-map"; seq: number; paired: number[]; only: number[] }
+  /**
+   * Draw the ghost cursor over this version's node `i` at `at` (split view; in overlay it is only where the hover is);
+   * `i` null with "absent" — hide it and show `label` at the edge. The element under it looks hovered (and active if
+   * down), and the page hears the pointer come, as it would from a person (`Repeat`).
+   */
+  | {
+      type: "ghost";
+      seq: number;
+      i: number | null;
+      at: Point;
+      level: CursorLevel;
+      lead: Side;
+      down: boolean;
+      /** For "absent": what is missing here, and its kind's colour. */
+      label: string | null;
+      kind: "added" | "removed" | null;
+      /** For "absent": the block's nearest ancestor with a pair — the pointer over the block is over it too. */
+      hover?: number;
+      /** Mirroring is off, the page hears nothing of it. */
+      still?: true;
+    }
+  /**
+   * The ghost goes. `release` — the pointer has really left the pair; without it the portal only cannot name the element
+   * now (a snapshot on its way): what the page was told stays until it can.
+   */
+  | { type: "ghost-off"; release?: true }
+  /**
+   * Show this version's node `i` as focused and the caret where the leader has it; the page hears the focus come
+   * (`Repeat`), unless `still` (mirroring is off). The browser's real focus stays where it is.
+   */
+  | {
+      type: "caret";
+      seq: number;
+      i: number;
+      start: number | null;
+      end: number | null;
+      still?: true;
+    }
+  /** The focus has left the pair. */
+  | { type: "caret-off" }
+  /** Find the elements of tasks by the selectors their tools gave; the answer is `located`. */
+  | { type: "locate"; seq: number; queries: Array<{ id: string; css: string }> };
+
+/** Envelope on the wire: a marker and the sender, so stray messages are ignored. */
+export type Wire<T> = { twinfork: 1; pair: string; side: Side } & T;
+
+export function isWire(data: unknown): data is Wire<{ type: string }> {
+  return (
+    typeof data === "object" &&
+    data !== null &&
+    (data as { twinfork?: unknown }).twinfork === 1 &&
+    typeof (data as { type?: unknown }).type === "string"
+  );
+}
+
+/**
+ * The proxy's own error page (502 — the version's server did not answer) has no agent; one
+ * line of script on it posts this to the portal in the same envelope, so the screen says which
+ * version is down at once instead of waiting for a hello that cannot come.
+ */
+export type DownMessage = { type: "down"; status: number; error: string };

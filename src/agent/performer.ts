@@ -1,0 +1,348 @@
+// Performing: a Step from the portal (a mirrored action, a step of a route or a scenario) is done
+// here the way a person would, after waiting for its target to appear. The target is found by
+// its anchor on the Page; the wait outlasts the deadline while auto login is still signing in.
+// Once the network is quiet after a step reported done, the portal hears it («settled»).
+import type { Anchor } from "../compare/anchor.js";
+import type {
+  AgentMessage,
+  LoginState,
+  PerformFailure,
+  PortalMessage,
+} from "../compare/protocol.js";
+import { type EnterDid, STEP_KINDS, type Step, type TypedKey, targetOf } from "../compare/steps.js";
+import { ELEMENT_GONE, ELEMENT_HIDDEN, NO_OPTION, NOT_A_FIELD } from "../text/one-version-words.js";
+import { ACTION_WINDOW_MS, CLICK_SETTLE_MS, CLICK_SETTLE_POLL_MS } from "../text/rules.js";
+import { askedSince } from "./asking.js";
+import { blockedIn, blockedOf } from "./blocking.js";
+import {
+  clickAt,
+  dragAlong,
+  drawnText,
+  type Field,
+  fieldValue,
+  focusedElement,
+  hasOption,
+  here,
+  isField,
+  isOnlySubmit,
+  jump,
+  pressEnter,
+  pressKey,
+  scrollToOffset,
+  setFieldValue,
+  sleep,
+  submitImplicitly,
+  toggledByLabel,
+  typeKey,
+} from "./dom.js";
+import { failedSince } from "./failing.js";
+import type { Network } from "./network.js";
+import { submitForm } from "./own-dom.js";
+import type { Page } from "./page.js";
+import { focusFor } from "./stand-in.js";
+
+const POLL_MS = 150;
+/** Between two keys of a `keys` step: a task for the page, as between a person's keys. */
+const KEY_GAP_MS = 4;
+
+/** The keys of a step one by one: text a character at a time, as typed. */
+const oneByOne = (keys: TypedKey[]): TypedKey[] =>
+  keys.flatMap((k): TypedKey[] => ("text" in k ? [...k.text].map((text) => ({ text })) : [k]));
+
+type Perform = Extract<PortalMessage, { type: "perform" }>;
+
+export interface PerformerHost {
+  post(msg: AgentMessage): void;
+  page: Page;
+  net: Network;
+  login(): LoginState;
+  /** SPA navigation with a real load as fallback; `fresh` — always a real load. */
+  navigate(path: string, fresh: boolean): void;
+}
+
+/** The field a typing step set, and its value at the next step (null — none yet). */
+interface Typed {
+  field: Field;
+  value: string | null;
+}
+
+/** How many times a search for a target waited for the page to change (`PerformMarks.waits`). */
+interface Waits {
+  n: number;
+}
+
+class Failure extends Error {
+  constructor(
+    readonly reason: PerformFailure,
+    detail: string,
+  ) {
+    super(detail);
+  }
+}
+
+/** Why a step cannot be done on its element as the page is now; null — it can. */
+function lacking(el: Element, step: Step, submit: boolean): Failure | null {
+  // Not its form's one submit, or not to be pressed now — the pair the portal found by structure is not the button.
+  if (submit && !isOnlySubmit(el)) return new Failure("not-found", ELEMENT_GONE);
+  // A list is set by the value alone, never to what stands nearest.
+  if (step.type === "input" && el instanceof HTMLSelectElement && !hasOption(el, step.value))
+    return new Failure("rejected", NO_OPTION);
+  return null;
+}
+
+export class Performer {
+  private performing = 0;
+  /** Steps begun here, the one performed last included. */
+  private began = 0;
+  /** The step whose window is open (it acted on the page and is not reported yet): its act and start. */
+  private open: { act: number; t0: number } | null = null;
+  /**
+   * The field a typing step set while its window is open, and its value at the moment
+   * the next step came — read then, the next step (a «Save» that clears the field) is not counted as the typing's outcome.
+   */
+  private typed: Typed | null = null;
+
+  constructor(private host: PerformerHost) {}
+
+  /** A step is being performed right now. */
+  get busy(): boolean {
+    return this.performing > 0;
+  }
+
+  /**
+   * A navigation while a step is performed belongs to it (`performed.navTo`). In a step's window it
+   * is told at once too, a «nav» of the step from its start on — as an action's is (ActionWindow):
+   * the next page's requests start now.
+   */
+  absorbNav(path: string, href: string): boolean {
+    const open = this.open;
+    if (open) this.host.post({ type: "nav", href, path, at: open.t0, act: open.act });
+    return this.busy;
+  }
+
+  /**
+   * The element an anchor names, once it is there and visible — and the step can be done on it (`lacks` says why not) — or
+   * a failure at the deadline. An element the step cannot be done on is waited for no longer than to the next step: done
+   * after it, the step would undo it.
+   */
+  private async find(
+    a: Anchor,
+    deadline: number,
+    waits: Waits,
+    lacks: (el: Element) => Failure | null,
+    hidden: (el: Element) => boolean = () => false,
+  ): Promise<Element> {
+    const mine = this.began;
+    for (;;) {
+      const now = this.host.page.fresh();
+      const r = now.anchors.resolve(a);
+      const found = r ? (now.refs[r.i] as Element) : null;
+      const el = r && found && (now.snapshot.nodes[r.i]?.visible || hidden(found)) ? found : null;
+      const not = el && lacks(el);
+      if (el && !not) return el;
+      if (not && this.began !== mine) throw not;
+      // Signing in takes its time: the deadline waits for it.
+      if (Date.now() > deadline && this.host.login() !== "trying") {
+        throw not ?? new Failure("not-found", r ? ELEMENT_HIDDEN : ELEMENT_GONE);
+      }
+      // The next try comes with the page's next change (the target is
+      // drawn a moment after the step came), but no later than a beat: shown by a style alone, it makes none.
+      waits.n += 1;
+      await this.host.page.nextChange(POLL_MS);
+    }
+  }
+
+  /**
+   * The element a step is done on: its target, once there and visible; without a target — what
+   * the kind of step means then (STEP_KINDS: the focus for a key; nothing for the page top or a pause).
+   */
+  private elementFor(
+    { step, submit }: Perform,
+    deadline: number,
+    waits: Waits,
+  ): Promise<Element | null> | Element | null {
+    const target = targetOf(step);
+    // Keys go to a field the page may keep out of sight on purpose (an editor's): it is there, that is enough. So is a
+    // checkbox or radio styled out of sight behind its drawn label (a switch): the person toggles it through the label
+    // A hidden text field stays a miss — a branch that hid it is a finding.
+    if (target)
+      return this.find(
+        target,
+        deadline,
+        waits,
+        (el) => lacking(el, step, !!submit),
+        step.type === "keys" ? () => true : step.type === "input" ? toggledByLabel : undefined,
+      );
+    // The focus inside an open web component too: `document.activeElement` is then its host.
+    return STEP_KINDS[step.type].untargeted === "focus"
+      ? (focusedElement() ?? document.body)
+      : null;
+  }
+
+  /**
+   * What Enter submits here: what the leading version's browser did with it
+   * — the same button clicked, even one hidden; the form submitted without a button; nothing. A step recorded without
+   * it, or a button not found here, follows HTML's implicit submission.
+   */
+  private enterDoes(did: EnterDid | undefined, el: HTMLInputElement): (() => void) | undefined {
+    if (did === "keys") return () => {};
+    if (did === "submit") return () => el.form && submitForm(el.form);
+    if (!did) return undefined;
+    return () => {
+      const now = this.host.page.fresh();
+      const r = now.anchors.resolve(did.click);
+      const button = r ? now.refs[r.i] : null;
+      if (button instanceof HTMLElement) button.click();
+      else if (el.form) submitImplicitly(el.form);
+    };
+  }
+
+  /**
+   * An answer step touches neither the page nor the network here. The portal set
+   * its rule in the pair's proxies before this version heard the step (a page cannot: its code is the branch's), so
+   * the step is done — the page as it is now, and the word.
+   */
+  private answer(act: number, t0: number) {
+    this.host.page.capture(true);
+    this.host.post({ type: "performed", act, ok: true, value: null, navTo: null, t0 });
+  }
+
+  async perform(m: Perform) {
+    const { act, step } = m;
+    // The portal sees the result in the next snapshot; a fresh load ends this document. Not a step in progress: its
+    // navigation is told on its own, the run and an opened page's observed load hear of it by that «nav».
+    if (step.type === "goto") return this.host.navigate(step.path, m.fresh);
+    const { net } = this.host;
+    // A step came while a typing step's window is open: what that field holds now is the typing's outcome.
+    if (this.typed && this.typed.value === null) this.typed.value = fieldValue(this.typed.field);
+    const deadline = Date.now() + m.timeoutMs;
+    const t0 = Date.now();
+    this.performing += 1;
+    this.began += 1;
+    const before = here();
+    const mine = { act, t0 };
+    try {
+      if (step.type === "answer") return this.answer(act, t0);
+      if (step.type === "input" && step.secret)
+        throw new Failure("secret", "the password is not recorded — the step cannot repeat");
+      const waits: Waits = { n: 0 };
+      const el = await this.elementFor(m, deadline, waits);
+      const found = Date.now();
+      if (step.type === "input" && !(el && isField(el))) throw new Failure("rejected", NOT_A_FIELD);
+      // From here the step does what it does on the page: its window is open.
+      this.open = mine;
+      const starts = net.starts;
+      const began = this.began;
+      // What the comparison sees of the page before the click: a click «did something» only if that changed.
+      const content0 = step.type === "click" ? this.host.page.fresh().hash : "";
+      const since = performance.now();
+      let typed: Typed | null = null;
+      // The last mark before the event is dispatched (a click: after the scroll).
+      let sent = Date.now();
+      switch (step.type) {
+        case "click":
+          if (!el) break;
+          el.scrollIntoView({ block: "nearest", inline: "nearest" });
+          sent = Date.now();
+          clickAt(el, step.at, step.count);
+          break;
+        case "input":
+          if (!el || !isField(el)) break;
+          // The field has the focus as a person's would — held for the page while the person types in the other
+          // version: a real focus() inside an iframe would move their next keys here (stand-in.ts).
+          focusFor(el);
+          // The settled value first: a page that refuses the last key goes back to what it holds, and it has seen
+          // none of the keys before it (typing settles into one step).
+          setFieldValue(el, step.value, step.picked);
+          if (step.typed !== undefined) setFieldValue(el, step.typed);
+          typed = { field: el, value: null };
+          this.typed = typed;
+          // Enter as the browser did it in the leading version, the default button's click too.
+          if (step.enter && el instanceof HTMLInputElement)
+            pressEnter(el, this.enterDoes(step.enterDid, el));
+          break;
+        case "scroll":
+          if (el) scrollToOffset(el, step.offset);
+          else jump(0);
+          break;
+        case "wait":
+          if (!el) await sleep(step.ms ?? 0);
+          break;
+        case "key":
+          if (el) pressKey(el, step.key, !!step.shift);
+          break;
+        case "drag": {
+          if (!el) break;
+          // Where it goes is this version's own element of that name, there and visible.
+          const to = await this.find(step.to, deadline, waits, () => null);
+          el.scrollIntoView({ block: "nearest", inline: "nearest" });
+          sent = Date.now();
+          await dragAlong(el, step.at, to, step.toAt);
+          break;
+        }
+        case "keys": {
+          if (!el) break;
+          // The keys go where a person's would: the element with the focus. An element of the editor that has it (a line
+          // of an editable block — the anchor of a growing editor is a path) is that editor, not a move of the focus.
+          const into = drawnText(el) ?? el;
+          const has = focusedElement();
+          focusFor(has && (has === into || has.contains(into) || into.contains(has)) ? has : into);
+          // One key at a time, the page having its moment between them as between a person's keys: an editor reads
+          // what a key did to its DOM later (a mutation observer, selectionchange), and keys run together confuse it.
+          for (const k of oneByOne(step.keys)) {
+            typeKey(focusedElement() ?? into, k);
+            await sleep(KEY_GAP_MS);
+          }
+          break;
+        }
+      }
+      await sleep(ACTION_WINDOW_MS);
+      // A click the page has not answered yet is waited for, as in the person's version (ActionWindow), up to
+      // CLICK_SETTLE_MS from its start — or until another step begins here, whose doing is not this click's.
+      const answered = () =>
+        here() !== before ||
+        net.starts !== starts ||
+        this.host.page.contentChangedSince(since, content0);
+      let done = step.type !== "click" || answered();
+      if (step.type === "click")
+        while (!done && performance.now() < since + CLICK_SETTLE_MS && this.began === began) {
+          await this.host.page.nextChange(CLICK_SETTLE_POLL_MS);
+          done = answered();
+        }
+      // Read after the window: masks and autoformat rewrite the value on a later frame — unless a later step already began
+      // here, whose doing is not this step's: that step's field may be this one (a select walked by the keyboard).
+      const value = typed && (typed.value ?? fieldValue(typed.field));
+      if (this.typed === typed) this.typed = null;
+      const navTo = here() !== before ? here() : null;
+      // A click that did nothing here either — as ActionWindow tells an inspection
+      // (its window here always runs its course; a ticking clock is no change, Page.lastChange): the page's content is
+      // what it was before the click (markup redrawn the same is no change).
+      const inspection = step.type === "click" && !done;
+      // The page after the step goes first, even unchanged — the portal compares the
+      // versions only once this one has a snapshot from after the step.
+      this.host.page.capture(true);
+      this.host.post({
+        type: "performed",
+        act,
+        ok: true,
+        value,
+        navTo,
+        t0,
+        marks: { arrived: t0, found, sent, waits: waits.n },
+        ...(inspection ? { inspection: true as const } : {}),
+        ...(net.starts !== starts ? { started: true as const } : {}),
+        ...(step.type === "click" && askedSince(since) ? { asked: true as const } : {}),
+        ...(step.type === "click" && failedSince(since) ? { failed: true as const } : {}),
+        ...blockedOf(step.type === "click" ? blockedIn(this.host.page, since) : null),
+      });
+      void net.quiet().then((t1) => this.host.post({ type: "settled", act, t1 }));
+    } catch (e) {
+      const f = e instanceof Failure ? e : new Failure("rejected", (e as Error).message);
+      this.host.page.capture(true);
+      this.host.post({ type: "performed", act, ok: false, reason: f.reason, detail: f.message });
+    } finally {
+      this.performing -= 1;
+      if (this.open === mine) this.open = null;
+    }
+  }
+}

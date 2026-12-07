@@ -1,0 +1,19 @@
+Required Notice: Copyright 2026 Dmitrii Agapov
+
+Twinfork
+Licensed under the PolyForm Noncommercial License 1.0.0 (PolyForm-Noncommercial-1.0.0); see LICENSE.
+Commercial use needs a separate commercial licence from the licensor.
+
+This product includes third-party software:
+
+- Parts of src/agent/pseudo.ts (shipped in dist/agent) are adapted from storybook-addon-pseudo-states
+  10.6.1, Copyright (c) 2024 Storybook, MIT License. The full notice is in the header of that file.
+- The portal UI components (src/portal/app/components/ui, shipped in dist/portal/app) are derived from
+  shadcn/ui, Copyright (c) 2023 shadcn, MIT License.
+- Bundled packages of the portal and the page agent (React, Radix UI, lucide-react with Feather icons, and
+  others) are listed with their license texts in dist/portal/app/THIRD_PARTY_NOTICES.txt and
+  dist/agent/THIRD_PARTY_NOTICES.txt, written at build time.
+
+Twinfork depends on embedded-postgres (Copyright (c) 2022 Lei Nelissen, MIT License), installed by npm
+alongside it. The PostgreSQL binaries and the libraries they load are distributed by their owners
+under their own licenses; Twinfork runs them as a separate process and does not ship them.

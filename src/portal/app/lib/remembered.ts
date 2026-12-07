@@ -1,0 +1,72 @@
+// A choice the person made and the browser remembers: the theme, where the player stands. One
+// key in localStorage, a fixed set of values; anything else in the storage (an old build's word,
+// a hand edit) reads as the default. A closed storage (a private window, blocked site data) is
+// not an error: the choice holds in memory until the page closes. The shape is what React's
+// useSyncExternalStore wants: `get`, `subscribe`.
+
+export interface Remembered<V extends string, D extends V | null> {
+  /** The remembered value, or the default when nothing valid is stored. */
+  get(): V | D;
+  /** Remember it: in memory at once, in the storage if it lets us. */
+  set(value: V): void;
+  subscribe(fn: () => void): () => void;
+}
+
+interface Options {
+  /** Follow another tab of the portal changing the same key. */
+  crossTab?: boolean;
+}
+
+export function remembered<V extends string, D extends V | null>(
+  key: string,
+  values: readonly V[],
+  fallback: D,
+  { crossTab = false }: Options = {},
+): Remembered<V, D> {
+  const subs = new Set<() => void>();
+  const valid = (v: string | null): V | D =>
+    (values as readonly string[]).includes(v ?? "") ? (v as V) : fallback;
+  const read = (): V | D => {
+    try {
+      return valid(localStorage.getItem(key));
+    } catch {
+      return fallback;
+    }
+  };
+  const tell = () => {
+    for (const fn of subs) fn();
+  };
+
+  // Read at the first `get`, not at import: the storage may be unreachable until then.
+  let value: V | D | undefined;
+  const get = (): V | D => {
+    if (value === undefined) value = read();
+    return value;
+  };
+
+  if (crossTab && typeof addEventListener === "function")
+    addEventListener("storage", (e) => {
+      if (e.key !== key) return;
+      value = read();
+      tell();
+    });
+
+  return {
+    get,
+    set(next) {
+      value = next;
+      try {
+        localStorage.setItem(key, next);
+      } catch {
+        // storage closed: the choice lasts this page
+      }
+      tell();
+    },
+    subscribe(fn) {
+      subs.add(fn);
+      return () => {
+        subs.delete(fn);
+      };
+    },
+  };
+}

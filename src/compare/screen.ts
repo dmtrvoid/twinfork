@@ -1,0 +1,471 @@
+// The screen: what both versions show right now — their current snapshots, the diff between
+// them and everything derived from it. Node indexes mean something only for one snapshot of
+// one version; this module is the only place that carries an element from one version to the
+// other, and only through the diff of exactly the snapshots on hand. Callers ask questions
+// («the same control there?», «where is this step's target here?») and never see seqs or maps.
+import { HOME_LOOKS_MAX } from "../text/rules.js";
+import { otherSide as other, SIDES, type Side } from "../types.js";
+import { type Anchor, AnchorIndex, sameControl } from "./anchor.js";
+import { lookOf } from "./compared.js";
+import { diffSnapshots, emptyDiff, HOME_PATH, summarize } from "./diff.js";
+import type { Command } from "./engine.js";
+import type { Reach } from "./hover-repeats.js";
+import { nodeLabel } from "./labels.js";
+import type { OwnCode } from "./own-code.js";
+import {
+  type AgentMessage,
+  onlyKind,
+  type ScrollAnchor,
+  type SnapNode,
+  type Snapshot,
+} from "./protocol.js";
+import type { PageNoise } from "./second-look.js";
+import { ShownHere, saysOf } from "./shown.js";
+import { type TrailStep, targetOf } from "./steps.js";
+import type { DiffItem, PageDiff } from "./types.js";
+
+/** A snapshot of the page as it is: not a version still drawing, waiting for data or signing in. */
+export const settled = (s: Snapshot) =>
+  !s.loading && !s.unanswered && !s.ahead && s.login !== "trying";
+
+const addresses = (base: Snapshot, branch: Snapshot) => `${base.path}\n${branch.path}`;
+
+/** The diff with only these of its items, its groups and counts following them. */
+export function withItems(diff: PageDiff, items: DiffItem[]): PageDiff {
+  const ids = new Set(items.map((i) => i.id));
+  const groups = diff.groups
+    .map((g) => ({ ...g, items: g.items.filter((id) => ids.has(id)) }))
+    .filter((g) => g.items.length);
+  return { ...diff, items, counts: summarize(items), groups };
+}
+
+export class Screen {
+  private snaps: Record<Side, Snapshot | null> = { base: null, branch: null };
+  private index: Record<Side, AnchorIndex | null> = { base: null, branch: null };
+  /** Matched node of the other version, by side of the node. */
+  private toOther: Record<Side, Map<number, number>> = { base: new Map(), branch: new Map() };
+  diff: PageDiff = emptyDiff();
+  private compares = 0;
+  /** The comparison whose cursor maps the agents already have (`revision`). */
+  private sentMaps: number | null = null;
+  /**
+   * Each version's home page as seen in this app: the reference a page that base draws as its home
+   * is told by (`HomeLooks`). The snapshots that come anyway — no capture of its own.
+   */
+  private home: Record<Side, Set<string>> = { base: new Set(), branch: new Set() };
+  /** What each version has shown on this page of its document (`Fading`). */
+  private shown: Record<Side, ShownHere> = { base: new ShownHere(), branch: new ShownHere() };
+  /** The addresses the versions stand on and will not leave for one (`compareApart`). */
+  private apart: string | null = null;
+  /** The version's newest snapshot that is no hover's (`Snapshot.hovered`). */
+  private kept: Record<Side, Snapshot | null> = { base: null, branch: null };
+  /** Both versions were brought to the state a hover shows, and had their moment (`HoverRepeats`). */
+  private repeated = true;
+  private silent = false;
+  /** The version's newest snapshot showed something its page had not shown before. */
+  private brought: Record<Side, boolean> = { base: false, branch: false };
+  /** The diff before what base says differently on another open leaves it. */
+  private wholeDiff: PageDiff = emptyDiff();
+  /** What left it, as base's other open said (`SecondLook`). */
+  private noise: PageNoise[] = [];
+  private noiseOf: ((base: Snapshot, items: readonly DiffItem[]) => PageNoise[]) | null = null;
+
+  /** Who says what of a diff base says differently on another open. */
+  hearNoise(of: (base: Snapshot, items: readonly DiffItem[]) => PageNoise[]) {
+    this.noiseOf = of;
+  }
+
+  /**
+   * What is known of the page's noise changed, the snapshots did not. True — the diff did. Compared with the same
+   * words the fingerprint of the items is what tells: nothing else moves between two calls.
+   */
+  renoise(): boolean {
+    const said = () => this.noise.map((n) => `${n.id}␟${n.again}`).join("␞");
+    const was = said();
+    this.withoutNoise();
+    return said() !== was;
+  }
+
+  private withoutNoise() {
+    const { base, branch } = this.snaps;
+    const whole = this.wholeDiff;
+    const compared = !!base && !!branch && base.path === branch.path && whole.state === "normal";
+    this.noise = compared && this.noiseOf ? this.noiseOf(base, whole.items) : [];
+    const gone = new Set(this.noise.map((n) => n.id));
+    this.diff = gone.size
+      ? withItems(
+          whole,
+          whole.items.filter((i) => !gone.has(i.id)),
+        )
+      : whole;
+  }
+
+  /**
+   * Which comparison `diff` is of. The same snapshots can give another diff (`compareHovers`, `compareApart`), so what is
+   * worked out of the diff is told by this, not by their seqs.
+   */
+  get revision(): number {
+    return this.compares;
+  }
+
+  /** The diff before what base says differently on another open leaves it. */
+  get whole(): PageDiff {
+    return this.wholeDiff;
+  }
+
+  /** What left it. */
+  get noisy(): PageNoise[] {
+    return this.noise;
+  }
+
+  /** The diff leaves out what only a hover shows (`quiet`). */
+  get quieted(): boolean {
+    return this.silent;
+  }
+
+  /** A version's new snapshot, or null for a new document that has not settled yet. */
+  set(side: Side, snapshot: Snapshot | null) {
+    this.snaps[side] = snapshot;
+    this.brought[side] = this.shown[side].see(snapshot);
+    if (!snapshot?.hovered) this.kept[side] = snapshot;
+    if (snapshot?.path === HOME_PATH && settled(snapshot)) {
+      const looks = this.home[side];
+      looks.add(lookOf(snapshot));
+      // The home's states of a long session: the oldest go first — but the first look stays: it is the home
+      // as it opens, and the one an app's fallback route draws at an address it has no page for.
+      const first = looks.values().next().value;
+      for (const old of looks) {
+        if (looks.size <= HOME_LOOKS_MAX) break;
+        if (old !== first) looks.delete(old);
+      }
+    }
+    this.index[side] = null;
+    this.compare();
+  }
+
+  /**
+   * The elements the branch's own code draws in each version's snapshot (`own-code.ts`), as the session last found them:
+   * their small own shifts are items. A set of another snapshot is not read (`diffSnapshots`).
+   */
+  private own: OwnCode | undefined;
+  private ownKey = "";
+
+  /**
+   * The branch's own code's elements, said again under `key` (what they are made of); built only when the key is new.
+   * true — they changed, and so did the diff.
+   */
+  setOwnCode(key: string, build: () => OwnCode | undefined): boolean {
+    if (key === this.ownKey) return false;
+    this.own = build();
+    this.ownKey = key;
+    this.compare();
+    return true;
+  }
+
+  private compare() {
+    this.compares++;
+    const { base, branch } = this.snaps;
+    if (base && branch && base.path === branch.path) this.apart = null;
+    this.silent = false;
+    // Versions on different pages are not compared (yet): no diff, no pairs.
+    this.wholeDiff =
+      base && branch && (base.path === branch.path || this.apart === addresses(base, branch))
+        ? this.quiet(diffSnapshots(base, branch, this.home, this.own), base, branch)
+        : emptyDiff();
+    this.withoutNoise();
+    this.toOther = {
+      base: new Map(this.diff.pairs),
+      branch: new Map(this.diff.pairs.map(([b, r]) => [r, b])),
+    };
+  }
+
+  /**
+   * A version shows what a hover or a focus drew and the other was not brought there (`repeated`): what
+   * only that state shows is no item. What differs without it is one still: the versions as they were before say which.
+   */
+  private quiet(diff: PageDiff, base: Snapshot, branch: Snapshot): PageDiff {
+    this.silent =
+      !this.repeated && (base.hovered || branch.hovered) === true && diff.state === "normal";
+    if (!this.silent) return diff;
+    const { base: was, branch: wasThere } = this.kept;
+    const without = was && wasThere ? diffSnapshots(was, wasThere, this.home, this.own).items : [];
+    const known = new Set(without.map((i) => i.id));
+    return withItems(
+      diff,
+      diff.items.filter((i) => known.has(i.id)),
+    );
+  }
+
+  /** Whether what a hover shows is compared now. True — the diff changed by it. */
+  compareHovers(repeated: boolean): boolean {
+    if (repeated === this.repeated) return false;
+    this.repeated = repeated;
+    if (!this.snaps.base?.hovered && !this.snaps.branch?.hovered) return false;
+    this.compare();
+    return true;
+  }
+
+  /** The version's newest snapshot shows what a hover or a focus drew. */
+  hovered(side: Side): boolean {
+    return this.snaps[side]?.hovered === true;
+  }
+
+  /** The version's newest snapshot showed something its page had not shown before. */
+  movedOn(side: Side): boolean {
+    return this.brought[side];
+  }
+
+  /** The versions cannot stand on one address (`Apart`): as long as they stand on these, what each shows is compared. */
+  compareApart() {
+    const { base, branch } = this.snaps;
+    this.apart = base && branch ? addresses(base, branch) : null;
+    this.compare();
+  }
+
+  /** Something walks them anew (`Apart.forget`): the addresses given up on are to be waited out again. */
+  forgetApart() {
+    this.apart = null;
+  }
+
+  get(side: Side): Snapshot | null {
+    return this.snaps[side];
+  }
+
+  /** Another app (or the same one anew): nothing of the old one is carried, its home included. */
+  clear() {
+    this.forgetApart();
+    for (const side of SIDES) {
+      this.home[side].clear();
+      this.set(side, null);
+    }
+  }
+
+  /** The documents and pages on screen: changes when a version opens another. */
+  get opened(): string {
+    return `${this.shown.base.opened}.${this.shown.branch.opened}`;
+  }
+
+  /** What node `i` of `side`'s current snapshot says; null — no such node. */
+  says(side: Side, i: number): string | null {
+    const n = this.snaps[side]?.nodes[i];
+    return n ? saysOf(n) : null;
+  }
+
+  /** `side` has shown an element that says this, on this page of its document. */
+  hasShown(side: Side, says: string): boolean {
+    return this.shown[side].has(says);
+  }
+
+  /** Both versions are on one page and the diff is of their current snapshots. */
+  get compared(): boolean {
+    const { seq } = this.diff;
+    return seq.base === this.snaps.base?.seq && seq.branch === this.snaps.branch?.seq;
+  }
+
+  /** The anchor lookup of a version's current snapshot, built once per snapshot. */
+  anchors(side: Side): AnchorIndex | null {
+    const s = this.snaps[side];
+    if (!s) return null;
+    this.index[side] ??= new AnchorIndex(s.nodes);
+    return this.index[side];
+  }
+
+  /** Both versions' anchor lookups, or null while a version has no snapshot. */
+  anchorsOfBoth(): Record<Side, AnchorIndex> | null {
+    const base = this.anchors("base");
+    const branch = this.anchors("branch");
+    return base && branch ? { base, branch } : null;
+  }
+
+  /** Node `i` of `side`'s snapshot `seq` (as the agent named it), if that snapshot is current. */
+  private current(side: Side, seq: number): boolean {
+    return this.compared && this.snaps[side]?.seq === seq;
+  }
+
+  /** The other version's node matched with node `i` of `side`'s snapshot `seq`. */
+  pairOf(side: Side, seq: number, i: number): number | null {
+    return this.current(side, seq) ? (this.toOther[side].get(i) ?? null) : null;
+  }
+
+  /** The other version's snapshot seq, for messages addressed to its nodes. */
+  seqOf(side: Side): number | null {
+    return this.snaps[side]?.seq ?? null;
+  }
+
+  /** Node `i` exists only in `side` (unmatched), by the diff of the current snapshots. */
+  onlyHere(side: Side, seq: number, i: number): boolean {
+    return this.current(side, seq) && !this.toOther[side].has(i);
+  }
+
+  /** Node `i` of `side`'s snapshot `seq` as an anchor in the other version: see `sameControl`. */
+  sameControl(side: Side, seq: number, i: number): Anchor | "ambiguous" | null {
+    const o = other(side);
+    const here = this.anchors(side);
+    const there = this.anchors(o);
+    if (!this.current(side, seq) || !here || !there) return null;
+    return sameControl(
+      { index: here, pairs: this.toOther[side] },
+      { index: there, pairs: this.toOther[o] },
+      i,
+    );
+  }
+
+  /**
+   * The target of a recorded step in `side`: its own anchor when it resolves there; else the
+   * other version's target carried over as the same control (a button whose text changed
+   * still pairs by its key); else the anchor as recorded — the agent waits for it to appear.
+   */
+  targetIn(side: Side, s: TrailStep): Anchor | null {
+    const own = s.targets?.[side] ?? targetOf(s.step);
+    if (!own) return null;
+    if (this.anchors(side)?.resolve(own)) return own;
+    const o = other(side);
+    const theirs = s.targets?.[o] ?? targetOf(s.step);
+    const r = theirs ? this.anchors(o)?.resolve(theirs) : null;
+    const seq = this.snaps[o]?.seq;
+    const same = r && seq !== undefined ? this.sameControl(o, seq, r.i) : null;
+    return same && same !== "ambiguous" ? same : own;
+  }
+
+  /** Node of `side` for a diff item; for a side without it — its nearest matched neighbour. */
+  nodeOf(item: DiffItem, side: Side): { i: number; exact: boolean } | null {
+    const own = item[side] ?? item.repeat?.[side][0];
+    if (own !== undefined) return { i: own, exact: true };
+    const from = other(side);
+    const there = item[from];
+    if (there === undefined) return null;
+    for (let p = there - 1; p >= 0; p--) {
+      const q = this.toOther[from].get(p);
+      if (q !== undefined) return { i: q, exact: false };
+    }
+    return null;
+  }
+
+  /**
+   * `side` scrolled: the other version scrolls so the same element sits at the same height
+   * (by the ratio when the element does not cross over).
+   */
+  scrollTo(side: Side, seq: number, anchor: ScrollAnchor): Command | null {
+    const to = other(side);
+    const there = this.seqOf(to);
+    if (there === null) return null;
+    const i = anchor.i === null ? null : this.pairOf(side, seq, anchor.i);
+    return { side: to, msg: { type: "scrollTo", seq: there, anchor: { ...anchor, i } } };
+  }
+
+  /** The other version's node of the nearest ancestor of node `i` of `side` that has a pair. */
+  private nearestPair(side: Side, i: number): number | null {
+    const nodes = this.snaps[side]?.nodes;
+    for (let k = nodes?.[i]?.parent ?? -1; k >= 0; k = nodes?.[k]?.parent ?? -1) {
+      const p = this.toOther[side].get(k);
+      if (p !== undefined) return p;
+    }
+    return null;
+  }
+
+  /**
+   * The real cursor in `side`, as the ghost in the other version: on the paired element at
+   * the same share of its box, or hidden with a label when the element exists only here. `still` — mirroring is off,
+   * the other page hears nothing of it.
+   */
+  ghostFor(
+    side: Side,
+    m: Extract<AgentMessage, { type: "cursor" }>,
+    still = false,
+  ): { command: Command; reach: Reach } {
+    const to = other(side);
+    const there = this.snaps[to];
+    const alone = (msg: Command["msg"]) => ({
+      command: { side: to, msg },
+      reach: "alone" as const,
+    });
+    if (!there || m.i === null || !this.current(side, m.seq)) return alone({ type: "ghost-off" });
+    const reach: Reach = still ? "alone" : "repeated";
+    const ghost = {
+      type: "ghost" as const,
+      seq: there.seq,
+      at: m.at,
+      lead: side,
+      down: m.down,
+      ...(still ? { still } : {}),
+    };
+    if (m.level === "absent") {
+      const node = this.snaps[side]?.nodes[m.i];
+      const kind = onlyKind(side);
+      const label = node ? nodeLabel(node) : null;
+      const hover = this.nearestPair(side, m.i);
+      return {
+        command: {
+          side: to,
+          msg: {
+            ...ghost,
+            i: null,
+            level: "absent",
+            label,
+            kind,
+            ...(hover === null ? {} : { hover }),
+          },
+        },
+        // No pair anywhere above it: nothing there to hear the pointer.
+        reach: hover === null ? "alone" : reach,
+      };
+    }
+    const p = this.pairOf(side, m.seq, m.i);
+    if (p === null) return alone({ type: "ghost-off", release: true });
+    return {
+      command: { side: to, msg: { ...ghost, i: p, level: m.level, label: null, kind: null } },
+      reach,
+    };
+  }
+
+  /**
+   * Focus and the caret of `side`'s element, in the paired one of the other version; `command` null — it has none there.
+   * What `reach` says: the other page was told of it (`still` — mirroring is off, it hears nothing).
+   */
+  caretFor(
+    side: Side,
+    m: Extract<AgentMessage, { type: "caret" }>,
+    still = false,
+  ): { command: Command | null; reach: Reach } {
+    const to = other(side);
+    const p = m.i === null ? null : this.pairOf(side, m.seq, m.i);
+    const seq = this.seqOf(to);
+    if (p === null || seq === null) return { command: null, reach: "alone" };
+    return {
+      command: {
+        side: to,
+        msg: { type: "caret", seq, i: p, start: m.start, end: m.end, ...(still ? { still } : {}) },
+      },
+      reach: still ? "alone" : "repeated",
+    };
+  }
+
+  /**
+   * Each version's cursor map — nodes with a pair, roots of blocks only it has — once per
+   * comparison; `again` sends them even if already sent (split view just turned on).
+   */
+  cursorMaps(again = false): Command[] {
+    if (!this.compared) return [];
+    if (!again && this.sentMaps === this.compares) return [];
+    this.sentMaps = this.compares;
+    return SIDES.flatMap((side): Command[] => {
+      const seq = this.seqOf(side);
+      if (seq === null) return [];
+      const kind = onlyKind(side);
+      const only = this.diff.items
+        .filter((it) => it.kind === kind)
+        .flatMap((it) => it.repeat?.[side] ?? (it[side] === undefined ? [] : [it[side] as number]));
+      const paired = [...this.toOther[side].keys()];
+      return [{ side, msg: { type: "cursor-map", seq, paired, only } }];
+    });
+  }
+
+  /** A dialog open in either version: it names the state the versions are in. */
+  dialog(): SnapNode | null {
+    for (const side of SIDES) {
+      const d = this.snaps[side]?.nodes.find((n) => n.role === "dialog" && n.visible);
+      if (d) return d;
+    }
+    return null;
+  }
+}

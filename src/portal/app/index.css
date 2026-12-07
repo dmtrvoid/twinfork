@@ -1,0 +1,313 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+
+@custom-variant dark (&:is(.dark *));
+
+/* Colour tokens.
+ * Check: npm run check:palette — WCAG contrast and distinguishability under colour blindness.
+ *
+ * Chrome is grey without a tint: the centre of the screen is someone else's site with its colours.
+ * Colour is carried only by the version (base / branch), the kind of difference, the agent's voice
+ * and danger. Accepted and comments — by shape (✓ filled, ✎ outlined, ? outlined), not colour.
+ * The kinds' colours for highlights in the page repeat in src/agent/palette.ts (a test compares).
+ */
+:root {
+  /* Radii 4 / 6 / 8 / 10,
+     dialog 12 — the scale is in @theme inline below. */
+  --radius: 0.5rem;
+  --background: oklch(1 0 0);
+  --foreground: oklch(0.18 0 0);
+  --card: oklch(1 0 0);
+  --card-foreground: oklch(0.18 0 0);
+  --popover: oklch(1 0 0);
+  --popover-foreground: oklch(0.18 0 0);
+  --primary: oklch(0.2 0 0);
+  --primary-foreground: oklch(0.985 0 0);
+  --secondary: oklch(0.965 0 0);
+  --secondary-foreground: oklch(0.2 0 0);
+  --muted: oklch(0.965 0 0);
+  --muted-foreground: oklch(0.49 0 0);
+  --accent: oklch(0.965 0 0);
+  --accent-foreground: oklch(0.2 0 0);
+  --border: oklch(0.915 0 0);
+  --input: oklch(0.915 0 0);
+  --ring: oklch(0.7 0 0);
+
+  /* Danger: discard a branch, merge with open comments, remove a review */
+  --danger: oklch(0.53 0.2 27);
+  --danger-foreground: oklch(0.985 0 0);
+  --destructive: oklch(0.53 0.2 27);
+
+  /* Versions: the same everywhere — the switch, the strip under the panel, side-by-side frames, the cursor */
+  --base: oklch(0.527 0.049 265);
+  --base-foreground: oklch(0.985 0 0);
+  --branch: oklch(0.474 0.16 290);
+  --branch-foreground: oklch(0.985 0 0);
+
+  /* Kinds of difference: the dot and glyph in the list, the outline and halo in the page.
+     Lightness 0.49–0.68: the outline shows on a white and on a dark site (≥ 3:1 to both). */
+  --kind-changed: oklch(0.652 0.144 65.1);
+  --kind-added: oklch(0.52 0.111 161.4);
+  --kind-removed: oklch(0.583 0.22 16.5);
+  --kind-moved: oklch(0.637 0.144 240);
+  --kind-reworked: oklch(0.576 0.24 297.5);
+  --kind-backend: oklch(0.635 0.06 177.4);
+  --kind-schema: oklch(0.515 0.104 86.6);
+  --kind-data: oklch(0.672 0.22 335.9);
+
+  /* The kind's glyph on a chip of its colour (≈ + − ↕ ◇ ▦ # and API brackets) */
+  --kind-glyph: oklch(1 0 0);
+
+  /* The kind's label in a word: -ink text on a -soft background */
+  --kind-changed-soft: oklch(0.955 0.027 65.1);
+  --kind-changed-ink: oklch(0.44 0.095 65.1);
+  --kind-added-soft: oklch(0.955 0.045 161.4);
+  --kind-added-ink: oklch(0.44 0.093 161.4);
+  --kind-removed-soft: oklch(0.955 0.02 16.5);
+  --kind-removed-ink: oklch(0.44 0.167 16.5);
+  --kind-moved-soft: oklch(0.955 0.022 240);
+  --kind-moved-ink: oklch(0.44 0.097 240);
+  --kind-reworked-soft: oklch(0.955 0.022 297.5);
+  --kind-reworked-ink: oklch(0.44 0.204 297.5);
+  --kind-backend-soft: oklch(0.955 0.045 177.4);
+  --kind-backend-ink: oklch(0.44 0.051 177.4);
+  --kind-schema-soft: oklch(0.955 0.045 86.6);
+  --kind-schema-ink: oklch(0.44 0.086 86.6);
+  --kind-data-soft: oklch(0.955 0.029 335.9);
+  --kind-data-ink: oklch(0.44 0.186 335.9);
+
+  /* Item states by shape: dashed (not reviewed), filled ✓ (accepted),
+     outlined ✎ and ? (comment, question); “waiting for agent” — a neutral chip with a clock,
+     “answered / done” — the agent's voice */
+  --state-unseen: oklch(0.6 0 0);
+  --state-done: oklch(0.18 0 0);
+  --agent: oklch(0.55 0.136 245);
+  --agent-soft: oklch(0.955 0.02 245);
+  --agent-ink: oklch(0.44 0.11 245);
+
+  /* The window's tinted shell, the panes on it
+     (--pane is --background), the sunk level inside a pane — fields, pills, a card's children. */
+  --shell: oklch(0.955 0.002 286);
+  /* New code takes `pane` (bg-pane); `background` is the old name of the same value — the screens not yet moved. */
+  --pane: var(--background);
+  --sunk: oklch(0.97 0.002 286);
+  /* A pane, a card, a selected row: a hairline and a breath of shadow; menus, dialogs, the composer: lifted. */
+  --edge: 0 1px 2px oklch(0 0 0 / 0.05), 0 0 0 1px var(--border);
+  --lift: 0 8px 24px oklch(0 0 0 / 0.08), 0 1px 2px oklch(0 0 0 / 0.06), 0 0 0 1px var(--border);
+  /* under a dialog or a sheet */
+  --scrim: oklch(0.2 0 0 / 0.28);
+}
+
+.dark {
+  /* the pane of shell.css's dark window (was oklch(0.17 0 0)) */
+  --background: oklch(0.2 0.004 286);
+  --foreground: oklch(0.96 0 0);
+  --card: oklch(0.21 0 0);
+  --card-foreground: oklch(0.96 0 0);
+  --popover: oklch(0.21 0 0);
+  --popover-foreground: oklch(0.96 0 0);
+  --primary: oklch(0.93 0 0);
+  --primary-foreground: oklch(0.2 0 0);
+  --secondary: oklch(0.27 0 0);
+  --secondary-foreground: oklch(0.96 0 0);
+  --muted: oklch(0.25 0 0);
+  --muted-foreground: oklch(0.72 0 0);
+  --accent: oklch(0.27 0 0);
+  --accent-foreground: oklch(0.96 0 0);
+  --border: oklch(1 0 0 / 10%);
+  --input: oklch(1 0 0 / 15%);
+  --ring: oklch(0.55 0 0);
+
+  --danger: oklch(0.66 0.19 25);
+  --danger-foreground: oklch(0.17 0 0);
+  --destructive: oklch(0.66 0.19 25);
+
+  --base: oklch(0.717 0.052 259.4);
+  --base-foreground: oklch(0.17 0 0);
+  --branch: oklch(0.66 0.18 290);
+  --branch-foreground: oklch(0.17 0 0);
+
+  --kind-changed: oklch(0.75 0.174 60);
+  --kind-added: oklch(0.774 0.093 135);
+  --kind-removed: oklch(0.66 0.18 27.6);
+  --kind-moved: oklch(0.851 0.098 224.1);
+  --kind-reworked: oklch(0.774 0.173 317.1);
+  --kind-backend: oklch(0.66 0.123 171.6);
+  --kind-schema: oklch(0.86 0.14 86.4);
+  --kind-data: oklch(0.838 0.085 360);
+
+  --kind-glyph: oklch(0.17 0 0);
+
+  --kind-changed-soft: oklch(0.3 0.067 60);
+  --kind-changed-ink: oklch(0.87 0.082 60);
+  --kind-added-soft: oklch(0.3 0.07 135);
+  --kind-added-ink: oklch(0.87 0.046 135);
+  --kind-removed-soft: oklch(0.3 0.07 27.6);
+  --kind-removed-ink: oklch(0.87 0.065 27.6);
+  --kind-moved-soft: oklch(0.3 0.052 224.1);
+  --kind-moved-ink: oklch(0.87 0.05 224.1);
+  --kind-reworked-soft: oklch(0.3 0.07 317.1);
+  --kind-reworked-ink: oklch(0.87 0.086 317.1);
+  --kind-backend-soft: oklch(0.3 0.054 171.6);
+  --kind-backend-ink: oklch(0.87 0.061 171.6);
+  --kind-schema-soft: oklch(0.3 0.058 86.4);
+  --kind-schema-ink: oklch(0.87 0.07 86.4);
+  --kind-data-soft: oklch(0.3 0.07 360);
+  --kind-data-ink: oklch(0.87 0.043 360);
+
+  --state-unseen: oklch(0.6 0 0);
+  --state-done: oklch(0.96 0 0);
+  --agent: oklch(0.72 0.13 245);
+  --agent-soft: oklch(0.3 0.06 245);
+  --agent-ink: oklch(0.87 0.066 245);
+
+  --shell: oklch(0.155 0.004 286);
+  --sunk: oklch(0.235 0.005 286);
+  --edge: 0 0 0 1px var(--border);
+  --lift: 0 12px 32px oklch(0 0 0 / 0.45), 0 0 0 1px oklch(1 0 0 / 12%);
+  --scrim: oklch(0 0 0 / 0.5);
+}
+
+/* The chrome's type scale. Names are not colour names
+   (a colour named like a size utility repaints it). Weights: 400 text, 500 chosen and
+   titles, 600 panel titles and the branch decision. */
+@theme {
+  /* keys in quiet mono, group captions, a card's number */
+  --text-caption: 10.5px;
+  --text-caption--line-height: 13px;
+  /* the second line of a card, meta, filter pills */
+  --text-meta: 11px;
+  --text-meta--line-height: 15px;
+  /* the body: rows, buttons, menus, fields */
+  --text-ui: 12px;
+  --text-ui--line-height: 16px;
+  /* a card's title */
+  --text-item: 12.5px;
+  --text-item--line-height: 17px;
+  /* a panel's and a dialog's title (600) */
+  --text-title: 13px;
+  --text-title--line-height: 18px;
+  /* a chip's line: the height of «Seen on» and «by URL» (18) */
+  --leading-chip: 1.125rem;
+}
+
+@theme inline {
+  /* The radius scale: sm 4 — a kind's tile, a key, a menu item; md 6 — a button, a field, a row; lg 8 — a card, a
+     menu, a popover; xl 10 — a pane, the composer; dialog 12 — a dialog and a sheet. Pills and marks: full. */
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 2px);
+  --radius-dialog: calc(var(--radius) + 4px);
+  --shadow-edge: var(--edge);
+  --shadow-lift: var(--lift);
+  --color-shell: var(--shell);
+  --color-pane: var(--pane);
+  --color-sunk: var(--sunk);
+  --color-scrim: var(--scrim);
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-danger: var(--danger);
+  --color-danger-foreground: var(--danger-foreground);
+  --color-destructive: var(--destructive);
+  /* versions as side-*: a colour named «base» would turn every text-base (font size) grey-blue */
+  --color-side-base: var(--base);
+  --color-side-base-foreground: var(--base-foreground);
+  --color-side-branch: var(--branch);
+  --color-side-branch-foreground: var(--branch-foreground);
+  --color-kind-changed: var(--kind-changed);
+  --color-kind-added: var(--kind-added);
+  --color-kind-removed: var(--kind-removed);
+  --color-kind-moved: var(--kind-moved);
+  --color-kind-reworked: var(--kind-reworked);
+  --color-kind-backend: var(--kind-backend);
+  --color-kind-schema: var(--kind-schema);
+  --color-kind-data: var(--kind-data);
+  --color-kind-glyph: var(--kind-glyph);
+  --color-kind-changed-soft: var(--kind-changed-soft);
+  --color-kind-changed-ink: var(--kind-changed-ink);
+  --color-kind-added-soft: var(--kind-added-soft);
+  --color-kind-added-ink: var(--kind-added-ink);
+  --color-kind-removed-soft: var(--kind-removed-soft);
+  --color-kind-removed-ink: var(--kind-removed-ink);
+  --color-kind-moved-soft: var(--kind-moved-soft);
+  --color-kind-moved-ink: var(--kind-moved-ink);
+  --color-kind-reworked-soft: var(--kind-reworked-soft);
+  --color-kind-reworked-ink: var(--kind-reworked-ink);
+  --color-kind-backend-soft: var(--kind-backend-soft);
+  --color-kind-backend-ink: var(--kind-backend-ink);
+  --color-kind-schema-soft: var(--kind-schema-soft);
+  --color-kind-schema-ink: var(--kind-schema-ink);
+  --color-kind-data-soft: var(--kind-data-soft);
+  --color-kind-data-ink: var(--kind-data-ink);
+  --color-state-unseen: var(--state-unseen);
+  --color-state-done: var(--state-done);
+  --color-agent: var(--agent);
+  --color-agent-soft: var(--agent-soft);
+  --color-agent-ink: var(--agent-ink);
+}
+
+/* Lines the integer steps of the scale skip: a version's ring (the canvas, the
+   rail's current cell, a lens half, a selected card) 1.5, a mark's line 1.25, the spinner's 1.75, a pill's border 1.5.
+   One name each, so no component writes the number. */
+@utility ring-version {
+  --tw-ring-shadow: 0 0 0 1.5px var(--tw-ring-color, currentcolor);
+  /* fallbacks: the properties are registered by a ring utility, and this one may stand where none does */
+  box-shadow:
+    var(--tw-inset-shadow, 0 0 #0000), var(--tw-inset-ring-shadow, 0 0 #0000),
+    var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow), var(--tw-shadow, 0 0 #0000);
+}
+@utility border-mark {
+  border-width: 1.25px;
+}
+@utility border-pill {
+  border-width: 1.5px;
+}
+@utility border-spin {
+  border-width: 1.75px;
+}
+/* A property list's key column: 6rem, and the narrow one beside a line of code («Code»). */
+@utility grid-cols-key {
+  grid-template-columns: 6rem minmax(0, 1fr);
+}
+@utility grid-cols-key-narrow {
+  grid-template-columns: 2.125rem minmax(0, 1fr);
+}
+
+/* The shadows beside --edge and --lift: the selected card's lift, and the 2 px kerb of a selected or playing row. */
+@theme inline {
+  --shadow-pick: 0 6px 18px oklch(0 0 0 / 0.07);
+  --shadow-kerb: inset 2px 0 0 var(--foreground);
+  --shadow-vkerb: inset 2px 0 0 var(--branch);
+  --shadow-chosen: 0 1px 2px oklch(0 0 0 / 0.12), 0 0 0 1px var(--border);
+  --shadow-tip: 0 4px 12px oklch(0 0 0 / 0.2);
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  body {
+    @apply bg-background text-foreground;
+  }
+}
+
+/* compare/fresh-press.ts: a decision control that just appeared or changed what it decides takes no pointer for a moment. */
+[data-fresh] {
+  pointer-events: none;
+}

@@ -1,0 +1,246 @@
+// The card at the top of the item list once nothing is left to decide before it the screen said nothing after the last click. Four states, one place:
+//   complete — everything accepted: «Merge into main…», «Back to chat» (when the agent has one), «Discard branch…»; with a
+//              file accepted without viewing — «Accepted, not all checked», the files named, nothing main;
+//   comments — everything looked at, some comments: «Send back to agent» is the main one, «Merge anyway…» the quiet one;
+//   sent     — all the comments went out: waiting for the agent's next commit, a new round opens by itself;
+//   merged   — the branch is in main: the review is closed, «Stop environments».
+// The state is a function of the review and of the pair (`endStateOf`, pure); the card only draws it.
+import { type ComponentProps, useMemo } from "react";
+import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
+import { lastRemark } from "../../../../review/thread.js";
+import { shellQuote } from "../../../../shell.js";
+import { BRANCH_NOTES, DECISION, END, NOT_TAKEN } from "../../../../text/review-words.js";
+import { STATUS_WORD } from "../../../../text/shell-words.js";
+import { reviewedCommit } from "../../../../types.js";
+import { actOnPair, usePairs } from "../../pairs/store";
+import { navigate } from "../../router";
+import { decides } from "../fresh-press";
+import { canDecide, useCompare } from "../model";
+import { ChatButton } from "./ChatButton";
+import { endStateOf, isOver } from "./end-state";
+import { NoteWithdraw } from "./NoteWithdraw";
+import { notesOfBranch, toRework, useCount, useReviewView } from "./state";
+
+/** A button of the card: the width and size are the card's, the rest is the caller's. */
+const Btn = (p: ComponentProps<typeof Button>) => <Button className="w-full" size="24" {...p} />;
+
+export function EndCard() {
+  const { state, actions } = useCompare();
+  const view = useReviewView();
+  const count = useCount();
+  const { pairs } = usePairs();
+  const hash = state.view?.hash ?? state.pair?.hash;
+  const pair = hash ? pairs.get(hash) : undefined;
+  const known = pair ?? state.pair;
+  const rework = useMemo(() => toRework(view), [view]);
+  // This round's comments on the whole branch are comments of the round too.
+  const { now: notes, withdrawn } = notesOfBranch(view);
+  const onItems = rework.redo.length + rework.questions.length + rework.objected.length;
+  const comments = onItems + notes.length;
+  const { byEye, blind } = count;
+  const kind = endStateOf({
+    liveness: known?.liveness,
+    canDecide: canDecide(state),
+    ready: count.ready,
+    conflict: view?.conflict ?? 0,
+    total: count.total,
+    unseen: count.unseen,
+    recheck: count.recheck,
+    comments,
+    returned: view?.sent ?? false,
+  });
+  if (!kind || !view || !hash) return null;
+  const open = (k: "merge" | "return" | "discard" | "summary") => () =>
+    actions.setSheet({ kind: k });
+  const shown = [...rework.redo, ...rework.questions].slice(0, 3).map((item) => ({
+    id: item.id,
+    text: lastRemark(item)?.text,
+    label: item.subject.label,
+  }));
+  const toTell = view.toTell?.length ?? 0;
+  const over = isOver(known?.liveness);
+  // Reset to main: the commit the review looked at, and the command that puts the branch back on it.
+  const reviewed = known ? reviewedCommit(known) : "";
+  // The merge is not held, but «complete» would pass the files nobody looked at for checked.
+  const unchecked = kind === "complete" && blind.length > 0;
+  const copy = {
+    complete: unchecked
+      ? {
+          glyph: "!",
+          title: END.unchecked.title,
+          text: END.unchecked.text(count.accepted, count.total, blind.length),
+        }
+      : { glyph: "✓", title: END.complete.title, text: END.complete.text(count.total) },
+    comments: { glyph: "✎", title: END.comments.title(comments), text: END.comments.text },
+    // One word for one state — while nobody has taken it, «saved», as the dialog and the head say.
+    sent: view.notTaken
+      ? {
+          glyph: "↑",
+          title: NOT_TAKEN.cardTitle(comments),
+          text: NOT_TAKEN.cardText(view.branch),
+        }
+      : { glyph: "↑", title: END.sent.title(comments), text: END.sent.text(view.branch) },
+    merged: { glyph: "✓", title: END.merged.title, text: END.merged.text(view.branch) },
+    reset: { glyph: "!", title: END.reset.title, text: END.reset.text(view.branch, reviewed) },
+  }[kind];
+  return (
+    <section
+      data-testid="end-card"
+      data-end={kind}
+      data-unchecked={unchecked || undefined}
+      className="mx-2.5 mt-2 flex shrink-0 flex-col gap-2 rounded-lg border bg-card p-3 text-ui"
+    >
+      <h2 className="flex items-center gap-2 text-sm font-semibold">
+        <span
+          aria-hidden
+          className={cn(
+            "grid size-4 shrink-0 place-items-center rounded-full text-[10px] font-semibold",
+            unchecked ? "border border-current" : "bg-foreground text-background",
+          )}
+        >
+          {copy.glyph}
+        </span>
+        {copy.title}
+      </h2>
+      {kind === "comments" && shown.length > 0 && (
+        <ul className="flex flex-col gap-1">
+          {shown.map((c) => (
+            <li key={c.id} className="border-l-2 pl-2 leading-snug" data-testid="end-comment">
+              <span className="line-clamp-2">{c.text}</span>
+              <span className="block truncate text-caption text-muted-foreground">{c.label}</span>
+            </li>
+          ))}
+          {onItems > shown.length && (
+            <li className="text-caption text-muted-foreground">
+              {END.comments.more(onItems - shown.length)}
+            </li>
+          )}
+        </ul>
+      )}
+      <p className="leading-snug text-muted-foreground">
+        {copy.text}
+        {kind === "reset" && (
+          <code
+            data-testid="end-restore"
+            className="mt-1 block font-mono break-all text-foreground"
+          >
+            {END.reset.restore(shellQuote(view.branch), reviewed)}
+          </code>
+        )}
+      </p>
+      {(kind === "comments" || kind === "sent" || (kind === "complete" && toTell > 0)) &&
+        notes.length + withdrawn.length > 0 && (
+          <ul className="flex max-h-40 flex-col gap-1 overflow-y-auto">
+            {[...notes, ...withdrawn].map((n) => (
+              <li key={n.id} className="border-l-2 pl-2 leading-snug" data-testid="end-note">
+                <span
+                  className={cn(
+                    "line-clamp-2",
+                    n.withdrawn && "text-muted-foreground line-through",
+                  )}
+                >
+                  {n.text}
+                </span>
+                <span className="flex flex-wrap items-baseline gap-x-2 text-caption text-muted-foreground">
+                  <span className="min-w-0 flex-1 truncate">
+                    {BRANCH_NOTES.title} · round {n.round}
+                  </span>
+                  <NoteWithdraw note={n} />
+                </span>
+              </li>
+            ))}
+          </ul>
+        )}
+      {toTell > 0 && !over && (
+        <p className="leading-snug text-muted-foreground" data-testid="end-to-tell">
+          {BRANCH_NOTES.willTell(toTell)}
+        </p>
+      )}
+      {unchecked && (
+        <div
+          data-testid="end-blind"
+          className="rounded-md bg-kind-changed-soft px-2 py-1.5 text-kind-changed-ink"
+        >
+          <b className="font-semibold">{END.unchecked.list(blind.length)}</b>
+          <p className="max-h-30 overflow-y-auto font-mono text-caption wrap-anywhere">
+            {blind.map((path) => (
+              <span key={path} className="block">
+                {path}
+              </span>
+            ))}
+          </p>
+        </div>
+      )}
+      {kind === "complete" && byEye.paths.length > 0 && (
+        <div
+          data-testid="end-by-eye"
+          className="rounded-md bg-kind-changed-soft px-2 py-1.5 text-kind-changed-ink"
+        >
+          <b className="font-semibold">{END.complete.byEye(byEye.paths.length, byEye.inPart)}</b>
+          {/* Every file is named: a long list scrolls inside, nothing of it is folded away. */}
+          <p className="max-h-30 overflow-y-auto font-mono text-caption wrap-anywhere">
+            {byEye.paths.map((path) => (
+              <span key={path} className="block">
+                {path}
+              </span>
+            ))}
+          </p>
+        </div>
+      )}
+      <div className="flex flex-col gap-1.5">
+        {kind === "complete" && (
+          <>
+            <Btn variant={unchecked ? "soft" : "pri"} {...decides("merge")} onClick={open("merge")}>
+              {DECISION.merge}
+            </Btn>
+            {/* «↩ Chat» : the second way on — the next task in the agent's chat. */}
+            <ChatButton
+              label={DECISION.chatCard}
+              size="24"
+              className="w-full"
+              data-testid="end-chat"
+            />
+            <Btn variant="soft" {...decides("discard")} onClick={open("discard")}>
+              {DECISION.discard}
+            </Btn>
+          </>
+        )}
+        {kind === "comments" && (
+          <>
+            <Btn variant="pri" {...decides("return")} onClick={open("return")}>
+              {DECISION.return}
+            </Btn>
+            <Btn
+              variant="soft"
+              className="text-danger"
+              {...decides("merge-anyway")}
+              onClick={open("merge")}
+            >
+              {DECISION.mergeAnyway}…
+            </Btn>
+          </>
+        )}
+        {kind === "sent" && (
+          <Btn variant="soft" onClick={open("summary")}>
+            {DECISION.summary}
+          </Btn>
+        )}
+        {(kind === "merged" || kind === "reset") && (
+          <>
+            {pair?.status === "stopped" ? (
+              <p className="text-muted-foreground">{END.merged.stopped}</p>
+            ) : (
+              <Btn variant="pri" onClick={() => void actOnPair(hash, "stop")}>
+                {STATUS_WORD.stop}
+              </Btn>
+            )}
+            <Btn variant="soft" onClick={() => navigate("/")}>
+              {DECISION.toList}
+            </Btn>
+          </>
+        )}
+      </div>
+    </section>
+  );
+}

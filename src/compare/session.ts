@@ -1,0 +1,2786 @@
+// One compare session: everything between the two agents and the person, without the DOM.
+// Agent messages and the person's actions go in; commands to each version and the visible
+// state come out. The portal's controller only carries messages and timers — every decision
+// (which snapshot is fresh, where the other version scrolls, what to draw, what to focus)
+// is made here, so it is tested here.
+
+import type { ActionFindings, RequestWindows, SchemaChange } from "../backend/types.js";
+import type { BaseTestsReply } from "../basetests/types.js";
+import type { ScreenLink, ScreenTab } from "../branchmap/templates.js";
+import type { BranchMap, MapFile } from "../branchmap/types.js";
+import {
+  compareVersions,
+  type Found,
+  type RequestLeaves,
+  requestLeaves,
+  requestSays,
+  valueItems,
+} from "../data/analyze.js";
+import type { NodePair } from "../data/echo.js";
+import type { ApiElsewhere, FactStore } from "../data/facts.js";
+import { fileFound } from "../data/file-root.js";
+import { Locator, type PageApp } from "../data/locate.js";
+import { movedAmongNeighbours, orderOfNetwork } from "../data/order-noise.js";
+import { RequestReading } from "../data/reading.js";
+import type { RequestFact } from "../data/types.js";
+import { versionDocument } from "../document.js";
+import { isSafeMethod } from "../http-shape/pairing.js";
+import {
+  agentStateOf,
+  isQuestion,
+  lastRemark,
+  openObjectionStates,
+  verdictOf,
+} from "../review/thread.js";
+import type { ObjectionState, ReviewItem, SeenUpdate } from "../review/types.js";
+import { type RoundKind, roundLook } from "../round/slice.js";
+import { isOwnPath, ownAddress, pathname } from "../text/address.js";
+import { CHECKING_MAX_MS, PAGE_LOAD_MAX_MS } from "../text/rules.js";
+import { otherSide as other, SIDES, type Side } from "../types.js";
+import { anchorKey, effectKey, resolveAnchor } from "./anchor.js";
+import { Apart } from "./apart.js";
+import { baseTestEntries } from "./basetests.js";
+import { Catchup, type Waiting } from "./catchup.js";
+import { type ConsequencesView, stepStanding } from "./consequences.js";
+import type { DataDeps } from "./data-look.js";
+import { emptyDiff } from "./diff.js";
+import { checkOf, DivergedVersions, type DivergedView } from "./diverged.js";
+import type { Command } from "./engine.js";
+import { ghostMarks, selfBoxes } from "./ghost.js";
+import {
+  exemplarOf,
+  type GroupLensView,
+  groupFrames,
+  groupLensShape,
+  liveMembers,
+  patternLines,
+  unionOf,
+} from "./group-lens.js";
+import { groupByKey, groupTitle } from "./groups.js";
+import { dressMarks, lensPaint, type PointedGroup, subjectNote, subjectOf } from "./highlight.js";
+import { HoverRepeats } from "./hover-repeats.js";
+import { startInputs } from "./inputs.js";
+import { Journal, trailOf } from "./journal.js";
+import { nodeKey } from "./labels.js";
+import { type LensSubject, liveElement, sameSubject, showsLive } from "./lens-subject.js";
+import {
+  type DataEntry,
+  diffListed,
+  type ElementEntry,
+  type Entry,
+  EntryList,
+  explainOf,
+  isChecking,
+  isElement,
+  isLive,
+  isUnder,
+  onScreen,
+  stepUidOf,
+} from "./list.js";
+import { dataMarks, marksFor, nodesOf } from "./marks.js";
+import type { MirrorSample } from "./mirror-timing.js";
+import { type Mirrored, Mirroring, type MirrorQueue, type StepReport } from "./mirroring.js";
+import { NoEffectProof, screenMark } from "./no-effect.js";
+import { type Effect, Observation, schemaEntries } from "./observation.js";
+import { codeOfNode, type ElementCode, routeOfPage } from "./one-change.js";
+import { componentNames, type OwnCode, ownCodeNodes } from "./own-code.js";
+import {
+  type AgentMessage,
+  isGeometryKind,
+  type LoginState,
+  type Mark,
+  type Rect,
+  type SnapNode,
+  type Snapshot,
+} from "./protocol.js";
+import { IDLE_QUEUE, type PlayItem, type QueueView, Replay, type RunView } from "./replay.js";
+import { ReviewSync } from "./review-sync.js";
+import { explainDetail } from "./rework-words.js";
+import {
+  asEntry,
+  asTask,
+  pickedTask,
+  rowSelection,
+  type Selection,
+  screenEntries,
+  screenRows,
+  stepRow,
+  waitingRow,
+} from "./rows.js";
+import { Screen, withItems } from "./screen.js";
+import { type LookFrame, type PageNoise, SecondLook } from "./second-look.js";
+import { SelfChange } from "./self-change.js";
+import { signInPage } from "./sign-in.js";
+import {
+  describeStep,
+  gotoStep,
+  type Route,
+  STEP_KINDS,
+  type Step,
+  stepSubject,
+  targetOf,
+} from "./steps.js";
+import { type LiveEntry, TaskBinder, type TaskView } from "./tasks.js";
+import { type TextMarks, textMarks } from "./text-mark.js";
+import type { DiffItem, PageDiff } from "./types.js";
+
+export interface SessionState {
+  /** The version on top, the one the person sees and clicks. */
+  top: Side;
+  /** The person's highlight switch. */
+  highlight: boolean;
+  /** Right after a switch: marks hidden until the controller's timer calls showMarks(). */
+  autoHidden: boolean;
+  /** Diff of the current state: what is on screen now. */
+  diff: PageDiff;
+  /** Everything found in every visited state, current or not (src/compare/list.ts). */
+  entries: Entry[];
+  /** Path of the top version. */
+  path: string;
+  /** The fragment of the top version's address, `#…` as it is (no part of the route; the address bar shows it); "" — none. */
+  hash: string;
+  /**
+   * The selected row: an entry or a task — one field, never both. An entry's selection is the list's: it
+   * moves to the root its element went under, and goes with its entry.
+   */
+  selection: Selection | null;
+  /**
+   * The element the lens shows live (`liveElement` of `lensSubject`): an element's, or a group's member shown
+   * large. Derived, kept for the screen's many readers of the element in the lens (its rows, crops, numbers).
+   */
+  lens: string | null;
+  /** The group in the lens (`compare/group-lens.ts`); null — none (the lens holds an item, or nothing). */
+  lensGroup: GroupLensView | null;
+  /** What is in the lens (`compare/lens-subject.ts`) — `lens` and `lensGroup` are its views for the screen. */
+  lensSubject: LensSubject | null;
+  /** "rewritten" page: the person asked to see the list anyway. */
+  showAll: boolean;
+  login: Record<Side, LoginState>;
+  /** Both versions show a sign-in page now (`signInPage` of their snapshots); the screen says so when the config has no login. */
+  signIn: boolean;
+  /** Where the agents put the lens element, in each frame's viewport. */
+  lensRects: Record<Side, Rect | null>;
+  /**
+   * Where each change inside the lens's element is
+   * in it, in each version — a change's id (`DiffItem.id`, the lens's row) → its rect less the element's top left, both
+   * from the snapshot (`SnapNode.rect`): the crop lights the selected row's element there. A change the version has no
+   * node of — not there. The agent's protocol is as it was.
+   */
+  lensKids: Record<Side, Record<string, Rect>>;
+  /**
+   * Where the changed words of the lens's text item are in each
+   * version, from the element's top left, as its agent measured them (`focus.text`); a caret — width 0. None — not a text
+   * item, or the words were not found: the crop rings the element alone.
+   */
+  lensWords: Record<Side, Rect[]>;
+  /**
+   * The lens's element when it is itself resized or shifted — where it
+   * stood in base and stands in the branch, from the branch element's top left, and the corner of the holder its place is
+   * measured from (`selfBoxes`); the branch crop draws its dimension lines. None — another kind of item, or not measured in both versions.
+   */
+  lensSelf: { was: Rect; now: Rect; origin: { x: number; y: number } } | null;
+  /** Actions in the leading version are repeated in the other one. */
+  mirror: boolean;
+  /** A route or scenario playing in both versions; done/stopped stay until the next run. */
+  run: RunView | null;
+  /** The scenarios of the current or last queue: verdicts so far and the summary at its end. */
+  scenarios: QueueView;
+  /** Recording a scenario: since when and how many steps so far. */
+  recording: { since: number; steps: number } | null;
+  /** The versions on top of each other (switch) or side by side with the ghost cursor. */
+  mode: "overlay" | "split";
+  /** Split view: the version with the real cursor; its actions are mirrored. */
+  leader: Side;
+  /**
+   * The data requests of the page on screen are being read, or read and its roots looked
+   * for; null — no React facts of the page or no list on it, nothing to wait for. Until "read",
+   * the page's data items may still come.
+   */
+  requests: "reading" | "read" | null;
+  /**
+   * The page asked an API on another port — past the proxies, so its answers are
+   * not seen and its data items cannot say «front»; null — it did not.
+   */
+  apiElsewhere: ApiElsewhere | null;
+  /**
+   * How many observed actions of the person's (not page loads) had their database queries
+   * and writes left unmeasured (the counters were there, the action's window could not be read by
+   * them); 0 — none. A row over the
+   * items says it; not an item. Cleared with the list.
+   */
+  unmeasured: number;
+  /**
+   * The requests («GET /api/report») whose answers' shapes were not
+   * compared because a version's answer was too large to read — a page load's too. A row over the items says it; not an
+   * item. Cleared with the list.
+   */
+  tooLarge: string[];
+  /**
+   * The pages (without their query) whose data requests all had their answers' shapes compared
+   * in both versions. Only of these does an element's card say the page's answers keep their shape. Cleared with the list.
+   */
+  shapesCompared: string[];
+  /**
+   * The versions that do not answer now (the keeper says a service is down, the proxy's
+   * page says 502, the agent is silent). While any is listed the comparison is paused: the list
+   * keeps its entries as they were — none goes «gone», none joins — and no marks are drawn.
+   */
+  paused: Side[];
+  /**
+   * A version has not caught up — it is repeating a step, its page is ahead of the
+   * steps it reported, or it is still drawing its document — or waiting for its data
+   * (`Snapshot.unanswered`) — (Catchup): the list holds as when paused.
+   */
+  held: boolean;
+  /**
+   * What the list waits for while `held` (null — it does not): the panel's row
+   * «Comparing…» says it; the site is not painted, the page banners keep silent.
+   */
+  waiting: Waiting | null;
+  /**
+   * The own-origin links each version's page shows now, in the order of the page — where
+   * the cards of files nobody has seen take addresses for their route (branchmap/templates.ts).
+   */
+  links: Record<Side, ScreenLink[]>;
+  /**
+   * The visible tabs (`role="tab"`) each version's page shows now — the other
+   * states of the page a component not drawn may be in (branchmap/templates.ts `otherState`).
+   */
+  tabs: Record<Side, ScreenTab[]>;
+  /**
+   * The own links seen on this screen's pages of its app, in the order first seen, each address once
+   * with its first words — but a page's links to its own path (its states, «Expenses»). What names a page when the
+   * person is on it («Website», from «/»: `pageName` of src/data/head.ts).
+   */
+  seen: ScreenLink[];
+  /**
+   * The pages whose values this screen compared, in that order — a page «Seen on»
+   * guessed and opened since is no guess any more, whether the item was found there or not. Cleared with the list.
+   */
+  checked: string[];
+  /**
+   * The address the app took the leading version away from with no step of the person's
+   * between (a redirect, the auto-login leaving the login page, a goto of a run that got there
+   * and was sent on); null — it did not.
+   */
+  left: { from: string; to: string } | null;
+  /** The review's tasks and where each stands this round (src/compare/tasks.ts). */
+  tasks: TaskView[];
+  /** What the mirror still waits for, and when it last took a message up. */
+  mirrorQueue: MirrorQueue;
+  /**
+   * The versions show different states since a mirrored click did something in one only (src/compare/diverged.ts):
+   * what the list found since is held back — not in `entries`, not counted, not sent to the review. Null — they
+   * show the same.
+   */
+  diverged: DivergedView | null;
+  /**
+   * What steps of a different outcome hold back — undecided or sent back —
+   * by step. A step decided «✓ Intended» holds nothing: its consequences are `entries`, `afterStep` it.
+   */
+  consequences: ConsequencesView[];
+  /** Base's page opened once more out of sight, now; null — it is not. */
+  look: LookFrame | null;
+  /** What of the page on screen base says differently on another open: no item, shown as it is. */
+  pageNoise: PageNoise[];
+}
+
+const NO_RECTS: Record<Side, Rect | null> = { base: null, branch: null };
+const NO_KIDS: Record<Side, Record<string, Rect>> = { base: {}, branch: {} };
+const NO_WORDS: Record<Side, Rect[]> = { base: [], branch: [] };
+
+/** What the agents measured of the lens's element, as none: a lens closed or holding something else. */
+const LENS_CLEARED = {
+  lensRects: NO_RECTS,
+  lensKids: NO_KIDS,
+  lensWords: NO_WORDS,
+  lensSelf: null,
+} as const;
+
+/** A changed text's words for the lens to ring (`textMarks`): of the item's own text change only; none — no such change. */
+function textMarksOf(item: DiffItem): TextMarks | null {
+  if (item.kind !== "changed") return null;
+  const t = item.changes.find((c) => c.field === "text");
+  return t ? textMarks(t.before ?? "", t.after ?? "") : null;
+}
+
+/** Each change inside `item` that snapshot `nodes` has, at its rect less the element's (node `at`). */
+function kidsIn(item: DiffItem, side: Side, nodes: readonly SnapNode[], at: number) {
+  const box = nodes[at]?.rect;
+  const out: Record<string, Rect> = {};
+  if (!box) return out;
+  for (const c of item.children ?? []) {
+    const i = c[side];
+    const r = i === undefined ? undefined : nodes[i]?.rect;
+    if (r) out[c.id] = { x: r.x - box.x, y: r.y - box.y, w: r.w, h: r.h };
+  }
+  return out;
+}
+const NO_LINKS: Record<Side, ScreenLink[]> = { base: [], branch: [] };
+const NO_TABS: Record<Side, ScreenTab[]> = { base: [], branch: [] };
+
+/** The `#…` of an address ("" — none). */
+const fragmentOf = (href: string | undefined): string => {
+  const at = href?.indexOf("#") ?? -1;
+  return href === undefined || at < 0 ? "" : href.slice(at);
+};
+
+export function initialSessionState(path = "/"): SessionState {
+  return {
+    top: "branch",
+    highlight: true,
+    autoHidden: false,
+    diff: emptyDiff(),
+    entries: [],
+    path,
+    hash: "",
+    selection: null,
+    lens: null,
+    lensGroup: null,
+    lensSubject: null,
+    showAll: false,
+    login: { base: "none", branch: "none" },
+    signIn: false,
+    ...LENS_CLEARED,
+    mirror: true,
+    run: null,
+    scenarios: IDLE_QUEUE,
+    recording: null,
+    // Side by side from the first screen; the narrow window falls back to overlay.
+    mode: "split",
+    leader: "branch",
+    requests: null,
+    apiElsewhere: null,
+    unmeasured: 0,
+    tooLarge: [],
+    shapesCompared: [],
+    paused: [],
+    held: false,
+    waiting: null,
+    links: NO_LINKS,
+    tabs: NO_TABS,
+    seen: [],
+    checked: [],
+    left: null,
+    tasks: [],
+    mirrorQueue: { waiting: 0, at: null },
+    diverged: null,
+    consequences: [],
+    look: null,
+    pageNoise: [],
+  };
+}
+
+/** A root's place in the code while the branch map has not come yet: not a verdict. */
+export const LOCATING = "looking for the code location…";
+
+const ghostOff = (side: Side): Command => ({ side, msg: { type: "ghost-off", release: true } });
+const caretOff = (side: Side): Command => ({ side, msg: { type: "caret-off" } });
+
+/**
+ * Why the list holds — takes no new items, buries none — and the site is not painted (not on snapshots
+ * that did not meet): `paused` — a version does not answer; `catchup` — a version has not caught up with
+ * the person's mirrored step or is still drawing;
+ * `replay` — a replay's step is out and not every version has done it (`Replay.stepping`): its runner waits for both itself, no row is shown.
+ */
+type Hold = "paused" | "catchup" | "replay";
+
+/** A typed password — the one step the other version never repeats (`Failure("secret")` of the performer). */
+const isSecretStep = (s: Step): boolean => s.type === "input" && s.secret === true;
+
+/** The same group pointed at the same way: the panel may say it again on every render. */
+const samePoint = (a: PointedGroup | null, b: PointedGroup | null): boolean =>
+  a === b ||
+  (!!a &&
+    !!b &&
+    a.chosen === b.chosen &&
+    a.label === b.label &&
+    a.uids.length === b.uids.length &&
+    a.uids.every((u, k) => u === b.uids[k]));
+
+export class CompareSession {
+  /** What both versions show now: snapshots, the diff, carrying elements across. */
+  private screen = new Screen();
+  /** Everything the versions went through: routes and recordings are cut from it. */
+  private readonly journal: Journal;
+  /** Walks without the person: to an entry along its route, or through scenarios. */
+  private replay: Replay;
+  private act = 0;
+  /** The person's actions, repeated in the other version. */
+  private mirroring: Mirroring;
+  /** Whether the versions did the same steps — until then the list holds. */
+  private catchup = new Catchup();
+  /**
+   * The versions diverged at a mirrored click: what the list finds since is held back: kept under the step until it
+   * is decided — its own item's verdict (src/compare/consequences.ts).
+   */
+  private diverged = new DivergedVersions((step) => stepStanding(this.verdicts.get(step)));
+  /** A click of no effect in one version is said only when the screen after it differs from before (src/compare/no-effect.ts). */
+  private noEffect = new NoEffectProof();
+  /** What each version changes on its page by itself — an animation, a timer: no item (src/compare/self-change.ts). */
+  private itself = new SelfChange();
+  /**
+   * The arrival (`Journal.arrival`) the person scrolled at: from then on the page is no more as it opened, and what it
+   * draws from its scroll (a contents link marked active as its part comes into view) is no other start.
+   */
+  private scrolledAt: object | undefined;
+  /** Whether the other version was brought to what the person's pointer and focus show. */
+  private repeats = new HoverRepeats();
+  /** Base's page opened once more out of sight, and what that said of the values on screen. */
+  private look: SecondLook;
+  /** The pair's keeper can tell such an open's requests from the page's (`PairView.secondLook`). */
+  private looks = false;
+  /** The list was last told that something of the page waits for its second open (`syncWaiting`). */
+  private lookWaited = false;
+  /**
+   * What the branch's probe found, per state (`DataTarget.key`): the elements that move with a data file the branch
+   * changed. The list puts their items under the file; a state not probed says nothing.
+   */
+  private dataDeps = new Map<string, DataDeps>();
+  /** The person's pointer is on the block that shows what such an open moved. */
+  private noisePointed = false;
+  /** The group the panel points at, and the member whose chip the pointer is on (`compare/highlight.ts`). */
+  private groupPointed: PointedGroup | null = null;
+  private memberLit: string | null = null;
+  /**
+   * The entries the panel's tab does not list (accepted ones under «Decide», all but the remarks under
+   * «Comments»; none under «All») — not drawn on the page. The selected one is drawn whatever the tab: it is the subject.
+   */
+  private offTab: ReadonlySet<string> = new Set();
+  /** Under the «Round N» tab, what the round brought to each item it lists (`Mark.round`); empty — another tab. */
+  private roundTags: ReadonlyMap<string, RoundKind> = new Map();
+  /** The values the page's requests say (`requestLeaves`), as of a revision of what is known of them. */
+  private leaves: { revision: number; page: string; of: RequestLeaves } | null = null;
+  /** The versions on different addresses with nothing on its way between them. */
+  private apart = new Apart();
+  /** The version sent along after Back or Forward (`traversed`), until it stands there. */
+  private along: { side: Side; path: string; at: number } | null = null;
+  /**
+   * The hold (`hold()`) the screen was last drawn under — the list, the tasks and the frames together (`recompute`):
+   * once the hold is another, they are drawn again (`holdMoved`).
+   */
+  private drawn: Hold | null = null;
+  /** The entries, the selection and the lens. */
+  private list: EntryList;
+  /**
+   * Backend observation: time spans of actions, effects for the controller, API entries; an action
+   * both versions performed borders the data windows.
+   */
+  private observation = new Observation((at) => this.facts.acted(at));
+  /**
+   * Reading the page's data requests from the pair keeper (ask, answer, fail, retry) and
+   * the facts it reads into.
+   */
+  private readonly reading = new RequestReading(() => this.now());
+  /** The branch map's files: hunks, added lines, layers, for a root's place in the code. */
+  private files: MapFile[] | null = null;
+  /** The branch map's web apps → their folders: which app a file is code of. */
+  private appFolders: Record<string, string> | null = null;
+  private filesRevision = 0;
+  /** The web app the frames show (its config service); null — not known yet. */
+  private app: string | null = null;
+  /**
+   * The roots of the page on screen were looked for since its document or page changed: until then
+   * its data items may still come, whatever the requests.
+   */
+  private analyzedHere = false;
+  /**
+   * Since when the numbers of the page on screen wait for their data item
+   * (`syncWaiting`); null — none waits. Past CHECKING_MAX_MS they wait no more (`waitedOut`) until the next page.
+   */
+  private waitingSince: number | null = null;
+  private waitedOut = false;
+  /** The actions whose database work was not measured (SessionState.unmeasured counts them). */
+  private readonly unmeasuredActs = new Set<number>();
+  /** The acts of observed page loads (`observeLoad`): no one's action, not counted in `unmeasuredActs`. */
+  private readonly loadActs = new Set<number>();
+  /** The last analysis and what it was made of. */
+  private analyzed: { input: string; found: Found[]; network: Set<string> } | null = null;
+  private review = new ReviewSync();
+  /** The review as the keeper last sent it: a reset puts its entries back in the cleared list. */
+  private reviewItems: ReviewItem[] = [];
+  /** Its going round: an entry it last saw in an earlier one is sent again once on screen. */
+  private reviewRound = 0;
+  /**
+   * The branch version is on an older commit (`Pair.older`). The review's entries are the latest commit's — they
+   * do not join the list then: it is what this commit's screens differ in.
+   */
+  private older = false;
+  /** The review's tasks, found on base and linked to the entries at their elements. */
+  private tasks = new TaskBinder(this.screen);
+  /** The person's verdict per entry, from the review: drawn at the elements and in the callout. */
+  private verdicts = new Map<string, Pick<Mark, "verdict" | "question" | "agent">>();
+  /** A Root cause's open objections to its Effects, by root id: drawn at those elements. */
+  private objections = new Map<string, ObjectionState[]>();
+
+  private recorded: { start: string; since: number; mark: number } | null = null;
+  /** The links seen per web app (`SessionState.seen` is the screen's app's); a reset keeps them. */
+  private readonly seenBy = new Map<string, ScreenLink[]>();
+  /**
+   * The node each version was last asked to centre for the lens. Only its `focused`
+   * places the crop — an answer about the element the lens held before (J / K, clicks one after another) is late and
+   * dropped, else the crop stands for a moment where the old element is, under the new one's marks.
+   */
+  private lensAsked: Record<Side, number | null> = { base: null, branch: null };
+
+  state: SessionState;
+
+  constructor(
+    path = "/",
+    private now: () => number = Date.now,
+  ) {
+    this.state = initialSessionState(path);
+    this.look = new SecondLook(() => this.now());
+    this.screen.hearNoise((base, items) => {
+      const leaves = this.requestLeaves(base.path);
+      // What changes by itself on the page is said so, not as what another open says: one block for an element.
+      const itself = this.itself.noisy(base.path, items);
+      const opened = this.look.noisy(
+        base,
+        items.filter((it) => !this.itself.covers(base.path, it)),
+        (it) => requestSays(it, leaves),
+      );
+      return [...opened, ...itself];
+    });
+    this.journal = new Journal(path, now());
+    this.list = new EntryList(this.screen, this.journal, () => this.now());
+    this.list.keys = { codeOf: (item) => this.codeOf(item), routeOf: (page) => this.routeOf(page) };
+    this.mirroring = new Mirroring(
+      this.screen,
+      this.journal,
+      this.observation,
+      () => ++this.act,
+      () => this.now(),
+    );
+    this.replay = new Replay({
+      snap: (side) => this.screen.get(side),
+      anchorFor: (side, s) => this.screen.targetIn(side, s),
+      nextAct: () => ++this.act,
+      // A step of a route or scenario is part of the way here, like the person's own.
+      walked: (s, navTo) => {
+        this.journal.walk(s, navTo, this.now());
+        // The journal moved on: the snapshots on hand may now belong to its trail. The list alone looks now — the next
+        // step may go out at once and hold it again; the frames and tasks follow when the run's hold is over
+        // (`afterReplay` → `holdMoved`: the screen was drawn under `replay`).
+        this.refreshList();
+      },
+      // Each version performed it by its own act: one action of the run borders the data windows.
+      acted: (at) => this.facts.acted(at),
+      entry: (uid) => {
+        const e = this.list.get(uid);
+        // A data item on screen is there like an element; a page's own item (rewritten, new) too.
+        return e && { live: isLive(e), kind: e.kind, route: e.route };
+      },
+      uids: () => this.list.entries.map((e) => e.uid),
+      held: () => this.state.held,
+      landed: (uid) => (this.list.selected === uid ? this.focus(uid, "selection") : []),
+      // What is on screen differs — the list has an item of it live; told only for both
+      // versions there, on the page the steps led to (until then the list has not seen it).
+      differs: () => {
+        const branch = this.screen.get("branch");
+        if (this.state.paused.length || !this.screen.get("base") || !branch) return null;
+        if (this.journal.address() !== branch.path) return null;
+        return this.list.entries.some(isLive);
+      },
+      ended: (item, same) => {
+        this.list.noChange(item.name, this.journal.address(), same);
+        this.syncList();
+      },
+      now: () => this.now(),
+    });
+  }
+
+  /**
+   * The code that draws a diff item's element — the project's component above it in
+   * React's tree as the facts of the very snapshot it is of say (the version that has it, the branch first), the one
+   * the branch changed first; null — none (a production build, no React, no component of the
+   * project above it); undefined — those facts, or the branch map that says what the branch changed, have not come yet.
+   */
+  private codeOf(item: DiffItem): ElementCode | null | undefined {
+    const side: Side = item.branch !== undefined ? "branch" : "base";
+    const node = item[side];
+    const snapshot = this.screen.get(side);
+    const front = this.facts.get(side).front;
+    if (node === undefined || !snapshot || !front || front.seq !== snapshot.seq) return undefined;
+    if (front.react !== "dev") return null;
+    if (this.files === null) return undefined;
+    const locator = new Locator(this.files, this.pageApp());
+    return codeOfNode(front, node, (served) => locator.fileAt(served) !== undefined);
+  }
+
+  /**
+   * Tell the comparison which elements the branch's own code draws in each version (`own-code.ts`) — by where a component's
+   * code is, or, in a build that names no file, by its name; true — that moved the diff.
+   */
+  private syncOwnCode(): boolean {
+    const files = this.files;
+    if (files === null) return this.screen.setOwnCode("", () => undefined);
+    // Which snapshot of each version has its facts to read: the key of the set, checked before any of it is built.
+    const read = SIDES.map((side) => {
+      const s = this.screen.get(side);
+      const front = this.facts.get(side).front;
+      return s && front && front.seq === s.seq && front.react !== "none"
+        ? { seq: s.seq, front }
+        : null;
+    });
+    const key = [this.filesRevision, ...read.map((r) => r?.seq ?? "-")].join("|");
+    return this.screen.setOwnCode(key, () => {
+      const locator = new Locator(files, this.pageApp());
+      // A build that names no file: a component by its name, to the file it is named after.
+      const named = new Map(
+        files.flatMap((f) =>
+          componentNames(f.path, "place" in f.at ? f.at.place?.fn : null).map(
+            (n) => [n, f.path] as const,
+          ),
+        ),
+      );
+      const changed = (c: { name: string; src: { file: string } | null }) =>
+        (c.src ? locator.fileAt(c.src.file)?.path : named.get(c.name)) ?? null;
+      const [base, branch] = read.map((r) =>
+        r ? { seq: r.seq, nodes: ownCodeNodes(r.front, changed) } : null,
+      );
+      return { base: base ?? null, branch: branch ?? null };
+    });
+  }
+
+  /** The web app on screen and every web app's folder; null — not known (no app said, no map yet). */
+  private pageApp(): PageApp | null {
+    return this.app && this.appFolders ? { service: this.app, folders: this.appFolders } : null;
+  }
+
+  /**
+   * The route template a page fits (`/projects/:id`), as the branch map's files know the app's routes; null
+   * — none known (no map yet, no route of a changed file fits): an element without code is an item of its page.
+   */
+  private routeOf(page: string): string | null {
+    return routeOfPage(page, this.files ?? []);
+  }
+
+  /** What each version showed (React facts) and fetched (data requests), per version. */
+  private get facts(): FactStore {
+    return this.reading.facts;
+  }
+
+  /** The version the person drives: the one on top, or in split view the one under the cursor. */
+  private leader(): Side {
+    return this.state.mode === "split" ? this.state.leader : this.state.top;
+  }
+
+  private patch(p: Partial<SessionState>) {
+    this.state = { ...this.state, ...p };
+  }
+
+  // ---------- agents ----------
+
+  onAgent(side: Side, m: AgentMessage): Command[] {
+    const out = this.handle(side, m);
+    this.syncMirrorQueue();
+    out.push(...this.holdMoved());
+    this.syncRequests();
+    this.syncApiElsewhere();
+    // A run listens to every message (snapshots finish a goto, replies finish a step).
+    out.push(...this.replay.onAgent(side, m));
+    return [
+      ...out,
+      ...this.afterReplay(this.replay.update()),
+      ...this.syncApart(),
+      ...this.syncLook(),
+    ];
+  }
+
+  // ---------- the branch's probe ----------
+
+  /**
+   * Where the branch's probe goes now, if the branch's page on screen is at rest: the address the state's way starts at, the
+   * steps from there (the branch's own targets), the key of the state, and the snapshot it is judged against. Null — not now:
+   * a page drawing, a hover, a run walking, a page the versions part on.
+   */
+  dataTarget(): DataTarget | null {
+    const r = this.screen.get("branch");
+    if (!r || r.hovered || r.loading || r.unanswered || this.replay.walking) return null;
+    if (this.screen.whole.state !== "normal") return null;
+    const trail = this.journal.trail();
+    const { steps, jump } = trail.route;
+    const first = steps[0]?.step;
+    const start = jump ? jump.path : first?.type === "goto" ? first.path : r.path;
+    const walk = steps.slice(jump ? jump.from : 1).map(({ step, targets }) => {
+      const own = targets?.branch;
+      return own && targetOf(step) ? ({ ...step, target: own } as Step) : step;
+    });
+    return { key: dataKey(r.path, trail.signature), start, steps: walk, normal: r };
+  }
+
+  /** What the branch's probe found of a state (`dataTarget().key`); read by the list. */
+  heardData(key: string, deps: DataDeps): Command[] {
+    this.dataDeps.set(key, deps);
+    return this.recompute();
+  }
+
+  /** The versions loaded anew (a new round, a restart): what the probe found was of the old ones; it judges again. */
+  forgetData(): Command[] {
+    if (!this.dataDeps.size) return [];
+    this.dataDeps.clear();
+    return this.recompute();
+  }
+
+  /** What the probe found of the state of `page` and `signature`; undefined — it has not looked there. */
+  dataOf(page: string, signature: string): DataDeps | undefined {
+    return this.dataDeps.get(dataKey(page, signature));
+  }
+
+  // ---------- base's second open ----------
+
+  /** The keeper can tell the requests of base's second open from the page's: the session asks for one where it helps. */
+  secondLook(on: boolean) {
+    this.looks = on;
+  }
+
+  /** What base's second open says it shows; only its frame is heard saying this (the controller). */
+  heardLook(m: Extract<AgentMessage, { type: "look" }>): Command[] {
+    this.look.heard(m.snapshot, m.wrote === true);
+    return this.syncLook();
+  }
+
+  /**
+   * The page on screen is one an address opens: only then does another open say anything of it. A state steps led to, no
+   * open reaches.
+   */
+  private asOpened(): boolean {
+    const [b, r] = [this.screen.get("base"), this.screen.get("branch")];
+    return (
+      this.looks &&
+      !!b &&
+      !!r &&
+      b.path === r.path &&
+      !this.facts.oneVersion() &&
+      this.journal.address() === b.path &&
+      this.journal.trail().byAddress
+    );
+  }
+
+  /** The values the page's requests say: no open is needed of them (`requestSays`). Read once per what is known of them. */
+  private requestLeaves(page: string): RequestLeaves {
+    const { revision } = this.facts;
+    const had = this.leaves;
+    if (had?.revision === revision && had.page === page) return had.of;
+    const of = requestLeaves(
+      { base: this.facts.get("base"), branch: this.facts.get("branch") },
+      page,
+    );
+    this.leaves = { revision, page, of };
+    return of;
+  }
+
+  /** What of the page on screen an open of base may yet judge; null — nothing. */
+  private lookOpen(): DiffItem[] | null {
+    const [b, r] = [this.screen.get("base"), this.screen.get("branch")];
+    // A hover or a focus is the person's; a run walks on.
+    if (!b || !this.asOpened() || b.hovered || r?.hovered || this.replay.walking) return null;
+    if (this.screen.whole.state !== "normal") return null;
+    const leaves = this.requestLeaves(b.path);
+    const open = this.look.undecided(
+      b,
+      this.screen.whole.items.filter((it) => !requestSays(it, leaves)),
+    );
+    return open.length ? open : null;
+  }
+
+  /** What of the page on screen waits for base's second open: no item yet, and no root of one; null — nothing. */
+  private lookWaits(): DiffItem[] | null {
+    const open = this.lookOpen();
+    const b = this.screen.get("base");
+    return open && b && this.look.waits(b.path) ? open : null;
+  }
+
+  /** `diff` without what waits for base's second open. */
+  private notWaiting(diff: PageDiff): PageDiff {
+    const waits = this.lookWaits();
+    if (!waits) return diff;
+    const held = new Set(waits.map((i) => i.id));
+    return withItems(
+      diff,
+      diff.items.filter((i) => !held.has(i.id)),
+    );
+  }
+
+  /**
+   * The clock of the second open: it goes out while nothing holds the list, and is called off once the person went on or
+   * the versions left; a page drawing or waiting for its data on the way does not stop it. What it said is read anew.
+   */
+  private syncLook(): Command[] {
+    if (!this.looks) return [];
+    const b = this.screen.get("base");
+    const out = this.look.frame;
+    if (out && (!this.asOpened() || out.page !== b?.path)) this.look.abort();
+    // What waited for it goes on either way: an item, or none.
+    const said = this.look.tick(this.screen.whole.items);
+    if (said) this.screen.renoise();
+    // Once the page's answers are read, they may say all of it. Not once its roots were looked for: on a page that ticks
+    // the snapshots of the two versions seldom meet with their facts.
+    const read = this.requestsNow() !== "reading" || this.reading.read;
+    const held = this.hold() !== null;
+    if (b && held) this.look.held(b.path);
+    const open = !this.look.frame && !held && read ? this.lookOpen() : null;
+    if (b && open) this.goLook(b, open);
+    const frame = this.look.frame;
+    if (frame?.n !== this.state.look?.n) this.patch({ look: frame });
+    // No open after all, or none in time: what waits for one in the list waits no longer, with nothing said.
+    const stopped = this.lookWaited && !this.lookWaits();
+    return said || stopped ? this.recompute() : [];
+  }
+
+  /**
+   * Base's page goes out once more, if nothing the page does on opening would be done twice: a page that wrote as it
+   * opened is not opened again. Its React facts tell (no React too): until they came, what waits for this waits.
+   */
+  private goLook(b: Snapshot, items: readonly DiffItem[]) {
+    const facts = this.facts.get("base");
+    if (!facts.front) return;
+    const since = facts.actions?.at(-1) ?? 0;
+    // A page that used only safe methods on opening can be opened again.
+    const wrote = facts.front.requests.some(
+      (o) => o.t >= since && !o.beacon && !isSafeMethod(o.method),
+    );
+    if (wrote) this.look.noLook(b.path);
+    else this.look.start(b, items);
+  }
+
+  private handle(side: Side, m: AgentMessage): Command[] {
+    switch (m.type) {
+      case "hello": {
+        // A new document in this frame: its snapshots and indexes start over. It began when its
+        // proxy served it; a page no proxy stamped — when its hello is heard.
+        if (side === "base") this.look.saw(null);
+        this.screen.set(side, null);
+        this.itself.hello(side);
+        this.catchup.hello(side);
+        this.mirroring.hello(side);
+        this.sayProven(this.noEffect.release());
+        this.repeats.hello(side, side === this.leader());
+        this.screen.compareHovers(this.repeats.ready);
+        // The document the person's pointer and focus were on is gone; what the other version was told of them, too.
+        const released =
+          side === this.leader() ? [ghostOff(other(side)), caretOff(other(side))] : [];
+        // Both versions loaded anew: the in-memory states they parted in are gone.
+        if (this.diverged.hello(side)) this.endDiverged();
+        // One value, each part its own moment of it (src/document.ts): the data requests from the
+        // epoch, the observed load from when the page was asked for.
+        const doc = versionDocument(m, this.now());
+        this.reading.hello(side, doc);
+        this.lookAnew();
+        const { path } = doc;
+        this.observation.document(side, doc, this.now());
+        let went: Command[] = [];
+        if (path && m.traversed && this.followsHistory()) {
+          went = this.traversed(side, path, doc.loadFrom ?? undefined);
+        } else if (path && this.isAlong(side, path)) {
+          // Its load is observed already, from the document that moved first.
+          this.along = null;
+        } else if (path && side === this.leader() && !this.replay.walking) {
+          // A load nobody's step caused: the trail starts here, on the same address too (a fresh load starts its state anew).
+          const fresh = this.journal.nothingSince(doc.loadFrom);
+          if (m.posted) this.journal.posted(path, this.now());
+          else if (this.journal.onPosted()) this.journal.got(path, this.now(), fresh);
+          else this.journal.arrive(path, this.now(), fresh);
+          // A page load is observed like an action: its requests and queries are compared.
+          const way = m.posted ? this.journal.trail().route : undefined;
+          this.observeLoad(path, doc.loadFrom ?? undefined, way);
+        } else if (path && side === this.leader() && this.replay.opening) {
+          // The run that opens a page (the address bar): the load is the person's, the trail is the run's own.
+          this.observeLoad(path, doc.loadFrom ?? undefined);
+        } else if (path && m.posted && side === this.leader()) {
+          this.journal.posted(path, this.now(), true);
+        }
+        // A new document needs the mode (and, once it settles, its own cursor map) again.
+        const mode: Command[] =
+          this.state.mode === "split" ? [{ side, msg: { type: "mode", split: true } }] : [];
+        return [...mode, ...released, ...went, ...this.recompute()];
+      }
+      case "snapshot": {
+        if (this.isAlong(side, m.snapshot.path)) this.along = null;
+        if (side === "base") this.look.saw(m.snapshot);
+        // What the version changed by itself since its last snapshot is known before the screen compares this one.
+        const itself = this.itself.saw(side, m.snapshot, this.screen.whole.items.length > 0);
+        this.screen.set(side, m.snapshot);
+        if (itself) this.dropItself(m.snapshot.path);
+        this.noEffect.snapshot(side);
+        this.sayProven(this.noEffect.decide(() => this.screenMark()));
+        this.catchup.snapshot(side, m.snapshot, this.now());
+        this.observation.snapshot(this.now(), side, m.snapshot.login);
+        // The session's start path is a guess until the leading version's first page reports.
+        if (side === this.leader()) this.journal.started(m.snapshot.path, this.now());
+        this.patch({
+          login: { ...this.state.login, [side]: m.snapshot.login },
+          ...(side === this.state.top
+            ? { path: m.snapshot.path, hash: fragmentOf(m.snapshot.href) }
+            : {}),
+        });
+        // Facts of this very snapshot may have come before it: what the branch's own code draws is known now.
+        this.syncOwnCode();
+        return this.recompute();
+      }
+      case "nav":
+        // Data, either version: what its document starts from now on is the next page's.
+        this.reading.left(side, m.path, m.at ?? this.now());
+        // An action's or a performed step's own, told as the
+        // address changed — that action or step carries the journal, the path and the other version;
+        // this only bordered the page (above). The next page's requests are not read yet.
+        if (m.act !== undefined) {
+          if (side === this.leader()) this.reading.stale();
+          return [];
+        }
+        if (m.traversed && this.followsHistory()) return this.traversed(side, m.path, m.at);
+        // Only the version the person drives leads; the other follows. A run drives both.
+        if (side !== this.leader() || this.isAlong(side, m.path)) return [];
+        // A run drives both versions; only a run that opens a page has its load observed (the versions are there).
+        if (this.replay.walking) {
+          if (this.replay.opening) this.observeLoad(m.path, m.at);
+          return [];
+        }
+        return this.arrived(side, m.path, m.at);
+      case "scroll": {
+        if (side !== this.leader()) return [];
+        this.scrolledAt = this.journal.arrival();
+        if (showsLive(this.list.lens)) return [];
+        const c = this.screen.scrollTo(side, m.seq, m.anchor);
+        return c ? [c] : [];
+      }
+      case "cursor":
+        return this.onCursor(side, m);
+      case "cursor-out":
+        if (side !== this.leader()) return [];
+        this.repeats.pointer("off");
+        return [ghostOff(other(side)), ...this.repeatsMoved()];
+      case "caret":
+        return this.onCaret(side, m);
+      case "caret-out":
+        // The real focus left this version, whichever the pointer is over.
+        this.repeats.focus("off");
+        return [caretOff(other(side)), ...this.repeatsMoved()];
+      case "repeat":
+        this.repeats.settled(side, m.settled);
+        return this.repeatsMoved();
+      case "located":
+        if (side === "base") {
+          const task = pickedTask(this.state.selection);
+          const had = task !== null && this.tasks.nodeOf(task, "base") !== null;
+          // While the list does not compare, the element is kept and linked at the next look.
+          this.tasks.located(m.seq, m.found, this.listed() ? this.liveEntries() : null);
+          this.syncTasks();
+          // The selected task's element was just found: its frame goes up now.
+          if (task !== null && !had && this.tasks.nodeOf(task, "base") !== null) {
+            return this.focusTask();
+          }
+        }
+        return [];
+      case "hotkey":
+        if (m.key === "toggle-mirror") return this.toggleMirror();
+        if (m.key === "toggle-side") return this.toggleTop();
+        if (m.key === "toggle-highlight") return this.toggleHighlight();
+        // The item panel's keys are the portal's (the controller hands them on).
+        return [];
+      case "login":
+        this.observation.login(side, m.state, this.now());
+        this.patch({ login: { ...this.state.login, [side]: m.state } });
+        return [];
+      case "focused":
+        if (showsLive(this.list.lens) && this.lensAsked[side] === m.i)
+          this.patch({
+            lensRects: { ...this.state.lensRects, [side]: m.rect },
+            lensWords: { ...this.state.lensWords, [side]: m.words ?? [] },
+          });
+        return [];
+      case "step":
+        return side === this.leader() ? this.onStep(side, m) : [];
+      case "action":
+        // A step that went over on its early word is closed whoever leads now: its repeat is under way.
+        return side === this.leader() || this.mirroring.early(side, m.act)
+          ? this.onAction(side, m)
+          : [];
+      case "performed":
+        this.catchup.answered(m.act);
+        this.itself.step();
+        // A step that led this version's document to another page, as an action does.
+        if (m.ok && m.navTo) this.reading.left(side, m.navTo, m.t0);
+        return this.mirrored(this.mirroring.performed(side, m));
+      case "settled":
+        this.mirroring.settled(side, m.act, m.t1);
+        return [];
+      case "unrepeated":
+        // Only the person's own, and only while their actions are being carried over at all.
+        if (side !== this.leader() || !this.state.mirror || this.replay.walking) return [];
+        return this.mirrored({
+          cmds: [],
+          said: [{ kind: "unrepeated", side, what: m.what, trail: this.journal.trail() }],
+        });
+      case "facts": {
+        // A document no observed action led to (a replay, a route) still needs its requests read;
+        // so does a request that was still in flight when they were read (the reading asks).
+        if (!this.reading.front(side, m.facts, this.screen.get(side)?.path)) return [];
+        // The code that draws the elements on screen is known now — their items key
+        // by it (one item per change in the code, its pages inside).
+        return this.recoded();
+      }
+      case "origin":
+        // A request the document started, told before the next facts —
+        // its requests are read again without waiting for a snapshot (the answer redraws the list).
+        this.reading.origin(side, m.origin);
+        return [];
+      case "modules":
+        // For the pair keeper (the branch map): the portal's controller hands it on.
+        return [];
+      default:
+        // A type this session has no case for: the page can post any (a retired «verdict» too).
+        return [];
+    }
+  }
+
+  /** The leading version came to `path` with no step of the person's: the journal goes there, the other version too. */
+  private arrived(side: Side, path: string, at?: number): Command[] {
+    this.along = null;
+    this.patch({ path });
+    this.journal.arrive(path, this.now(), true);
+    // An in-app navigation: this page's requests are read when its load is observed.
+    this.reading.stale();
+    this.lookAnew();
+    // From when the page navigated, not from when the portal heard of it.
+    this.observeLoad(path, at);
+    return this.mirroring.follow(other(side), path);
+  }
+
+  /** Mirroring off, the versions go their own ways; a run walks them itself. */
+  private followsHistory(): boolean {
+    return this.state.mirror && !this.replay.walking;
+  }
+
+  private isAlong(side: Side, path: string): boolean {
+    return this.along?.side === side && this.along.path === path;
+  }
+
+  /**
+   * Back or Forward, seen in `side`. The browser has one history for the portal and both frames,
+   * so a step of it moves the frame that navigated last, usually the follower, whichever version the person drives. It
+   * is the person's move all the same: both go there, and the page's load is observed from when the frame moved. The
+   * version sent along makes the same move: its own `nav` and `hello` start nothing, and it is not apart while on its way.
+   */
+  private traversed(side: Side, path: string, at?: number): Command[] {
+    const cmds = this.arrived(side, path, at);
+    if (cmds.length) this.along = { side: other(side), path, at: this.now() };
+    return cmds;
+  }
+
+  /**
+   * The versions on different addresses with nothing on its way between them (`Apart`). Once the wait is
+   * out it is said, and the other version goes where the leading one stands: the page is compared again, and the next
+   * one. Mirroring off, they are apart by the person's will. Sent over and not staying there, what each shows is
+   * compared as it is: `loading` would never end.
+   */
+  private syncApart(): Command[] {
+    if (this.replay.walking) {
+      this.apart.forget();
+      this.screen.forgetApart();
+    }
+    const now = this.now();
+    if (this.along && (this.replay.walking || now - this.along.at >= PAGE_LOAD_MAX_MS)) {
+      this.along = null;
+    }
+    const lead = this.leader();
+    const [here, there] = [this.screen.get(lead), this.screen.get(other(lead))];
+    const signingIn = [here, there].some((s) => s?.login === "trying" || s?.login === "failed");
+    const settled =
+      this.state.mirror &&
+      !this.replay.walking &&
+      this.hold() === null &&
+      !this.catchup.behind(now) &&
+      !signingIn &&
+      this.along === null;
+    const parting = this.apart.look(here?.path ?? null, there?.path ?? null, settled, now);
+    if (!parting || !here || !there) return [];
+    if (parting === "never") {
+      this.screen.compareApart();
+      return this.recompute();
+    }
+    return this.parted(lead, here.path, there.path);
+  }
+
+  private parted(lead: Side, to: string, stands: string): Command[] {
+    // A run stopped at a redirect has not moved the journal: it stands where the person last was, before the goto.
+    const run = this.state.run?.status;
+    const away = run?.state === "stopped" && (run.away?.to === to || run.away?.to === stands);
+    const trail = away ? trailOf([gotoStep(run.away?.from ?? to)]) : this.journal.trail();
+    const after = trail.steps[trail.steps.length - 1]?.step ?? gotoStep(to).step;
+    const side = other(lead);
+    this.list.report(
+      { kind: "address", side, to, stands, after: describeStep(after), trail },
+      this.state.path,
+    );
+    this.syncList();
+    // The leading version shows the answer to a form: the other one cannot be sent there by an address.
+    if (this.journal.onPosted()) return [];
+    if (this.journal.address() === to) return this.mirroring.follow(side, to);
+    return this.arrived(lead, to);
+  }
+
+  // ---------- split view: the ghost cursor ----------
+
+  /**
+   * The real cursor moved in a version. Split view: it leads now, the other draws the ghost on the pair. Overlay: the
+   * version on top leads; the one under it only hears where the pointer is.
+   */
+  private onCursor(side: Side, m: Extract<AgentMessage, { type: "cursor" }>): Command[] {
+    if (this.state.mode !== "split" && side !== this.state.top) return [];
+    if (this.state.mode === "split" && side !== this.state.leader) this.patch({ leader: side });
+    const { command, reach } = this.screen.ghostFor(side, m, !this.state.mirror);
+    this.repeats.pointer(reach);
+    return [command, ...this.repeatsMoved()];
+  }
+
+  /** Focus and caret follow into the paired element. */
+  private onCaret(side: Side, m: Extract<AgentMessage, { type: "caret" }>): Command[] {
+    if (side !== this.leader()) return [];
+    const { command, reach } = this.screen.caretFor(side, m, !this.state.mirror);
+    this.repeats.focus(reach);
+    return [...(command ? [command] : []), ...this.repeatsMoved()];
+  }
+
+  /** What a hover shows is compared from now, or no more: the screen is drawn anew if it shows one. */
+  private repeatsMoved(): Command[] {
+    return this.screen.compareHovers(this.repeats.ready) ? this.recompute() : [];
+  }
+
+  /**
+   * Overlay or split view; entering split, the version on top leads. The lens stays: it lives in both views;
+   * the screen asks its rects anew once the frames resized.
+   */
+  setMode(mode: "overlay" | "split"): Command[] {
+    if (mode === this.state.mode) return [];
+    this.patch({ mode, leader: this.state.top });
+    this.syncList();
+    const out: Command[] = SIDES.map((side) => ({
+      side,
+      msg: { type: "mode", split: mode === "split" },
+    }));
+    if (mode === "overlay") {
+      this.repeats.pointer("off");
+      out.push(...SIDES.map(ghostOff), ...this.repeatsMoved());
+    }
+    return [...out, ...(mode === "split" ? this.screen.cursorMaps(true) : [])];
+  }
+
+  toggleMode(): Command[] {
+    return this.setMode(this.state.mode === "split" ? "overlay" : "split");
+  }
+
+  // ---------- mirrored actions ----------
+
+  /**
+   * The person did something in the leading version, told at its event —
+   * repeated in the other now if nothing waits for its close (`onAction`), which records it.
+   */
+  private onStep(side: Side, m: Extract<AgentMessage, { type: "step" }>): Command[] {
+    // The person taking over a replay stops it at the close, as ever: nothing goes over before.
+    if (this.replay.active) return [];
+    // A click held for proof is decided by now; the person's next step does not wait for it.
+    this.sayProven(this.noEffect.release());
+    this.itself.step();
+    const cmds = this.mirroring.step(side, m, this.mirrors(side));
+    // The screen before the step, for a click of no effect in one version (src/compare/no-effect.ts).
+    if (cmds.length) this.noEffect.step(m.t0, this.screenMark());
+    // The leader's page after the step comes after its window: the list waits for it as well.
+    this.sentOver(cmds, side);
+    return cmds;
+  }
+
+  /**
+   * Steps sent to the other version: the list waits for their answers; `early` — the leader whose
+   * window is still open. A scroll changes nothing the list compares: the list does not wait for it.
+   */
+  private sentOver(cmds: Command[], early?: Side) {
+    for (const c of cmds) {
+      if (c.msg.type === "perform" && !STEP_KINDS[c.msg.step.type].soft)
+        this.catchup.sent(c.msg.act, c.side, this.now(), early);
+    }
+  }
+
+  /** The person did something in the leading version: record it, repeat it in the other. */
+  private onAction(side: Side, m: Extract<AgentMessage, { type: "action" }>): Command[] {
+    // A click during a replay is the person taking over (a scenario's answer rules are lifted).
+    const stopped = this.replay.active ? this.stopRun() : [];
+    const mirror = this.mirrors(side);
+    // Its page after the step is published right after this message.
+    this.noEffect.closed(side);
+    this.itself.step();
+    const r = this.mirroring.action(side, m, mirror, this.state.path);
+    this.sentOver(r.cmds);
+    // The leader's own window, for what a step done in it only wrote to its database.
+    if (!m.inspection) {
+      this.observation.lead(side, m.t0);
+      if (!mirror && !STEP_KINDS[m.step.type].soft)
+        this.observation.alone(side, m.t0, describeStep(m.step), ++this.act);
+    }
+    // The person's own click in the idle version did something: the versions are taken as aligned.
+    if (this.diverged.aligning === side && !m.inspection && m.step.type === "click")
+      this.endDiverged();
+    if (m.navTo) {
+      // The click led away: what the document starts from the click on is the next page's. Its «nav»
+      // bordered it already, as a rule: FactStore.left keeps the first border.
+      this.reading.left(side, m.navTo, m.t0);
+      this.reading.stale();
+      this.lookAnew();
+    }
+    const rec = this.recorded;
+    this.patch({
+      ...(m.navTo ? { path: m.navTo } : {}),
+      ...(rec
+        ? { recording: { since: rec.since, steps: this.journal.since(rec.mark).length } }
+        : {}),
+    });
+    return [...stopped, ...this.mirrored(r)];
+  }
+
+  /** The person's steps in `side` are repeated in the other version: mirroring on, and not a click that aligns them. */
+  private mirrors(side: Side): boolean {
+    return this.state.mirror && this.diverged.aligning !== side;
+  }
+
+  /** The list's entries a person works with: all but what was found while the versions diverge. */
+  private shown(): Entry[] {
+    return this.diverged.split(this.list.entries).shown;
+  }
+
+  /** «Align: click in …» on (or off): the person's next click in the idle version is not repeated. */
+  alignDiverged(on = true): Command[] {
+    this.diverged.align(on);
+    this.syncList();
+    return [];
+  }
+
+  /**
+   * The versions show the same again (aligned, both reloaded, a new screen): the consequences leave the list — kept under
+   * their step, when it has an item, else gone.
+   */
+  private endDiverged() {
+    if (!this.diverged.active) return;
+    this.list.drop(this.diverged.end(this.list.entries, this.reviewRound));
+    this.settleConsequences();
+  }
+
+  /**
+   * Each step's consequences where its decision puts them — an intended step's into the list, `afterStep` it (found
+   * by the list, so no consequence of a divergence going on); the rest stay kept, those of an earlier round go.
+   */
+  private settleConsequences() {
+    this.list.put(this.diverged.decided(this.reviewRound, (uid) => !!this.list.get(uid)));
+    this.syncList();
+  }
+
+  /** The steps of the journal after `t` (this session's clock), as the screen says them: the «Decide» journal's «what led here». */
+  stepsAfter(t: number): string[] {
+    return this.journal.after(t);
+  }
+
+  /** How long the repeats took so far (read by browser checks; no state of the screen). */
+  mirrorTimings(): readonly MirrorSample[] {
+    return this.mirroring.timing.samples();
+  }
+
+  private syncMirrorQueue() {
+    const q = this.mirroring.queue();
+    const was = this.state.mirrorQueue;
+    if (q.waiting !== was.waiting || q.at !== was.at) this.patch({ mirrorQueue: q });
+  }
+
+  /** What mirroring reported: commands go out, what it said about steps becomes list entries. */
+  private mirrored(r: Mirrored): Command[] {
+    // A version that does not answer cannot repeat anything: that is not a divergence.
+    if (this.state.paused.length) return r.cmds;
+    // A click of no effect in one version waits for the screen after it (src/compare/no-effect.ts).
+    if (this.noEffect.hold(r)) {
+      this.sayProven(this.noEffect.decide(() => this.screenMark()));
+      return r.cmds;
+    }
+    return this.said(r);
+  }
+
+  /**
+   * Entries the list took of what turns out to change by itself on `path` (an earlier state's moment of an animation):
+   * gone — unless the review has a record of them.
+   */
+  private dropItself(path: string) {
+    const uids = this.list.entries.flatMap((e) =>
+      isElement(e) &&
+      e.page === path &&
+      !this.list.keep.has(e.uid) &&
+      this.itself.covers(path, e.item)
+        ? [e.uid]
+        : [],
+    );
+    this.list.drop(new Set(uids));
+  }
+
+  /** The screen's mark of the difference, for a click of no effect in one version. */
+  private screenMark(): string {
+    const path = (side: Side) => this.screen.get(side)?.path ?? null;
+    return screenMark(this.screen.whole, { base: path("base"), branch: path("branch") });
+  }
+
+  /** A held click of no effect in one version that is said after all. */
+  private sayProven(r: Mirrored | undefined) {
+    if (r) this.said(r);
+  }
+
+  /** What mirroring said about steps, into the list; the commands go out. */
+  private said(r: Mirrored): Command[] {
+    // A step done in the leading version only ends the data window.
+    // What it wrote to that version's database parts the two for longer.
+    // A step the other version has no element for is the leader's alone (a writes item of it).
+    for (const x of r.said) {
+      if (x.kind !== "step") continue;
+      this.facts.actedIn(other(x.side), x.t0);
+      // A step of no effect in one version was done in both — both its windows are observed already.
+      if (x.noEffect) continue;
+      const noElement = x.noElement ? { subject: stepSubject(x.step.step) } : undefined;
+      this.observation.alone(other(x.side), x.t0, describeStep(x.step.step), ++this.act, noElement);
+    }
+    // The idle version's browser stopped the form on a field whose check is an item — the parting is
+    // that item's: no item «did nothing» of the step either.
+    const check = r.diverged ? checkOf(r.diverged, this.list.entries) : null;
+    const changed = r.said
+      .filter((x) => !(check && x.kind === "step" && x.noEffect))
+      // The person's own sign-in — the password is not recorded, the other version cannot repeat it — is no item.
+      .filter((x) => !(x.kind === "step" && isSecretStep(x.step.step)))
+      .map((x) => (x.kind === "step" && !x.noEffect ? { ...x, within: this.within(x) } : x))
+      .filter((x) => this.list.report(x, this.state.path));
+    // What the list finds from here on compares two different states.
+    if (r.diverged) {
+      // The step's own item, if it has one — what is found from here on is kept under it.
+      const said = check
+        ? undefined
+        : r.said.find(
+            (x): x is Extract<StepReport, { kind: "step" | "values" }> => x.kind === "step",
+          );
+      const item = said ? stepUidOf(said, this.state.path) : null;
+      this.diverged.start(
+        r.diverged,
+        this.list.entries,
+        item && this.list.get(item) ? item : null,
+        check ?? undefined,
+      );
+    }
+    if (changed.length || r.diverged) this.syncList();
+    return r.cmds;
+  }
+
+  /**
+   * The keys of a step's target and its ancestors in the version that did it
+   * (the other than `side`, which could not), nearest first, read off that version's snapshot now; [] — not found there.
+   */
+  private within(x: Extract<StepReport, { kind: "step" | "values" }>): string[] {
+    const nodes = this.screen.get(other(x.side))?.nodes;
+    const target = targetOf(x.step.step);
+    const hit = nodes && target ? resolveAnchor(nodes, target) : null;
+    const keys: string[] = [];
+    for (let i = hit?.i ?? -1; nodes && i >= 0; i = nodes[i]?.parent ?? -1) {
+      const n = nodes[i];
+      if (n) keys.push(nodeKey(n));
+    }
+    return keys;
+  }
+
+  /**
+   * A page opened by address (no click to mirror) is observed as an action of its own; `at` — when
+   * the page began (Observation.navigated).
+   */
+  private observeLoad(path: string, at?: number, way: Route = { steps: [gotoStep(path)] }) {
+    const act = ++this.act;
+    this.loadActs.add(act);
+    this.observation.navigated(act, path, this.now(), way, at);
+  }
+
+  /**
+   * What the keeper found of an observed action: its backend differences, as list entries with the way
+   * to repeat it; its database work unmeasured — counted once per action.
+   */
+  addFindings(
+    act: number,
+    { findings, unmeasured, parted, shapes, tooLarge }: ActionFindings,
+  ): Command[] {
+    // The pair's databases parted (or came even) — what the keeper tells next to the answers
+    // read so far may be otherwise now: they are read again whole (the path of the noise marks).
+    if (parted) this.reading.anew();
+    // A version that does not answer answers its requests with errors: not a backend difference.
+    if (this.state.paused.length) return [];
+    // Only the person's actions are counted: a page load is observed as an act, but nobody did it.
+    if (unmeasured && !this.loadActs.has(act) && !this.unmeasuredActs.has(act)) {
+      this.unmeasuredActs.add(act);
+      this.patch({ unmeasured: this.unmeasuredActs.size });
+    }
+    const large = (tooLarge ?? []).filter((r) => !this.state.tooLarge.includes(r));
+    if (large.length) this.patch({ tooLarge: [...this.state.tooLarge, ...large] });
+    this.patch({ shapesCompared: this.observation.shapesOn(act, shapes, this.state.path) });
+    this.list.put(this.observation.entries(act, findings, this.state.path));
+    this.syncList();
+    return [];
+  }
+
+  /** The schema diff of the pair's databases: one entry per change, replacing the last read. */
+  setSchema(changes: SchemaChange[]): Command[] {
+    this.list.put(schemaEntries(changes), (e) => e.kind === "schema");
+    this.syncList();
+    return [];
+  }
+
+  /**
+   * The tests of base on the branch's code, as the keeper last said them: one item per test file whose base version
+   * fails there while the branch's passes (or is gone), replacing the last read. A run in flight or a failed one gives no
+   * item — the screen says it as a line of state — and the items of the last finished run go with the commit it was about.
+   */
+  setBaseTests(reply: BaseTestsReply): Command[] {
+    this.list.put(reply.on ? baseTestEntries(reply.state) : [], (e) => e.kind === "test");
+    this.syncList();
+    return [];
+  }
+
+  /**
+   * The spans to ask the pair keeper for each version's data requests. `whole` — the answers read already
+   * too: the project's noise marks changed, and they travel with the answers.
+   */
+  requestWindows(whole = false): RequestWindows {
+    return this.facts.windows(this.now(), whole);
+  }
+
+  /** The requests of the documents on screen are not read yet — the spans to ask; else null. */
+  drainRequestsAsk(): RequestWindows | null {
+    const ask = this.reading.drain();
+    this.syncRequests();
+    return ask;
+  }
+
+  /** Each version's data requests from the pair keeper. */
+  setRequests(requests: Record<Side, RequestFact[]>, windows: RequestWindows): Command[] {
+    this.reading.answered(requests, windows);
+    // An answer says it now: what left the diff as base's other open's noise is that answer's noise item.
+    const out = this.screen.renoise() ? this.recompute() : this.dataChanged();
+    this.syncRequests();
+    return out;
+  }
+
+  /**
+   * The project's noise marks changed — `requests`, the
+   * page's answers read whole again (`requestWindows(true)`), carry them now. The page is seen anew: a marked field's
+   * item and its Effects go at once, an unmarked one's come back with them (the list let them go while it was marked).
+   */
+  marksChanged(requests: Record<Side, RequestFact[]>, windows: RequestWindows): Command[] {
+    this.reading.answered(requests, windows);
+    const out = this.recompute();
+    this.syncRequests();
+    return out;
+  }
+
+  /**
+   * The pair keeper did not answer `windows`: the next facts may ask again, and if
+   * the page's requests are still not read, they are asked again after REQUESTS_RETRY_MS anyway.
+   */
+  requestsFailed(windows: RequestWindows): void {
+    this.reading.failed(windows);
+    this.syncRequests();
+  }
+
+  /** Whether the page's requests are being read (see SessionState.requests). */
+  private syncRequests() {
+    const requests = this.requestsNow();
+    if (requests !== this.state.requests) this.patch({ requests });
+  }
+
+  private requestsNow(): SessionState["requests"] {
+    const react = SIDES.some((side) => {
+      const f = this.facts.get(side).front;
+      return !!f && f.react !== "none";
+    });
+    // A page without a list (new, rewritten, behind a login) has no data items to wait for; nor has
+    // one after a step done in one version only.
+    if (!react || this.state.diff.state !== "normal" || this.facts.oneVersion()) return null;
+    return this.reading.read && this.analyzedHere ? "read" : "reading";
+  }
+
+  /** A new document or page on screen: its roots are to be looked for, its numbers may wait for them again. */
+  private lookAnew() {
+    this.analyzedHere = false;
+    this.waitedOut = false;
+    this.waitingSince = null;
+  }
+
+  /**
+   * On a page just opened, until its roots were
+   * looked for, the numbers on screen that may grow from one (`valueItems`) wait in the list as the data item to come
+   * — the highlight and the item come together, and the review does not count them as items of their own for a
+   * moment. At most CHECKING_MAX_MS (`poll`): then they are items of their own, read or not. Neighbours that changed
+   * places wait on any page, React or not (its facts not come yet too): the requests may show the network gave that order.
+   */
+  private syncWaiting(): boolean {
+    const [b, r] = [this.screen.get("base"), this.screen.get("branch")];
+    const items = !this.analyzedHere && !this.waitedOut && b && r ? this.waiters(b, r) : null;
+    this.waitingSince = items ? (this.waitingSince ?? this.now()) : null;
+    const look = this.lookWaits();
+    this.lookWaited = look !== null;
+    return this.list.waitFor(look ? new Set([...(items ?? []), ...look.map((i) => i.id)]) : items);
+  }
+
+  /** The diff items on screen that wait for the page's requests; null — no reading they could wait for. */
+  private waiters(b: Snapshot, r: Snapshot): Set<string> | null {
+    const diff = this.screen.diff;
+    if (this.requestsNow() === "reading")
+      return valueItems(
+        diff,
+        { snapshot: b, facts: this.facts.get("base") },
+        { snapshot: r, facts: this.facts.get("branch") },
+      );
+    if (diff.state !== "normal" || this.facts.oneVersion()) return null;
+    const moved = movedAmongNeighbours(diff, b, r);
+    return moved.length ? new Set(moved.map((i) => i.id)) : null;
+  }
+
+  /** Whether the documents on screen asked an API on another port (SessionState.apiElsewhere). */
+  private syncApiElsewhere() {
+    const now = this.facts.apiElsewhere();
+    const was = this.state.apiElsewhere;
+    if (JSON.stringify(now) !== JSON.stringify(was)) this.patch({ apiElsewhere: now });
+  }
+
+  /** Effects for the controller to carry out (backend observation). */
+  drainEffects(): Effect[] {
+    return this.observation.drain();
+  }
+
+  /**
+   * The review as the pair keeper has it: entries found elsewhere join the list (not live),
+   * entries with a verdict or a remark are kept when fixed, entries removed elsewhere go.
+   */
+  setReview(items: ReviewItem[], round = 0): Command[] {
+    this.reviewItems = items;
+    this.reviewRound = round;
+    this.restoreReview();
+    this.tasks.setTasks(items, round);
+    this.syncTasks();
+    this.verdicts.clear();
+    this.objections.clear();
+    for (const i of items) {
+      const open = openObjectionStates(i);
+      if (open.length) this.objections.set(i.id, open);
+      const verdict = verdictOf(i);
+      if (verdict === "accepted" || verdict === "changed") this.verdicts.set(i.id, { verdict });
+      else if (verdict === "remark") {
+        const agent = agentStateOf(i) ?? undefined;
+        const remark = lastRemark(i);
+        // One rule for a question — marked, or ending with «?» (isQuestion).
+        this.verdicts.set(i.id, { verdict, question: !!remark && isQuestion(remark), agent });
+      }
+    }
+    // A step decided — its consequences go where the decision puts them.
+    this.settleConsequences();
+    // A selected task the review no longer has is not selected.
+    const task = pickedTask(this.state.selection);
+    if (task && !this.tasks.has(task)) this.choose(null);
+    return this.paint();
+  }
+
+  /**
+   * The branch version went to an older commit, or back to the tip. The list starts anew as on another app (a
+   * cleared list is no removal: nothing is dropped from the review), and the review's entries join only on the tip.
+   * null — it was there already, nothing to do.
+   */
+  setOlder(older: boolean, path: string): Command[] | null {
+    if (older === this.older) return null;
+    this.older = older;
+    this.reset(path, this.app);
+    return this.paint();
+  }
+
+  /** The keeper's review into the list: its entries join (not live), its removals go. */
+  private restoreReview() {
+    const { entries, keep, removed } = this.review.fromReview(
+      this.reviewItems,
+      this.list.entries,
+      this.reviewRound,
+    );
+    this.list.forget(removed);
+    this.list.restore(this.older ? [] : entries, keep);
+    // What the review has a record of is a finding, not a consequence of the versions having diverged.
+    this.diverged.know(this.list.entries.filter((e) => keep.has(e.uid)));
+    this.syncList();
+  }
+
+  /** The keeper took what `drainSeen` gave. */
+  seenSent(update: SeenUpdate) {
+    this.review.sent(update);
+    this.tasks.sent(update);
+  }
+
+  /** What `drainSeen` gave did not reach the keeper: it goes again with the next call. */
+  seenFailed(update: SeenUpdate) {
+    this.review.failed(update);
+    this.tasks.failed(update);
+  }
+
+  /**
+   * What the list found or lost since the last call, for the pair keeper; null — nothing. Its
+   * answer goes back through `seenSent` / `seenFailed`.
+   */
+  drainSeen(): SeenUpdate | null {
+    // Entries the list joined into another go with it — the keeper joins their items.
+    const seen = this.review.take(this.state.entries, this.list.takeMoved());
+    // A task whose link changed goes as its subject — the keeper stores it like an entry's.
+    const tasks = this.tasks.drain();
+    if (!tasks.length) return seen;
+    return { ...seen, upsert: [...(seen?.upsert ?? []), ...tasks] };
+  }
+
+  /** The live element entries of the page on screen, with their diff items. */
+  private liveEntries(): LiveEntry[] {
+    return this.shown().flatMap((e) =>
+      isElement(e) && e.live ? [{ uid: e.uid, kind: e.kind, item: e.item }] : [],
+    );
+  }
+
+  /**
+   * The tasks of the page on screen are linked once the list compares it (`listed()` — not held, a page
+   * compared element by element): only then are its entries the page's. A page the list does not
+   * compare element by element (rewritten and not shown in full, or new) gives its tasks «rewritten», not «nothing»
+   * — unless held too: the versions may not show the same moment (a replay's step done by one only); a page still
+   * loading or stuck at a login says nothing.
+   */
+  private linkTasks(): Command[] {
+    const path = this.screen.get("base")?.path;
+    if (!path || !this.state.tasks.length || !this.screen.compared) return [];
+    const { diff } = this.state;
+    let out: Command[] = [];
+    if (this.listed()) out = this.tasks.see(path, this.app, this.liveEntries());
+    else if (!this.hold() && (diff.state === "rewritten" || diff.state === "new-page")) {
+      this.tasks.unlisted(path, this.app);
+    }
+    this.syncTasks();
+    return out;
+  }
+
+  private syncTasks() {
+    const tasks = this.tasks.views;
+    if (JSON.stringify(tasks) !== JSON.stringify(this.state.tasks)) this.patch({ tasks });
+  }
+
+  /** Diff of the current snapshots; versions on different paths are not compared yet. */
+  /**
+   * The links and tabs of the snapshots on hand, and the links seen so far; the same ones keep the
+   * same state (no redraw).
+   */
+  private syncLinks() {
+    const links = {
+      base: linksOf(this.screen.get("base")),
+      branch: linksOf(this.screen.get("branch")),
+    };
+    if (JSON.stringify(links) !== JSON.stringify(this.state.links)) this.patch({ links });
+    const tabs = {
+      base: tabsOf(this.screen.get("base")),
+      branch: tabsOf(this.screen.get("branch")),
+    };
+    if (JSON.stringify(tabs) !== JSON.stringify(this.state.tabs)) this.patch({ tabs });
+    let seen = this.state.seen;
+    for (const side of SIDES) {
+      const page = this.screen.get(side)?.path;
+      if (page) seen = noteLinks(seen, page, links[side]);
+    }
+    if (seen !== this.state.seen) {
+      this.seenBy.set(this.app ?? "", seen);
+      this.patch({ seen });
+    }
+  }
+
+  private recompute(): Command[] {
+    const was = this.list.selected;
+    this.patch({
+      diff: this.screen.diff,
+      pageNoise: this.screen.noisy,
+      signIn: signInPage(this.screen.get("base")) && signInPage(this.screen.get("branch")),
+    });
+    // The block left under the pointer: no leave is heard of a block that is gone.
+    if (!this.screen.noisy.length) this.noisePointed = false;
+    this.syncLinks();
+    this.refreshList();
+    this.drawn = this.hold();
+    return [
+      ...this.linkTasks(),
+      ...this.paint(),
+      ...this.refocus(was),
+      ...this.screen.cursorMaps(),
+    ];
+  }
+
+  /**
+   * The list is shown for a normal page, or a rewritten one the person asked to see — and not while held:
+   * the site is not painted on snapshots that did not meet.
+   */
+  private listed(): boolean {
+    const { diff, showAll } = this.state;
+    return !this.hold() && diffListed(diff, showAll);
+  }
+
+  /**
+   * The one place that says whether, and why, the list holds now (`Hold`); null — it compares. The catchup's reason
+   * is the one in the state (`refreshList` keeps it, `holdMoved` sees it change); a replay's — the run's own.
+   */
+  private hold(): Hold | null {
+    if (this.state.paused.length) return "paused";
+    if (this.state.held) return "catchup";
+    if (this.replay.stepping) return "replay";
+    return null;
+  }
+
+  /**
+   * The hold moved since the screen was drawn — a version fell behind or caught up (a mirrored step went
+   * out, its answer came, the wait ran out), the catchup's reason changed, a replay's step went out or both versions
+   * did it, the run ended: the list, the tasks and the frames are drawn now, not at the next snapshot.
+   */
+  private holdMoved(): Command[] {
+    const moved =
+      this.waitingChanged(this.catchup.waiting(this.now())) || this.hold() !== this.drawn;
+    return moved ? this.recompute() : [];
+  }
+
+  /** The reason the list waits (or its absence) differs from the one in the state. */
+  private waitingChanged(waiting: Waiting | null): boolean {
+    return JSON.stringify(waiting) !== JSON.stringify(this.state.waiting);
+  }
+
+  /**
+   * The current diff into the accumulated list; the selection survives if its entry does. Held (`hold()`), the list
+   * keeps its entries. A replay's step done by one version only holds it too:
+   * the versions answer one after the other, and the first one's snapshot met the other's from before the step —
+   * the items of the states a scenario passed through. The list looks again at `walked`, the journal already at the
+   * step.
+   */
+  private refreshList() {
+    const waiting = this.catchup.waiting(this.now());
+    if (this.waitingChanged(waiting)) this.patch({ held: waiting !== null, waiting });
+    if (this.hold()) this.list.hold();
+    else {
+      this.list.see(this.listed(), this.replay.pinned, this.replay.walking);
+      this.analyzeData();
+      this.lookForStart();
+    }
+    this.syncList();
+  }
+
+  /**
+   * The page as it opens, before any step, with other inputs chosen in the two versions
+   * (src/compare/inputs.ts) — the versions start diverged: the inputs are the items, what else differs on the page is
+   * their consequence. Leaving that page ends it.
+   */
+  private lookForStart() {
+    const branch = this.screen.get("branch");
+    if (!branch || this.journal.address() !== branch.path) return;
+    const page = branch.path;
+    if (this.diverged.leftStart(page)) this.endDiverged();
+    if (this.diverged.active || this.journal.trail().inMemory.length || !this.listed()) return;
+    if (this.scrolledAt === this.journal.arrival()) return;
+    const inputs = startInputs(this.screen.diff);
+    if (!inputs.length) return;
+    const items = new Set(inputs.map((x) => x.item));
+    const keep = this.list.keep;
+    this.diverged.startAt(
+      page,
+      inputs,
+      this.list.entries.filter(
+        (e) =>
+          e.page !== page ||
+          e.state !== null ||
+          keep.has(e.uid) ||
+          (isElement(e) && items.has(e.item.id)),
+      ),
+    );
+  }
+
+  /**
+   * The versions that do not answer now (SessionState.paused). A version that stops
+   * answering shows something else than its last snapshot (an error page, a page without the
+   * agent): that snapshot is dropped; it gets a new one when its next document says hello.
+   */
+  setPaused(sides: readonly Side[]): Command[] {
+    const paused = SIDES.filter((s) => sides.includes(s));
+    const was = this.state.paused;
+    if (paused.length === was.length && paused.every((s) => was.includes(s))) return [];
+    for (const side of paused) if (!was.includes(side)) this.screen.set(side, null);
+    this.patch({ paused });
+    return this.recompute();
+  }
+
+  // ---------- data ----------
+
+  /** The branch map: its files are where a root's place in the code is looked up. */
+  setBranchMap(map: BranchMap | null): Command[] {
+    const files = map ? map.files : null;
+    const apps = map?.apps ?? null;
+    if (
+      JSON.stringify(files) === JSON.stringify(this.files) &&
+      JSON.stringify(apps) === JSON.stringify(this.appFolders)
+    )
+      return [];
+    this.files = files;
+    this.appFolders = apps;
+    this.filesRevision++;
+    // What the branch changed decides the code of an element on screen (`codeOf`) — its items key by it now.
+    return this.recoded();
+  }
+
+  /**
+   * What keys the elements on screen came (a page's React facts, the branch map) — the list takes their
+   * code, then the data data is read again; the list is told when only the code moved its items.
+   */
+  private recoded(): Command[] {
+    // What the branch's own code draws came with these facts or this map: its small own shifts are items now.
+    if (this.syncOwnCode()) return [...this.dataChanged(), ...this.recompute()];
+    const coded = this.list.coded();
+    const out = this.dataChanged();
+    if (!coded) return out;
+    this.syncList();
+    return out.length ? out : this.paint();
+  }
+
+  private dataChanged(): Command[] {
+    const was = this.list.selected;
+    // Not analyzed (the requests not read yet): the page's React facts may still tell its numbers to wait.
+    if (!this.analyzeData() && !this.syncWaiting()) return [];
+    this.syncList();
+    return [...this.paint(), ...this.refocus(was)];
+  }
+
+  /** The selection moved over to a root (list.putData): the page focuses the root instead. */
+  private refocus(was: string | null): Command[] {
+    const now = this.list.selected;
+    if (!now || now === was) return [];
+    return this.focus(now, liveElement(this.list.lens) ? "lens" : "selection");
+  }
+
+  /**
+   * The roots of the values that differ on screen now, into the list. Only on a page both
+   * versions show, with the React facts of these very snapshots and the requests of this page
+   * read: a half-known page would give roots that are not there. Says whether it ran.
+   */
+  private analyzeData(): boolean {
+    const [b, r] = [this.screen.get("base"), this.screen.get("branch")];
+    // What waits for base's second open is no value of the branch's yet: no root grows from it.
+    const diff = this.notWaiting(this.screen.diff);
+    // Compared as it is on two addresses (`syncApart`): no two windows of one page, no roots to look for.
+    if (b && r && b.path !== r.path && diff.state === "normal") this.analyzedHere = true;
+    if (!b || !r || b.path !== r.path || diff.state !== "normal" || !this.facts.current) {
+      return false;
+    }
+    const [fb, fr] = [this.facts.get("base"), this.facts.get("branch")];
+    if (fb.front?.seq !== b.seq || fr.front?.seq !== r.seq) return false;
+    // A step was done in one
+    // version only — what the versions show and fetch since is not the same situation, and its answers
+    // are not compared. No root is looked for: the items found before it stay as they were (off screen).
+    if (this.facts.oneVersion()) {
+      this.list.uncompared();
+      if (r.path === this.state.path) this.analyzedHere = true;
+      return true;
+    }
+    // The same comparison, facts and branch map give the same roots: only the list is told again. What waits for the
+    // second open and what it called noise leave the diff with no new comparison: the items tell.
+    const items = diff.items.map((i) => i.id).join("␞");
+    const input = `${this.screen.revision}␟${this.facts.revision}␟${this.filesRevision}␟${this.app}␟${items}`;
+    if (this.analyzed?.input !== input) {
+      const app = this.pageApp();
+      const [vb, vr] = [
+        { snapshot: b, facts: fb },
+        { snapshot: r, facts: fr },
+      ];
+      this.analyzed = {
+        input,
+        found: compareVersions(vb, vr, { page: r.path, diff, files: this.files ?? [], app }).map(
+          (f) =>
+            // No map yet: a root without a place is still being looked for — no verdict about it.
+            this.files === null && !f.root.code
+              ? { ...f, root: { ...f.root, noCode: LOCATING } }
+              : f,
+        ),
+        network: orderOfNetwork(diff, vb, vr, r.path),
+      };
+    }
+    const { found, network } = this.analyzed;
+    const both = this.screen.anchorsOfBoth();
+    const keysOf = (at: NodePair) =>
+      SIDES.flatMap((side) => {
+        const i = at[side];
+        return i !== undefined && both ? [effectKey(side, anchorKey(both[side].anchorOf(i)))] : [];
+      });
+    // What the branch's probe saw move with a data file is the file's root here (items no other root holds).
+    const files = fileFound(
+      this.dataOf(r.path, this.journal.trail().signature),
+      r.path,
+      diff,
+      keysOf,
+      found,
+    );
+    const put = this.list.putData(files.length ? [...found, ...files] : found, keysOf, network);
+    // Snapshots of the page the person has just left say nothing about the page they are on.
+    if (put && r.path === this.state.path) {
+      this.analyzedHere = true;
+      if (!this.state.checked.includes(r.path))
+        this.patch({ checked: [...this.state.checked, r.path] });
+    }
+    return true;
+  }
+
+  /**
+   * The list's entries, selection and lens into the state the screen reads. The list keeps an entry's selection (it
+   * moves to a root, it goes with its entry); a task's is the state's own — the list has none while a task is picked.
+   */
+  private syncList() {
+    this.syncWaiting();
+    // The group in the lens follows the list — its members, its pattern, their frames; gone — the lens goes.
+    const lensGroup = this.groupView();
+    if (this.list.lens?.kind === "group" && !lensGroup) this.list.closeLens();
+    const { selected } = this.list;
+    const subject = this.list.lens;
+    const { shown: entries, held } = this.diverged.split(this.list.entries);
+    const was = this.state.selection;
+    const selection: Selection | null =
+      selected === null
+        ? was?.kind === "task"
+          ? was
+          : null
+        : was?.kind === "entry" && was.uid === selected
+          ? was
+          : { kind: "entry", uid: selected };
+    this.patch({
+      entries,
+      selection,
+      lens: liveElement(subject),
+      diverged: this.diverged.view(held),
+    });
+    // The steps' trees change with a step's finds or a decision, not with every word of the agents.
+    const consequences = this.diverged.views(this.list.entries, this.reviewRound);
+    if (JSON.stringify(consequences) !== JSON.stringify(this.state.consequences))
+      this.patch({ consequences });
+    // The list syncs on every word of the agents: the screen hears of the lens only when it changed (a group's view — its
+    // members' frames — only while a group is in the lens).
+    const lensPatch: Partial<SessionState> = {};
+    if (!sameSubject(subject, this.state.lensSubject)) lensPatch.lensSubject = subject;
+    if (
+      (lensGroup || this.state.lensGroup) &&
+      JSON.stringify(lensGroup) !== JSON.stringify(this.state.lensGroup)
+    )
+      lensPatch.lensGroup = lensGroup;
+    if (Object.keys(lensPatch).length) this.patch(lensPatch);
+  }
+
+  /**
+   * Where each line of the group's pattern stands in its exemplar, in one
+   * version — the box round the nodes the exemplar's own line of that shape is about, relative to the exemplar's; a line
+   * the exemplar does not say has none (a member's own). None while `uid` is not the exemplar of the group in the lens.
+   */
+  private patternIn(
+    uid: string | null,
+    side: Side,
+    nodes: readonly SnapNode[],
+    at: number,
+  ): Record<string, Rect> {
+    const view = this.state.lensGroup;
+    const entry = uid && view?.exemplar === uid ? this.list.get(uid) : undefined;
+    const box = nodes[at]?.rect;
+    if (!view || !entry || !box) return {};
+    const own = explainOf(entry);
+    const out: Record<string, Rect> = {};
+    view.lines.forEach((line, k) => {
+      const at = own.find((l) => l.shape === line.shape)?.at?.[side] ?? [];
+      const u = unionOf(at.flatMap((i) => nodes[i]?.rect ?? []));
+      if (u) out[`line:${k}`] = { ...u, x: u.x - box.x, y: u.y - box.y };
+    });
+    return out;
+  }
+
+  /** The items of the group in the lens that are on the page now. */
+  private memberItems(): DiffItem[] {
+    return (this.state.lensGroup?.members ?? []).flatMap((uid) => this.list.liveItem(uid) ?? []);
+  }
+
+  /** The group in the lens as the screen holds it, from the list and the snapshots now; null — no group, or none of it live. */
+  private groupView(): GroupLensView | null {
+    const open = this.list.lens;
+    if (open?.kind !== "group") return null;
+    const entries = this.list.entries;
+    const group = groupByKey(entries, open.key);
+    const members = group ? liveMembers(group, entries) : [];
+    if (!group || !members.length) return null;
+    return {
+      key: group.key,
+      shape: open.shape,
+      title: groupTitle(group, entries),
+      members: members.map((e) => e.uid),
+      big: members.some((e) => e.uid === open.big) ? open.big : null,
+      exemplar: open.shape === "exemplar" ? exemplarOf(members) : null,
+      lines: patternLines(members),
+      frames: groupFrames(members, {
+        base: this.screen.get("base"),
+        branch: this.screen.get("branch"),
+      }),
+    };
+  }
+
+  /**
+   * The one setter of the selection: an entry, a task, or none — the other kind goes with it. The selected
+   * entry is the subject of the check (`compare/highlight.ts`), so a change of it repaints the marks — the commands.
+   */
+  private choose(selection: Selection | null): Command[] {
+    const was = this.list.selected;
+    this.list.select(selection?.kind === "entry" ? selection.uid : null);
+    if (selection?.kind !== "entry") this.patch({ selection });
+    this.syncList();
+    return this.list.selected === was ? [] : this.paint();
+  }
+
+  /**
+   * The group the panel points at (`compare/highlight.ts`); null — none. A chosen group (not only
+   * under the pointer): both versions bring its first live member on screen to the middle, bare — no spotlight, no
+   * callout: the page is the group's, not one item's.
+   */
+  pointGroup(point: PointedGroup | null): Command[] {
+    const next = point?.uids.length ? point : null;
+    if (samePoint(next, this.groupPointed)) return [];
+    this.groupPointed = next;
+    // Let go: the chip pointed at went with the card.
+    if (!next) this.memberLit = null;
+    const out = this.paint();
+    const first = point?.chosen ? point.uids.find((uid) => this.list.liveItem(uid)) : undefined;
+    const item = first ? this.list.liveItem(first) : null;
+    if (!item) return out;
+    for (const side of SIDES) {
+      const s = this.screen.get(side);
+      const at = this.screen.nodeOf(item, side);
+      if (!s || !at) continue;
+      out.push({
+        side,
+        msg: {
+          type: "focus",
+          seq: s.seq,
+          i: at.i,
+          align: "center",
+          decor: { kind: "entry", spotlight: false, callout: null, decide: false },
+        },
+      });
+    }
+    return out;
+  }
+
+  /** The member of the pointed group whose chip the pointer is on — lit on the page; null — none. */
+  pointMember(uid: string | null): Command[] {
+    if (uid === this.memberLit) return [];
+    this.memberLit = uid;
+    return this.paint();
+  }
+
+  /**
+   * The entries the panel's tab does not list (`offTab`): their marks leave the page; [] — the tab lists all. `round` —
+   * under the «Round N» tab, what the round brought to each listed item: said at its number on the page.
+   */
+  hideOffTab(uids: readonly string[], round: Readonly<Record<string, RoundKind>> = {}): Command[] {
+    const next = new Set(uids);
+    const tags = Object.entries(round);
+    const sameTags =
+      tags.length === this.roundTags.size && tags.every(([u, k]) => this.roundTags.get(u) === k);
+    if (sameTags && next.size === this.offTab.size && uids.every((u) => this.offTab.has(u)))
+      return [];
+    this.offTab = next;
+    this.roundTags = new Map(tags);
+    // The tab lists nothing now (every decision taken): what was selected has no row to stand for — its frame, spotlight and
+    // callout go with it, as an accepted item's frame goes with its row.
+    if (this.tabListsNothing() && this.list.selected) return this.select(null);
+    return this.paint();
+  }
+
+  /**
+   * The panel's tab lists no entry at all («Decide» with every decision taken) — the page then draws no
+   * subject: not the selected item (the exception of `offTab`), not a group pointed at. A lens open is the person's own look
+   * at an element: it stays.
+   */
+  private tabListsNothing(): boolean {
+    const { entries } = this.list;
+    return !this.list.lens && entries.length > 0 && entries.every((e) => this.offTab.has(e.uid));
+  }
+
+  /** The person's pointer on the block of values base says differently on another open: their elements are framed. */
+  pointNoise(on: boolean): Command[] {
+    this.noisePointed = on;
+    return this.paint();
+  }
+
+  /** What each agent draws: the mirror marks, unless hidden or the page is special. */
+  private paint(): Command[] {
+    const { diff, highlight, autoHidden } = this.state;
+    const listed = this.listed();
+    const visible = highlight && listed && !autoHidden;
+    const nothingListed = this.tabListsNothing();
+    // What waits for base's second open is not painted yet: it comes with its item, or not at all.
+    const marks = listed
+      ? marksFor(this.notWaiting(diff), this.screen.get("base"), this.screen.get("branch"))
+      : null;
+    if (marks && this.noisePointed) {
+      for (const side of SIDES) {
+        const framed = this.state.pageNoise.flatMap((n) => n.nodes[side] ?? []);
+        for (const i of framed)
+          marks[side].marks.push({ i, kind: "changed", style: "outline", data: "noise" });
+      }
+    }
+    // Each live entry's number in the list and the person's verdict, at its own element.
+    if (marks) {
+      const { shown: entries, held } = this.diverged.split(this.list.entries);
+      // An element under a data root is drawn as the root's echo, not on its own. What was found while the
+      // versions diverged compares two different states: not drawn.
+      // An entry the panel's tab does not list is not drawn either (`offTab`), unless it is the one selected.
+      const off = (e: Entry) =>
+        this.offTab.has(e.uid) && (nothingListed || e.uid !== this.list.selected);
+      for (const side of SIDES) {
+        const under = new Set(
+          [...entries, ...held].flatMap((e) =>
+            isElement(e) && e.live && (isUnder(e) || held.includes(e) || off(e))
+              ? nodesOf(e.item, side)
+              : [],
+          ),
+        );
+        marks[side].marks = marks[side].marks.filter((m) => !under.has(m.i));
+      }
+      // The numbers of the panel: the screen's order, a task's changes under it.
+      const order = screenEntries(entries, this.state.tasks, this.app);
+      const numbered = (e: ElementEntry, n: number | undefined, v?: object) => {
+        for (const side of SIDES) {
+          const i = e.item[side];
+          for (const m of marks[side].marks) {
+            if (m.i === i) Object.assign(m, n === undefined ? {} : { n }, v);
+          }
+        }
+      };
+      order.forEach((e, k) => {
+        // Off the tab: not drawn, its number kept — the marks of the others say the panel's numbers still.
+        if (off(e)) return;
+        const tag = this.roundTags.get(e.uid);
+        const v = tag
+          ? { ...this.verdicts.get(e.uid), ...roundLook(tag) }
+          : this.verdicts.get(e.uid);
+        if (e.kind === "data" && e.live && e.marks) {
+          for (const side of SIDES) {
+            dataMarks(marks[side].marks, e.marks, side, { n: k + 1, ...v });
+            this.objectionMarks(marks[side].marks, e, side);
+          }
+          return;
+        }
+        if (isElement(e) && e.live) numbered(e, k + 1, v);
+      });
+      // The numbers waiting for their data item carry the number of its row.
+      // The data item they stand under, or the row of a data item still to be found.
+      for (const e of entries) {
+        if (!isChecking(e) || order.includes(e)) continue;
+        numbered(e, waitingRow(order, e));
+      }
+    }
+    // One subject of the check — the selected item, else the group pointed at (`compare/highlight.ts`).
+    // A tab that lists nothing has no subject on the page (`tabListsNothing`).
+    const picked = nothingListed ? undefined : this.list.get(this.list.selected);
+    const subject = subjectOf(
+      picked ? { uid: picked.uid, label: picked.label, detail: picked.detail } : null,
+      nothingListed ? null : this.groupPointed,
+      this.memberLit,
+    );
+    const held = this.list.lens;
+    const lens = this.list.liveItem(liveElement(held));
+    // A group's frames are about its members, as an element's lens is about the element.
+    const members = held?.kind === "group" && held.shape === "frames" ? this.memberItems() : null;
+    const inLens = members ?? (lens ? [lens] : null);
+    const has = marks
+      ? dressMarks(
+          { base: marks.base.marks, branch: marks.branch.marks },
+          subject,
+          this.list.entries,
+        )
+      : { base: false, branch: false };
+    if (marks) {
+      // The selected element's ghost of base over the branch — where it and its parts stood.
+      const [base, branch] = [this.screen.get("base"), this.screen.get("branch")];
+      if (picked && isElement(picked) && picked.live && base && branch)
+        marks.branch.marks.push(
+          ...ghostMarks(picked.item, base, branch, new Map(diff.pairs), { below: !lens }),
+        );
+      // The lens is about its element only — no «below», no other item's mark (`lensPaint`).
+      if (inLens) for (const side of SIDES) marks[side] = lensPaint(marks[side], inLens, side);
+    }
+    return SIDES.flatMap((side): Command[] => {
+      const s = this.screen.get(side);
+      if (!s) return [];
+      const note = marks && visible && !inLens ? subjectNote(subject, side, has) : null;
+      return [
+        {
+          side,
+          msg: {
+            type: "highlight",
+            seq: s.seq,
+            visible,
+            marks: marks?.[side].marks ?? [],
+            seams: marks?.[side].seams ?? [],
+            ...(note ? { note } : {}),
+            ...(highlight ? {} : { off: true as const }),
+          },
+        },
+      ];
+    });
+  }
+
+  /**
+   * The echo element of an Effect with an open objection carries it — found by the
+   * Effect's anchor keys, as the root keeps them.
+   */
+  private objectionMarks(marks: Mark[], e: DataEntry, side: Side): void {
+    const open = this.objections.get(e.uid);
+    const both = open && this.screen.anchorsOfBoth();
+    if (!open || !both) return;
+    for (const m of marks) {
+      if (m.data !== "echo") continue;
+      const key = effectKey(side, anchorKey(both[side].anchorOf(m.i)));
+      const o = open.find((x) => x.objection.effect.keys.includes(key));
+      if (!o) continue;
+      const { label, value } = o.objection.effect;
+      m.objection = {
+        label,
+        ...(value ? { value: { base: value.base, branch: value.branch } } : {}),
+        root: e.root.label,
+        agent: o.agent,
+      };
+    }
+  }
+
+  // ---------- focus ----------
+
+  /**
+   * «Add task → Create task» on branch, «becomes: Create task» on base; a reworked element — its lines, one per row, as its
+   * card says them.
+   */
+  private callout(item: DiffItem, side: Side): string | null {
+    if (item.kind === "reworked" && item.explain?.length) return explainDetail(item.explain, "\n");
+    const t = item.changes.find((c) => c.field === "text");
+    if (!t || item.kind !== "changed") return null;
+    return side === "branch"
+      ? `${t.before || "∅"} → ${t.after || "∅"}`
+      : `becomes: ${t.after || "∅"}`;
+  }
+
+  /**
+   * Both versions scroll the element to the middle of the frame. As the selection it gets its spotlight, callout and
+   * buttons; in the lens it is centred bare — the dimmed page round it shows above
+   * the band, and nothing on the site covers the element in the crop.
+   */
+  private focus(uid: string | null, as: "selection" | "lens"): Command[] {
+    const lens = as === "lens";
+    const item = this.list.liveItem(uid);
+    // A data item's card is its row — the page only dims round the root's element;
+    // an element's card there would name the element's diff, not the root.
+    const entry = this.list.entries.find((e) => e.uid === uid);
+    const card = entry?.kind !== "data";
+    // A text item's lens rings the changed words in each version.
+    const words = lens && item ? textMarksOf(item) : null;
+    const out: Command[] = [];
+    for (const side of SIDES) {
+      const s = this.screen.get(side);
+      // The selection focuses an added element's nearest matched neighbour on base (and a removed one's in the branch); the
+      // lens does not: a version without the element shows an empty crop that says so.
+      const near = item ? this.screen.nodeOf(item, side) : null;
+      const at = lens && !near?.exact ? null : near;
+      if (lens) this.lensAsked[side] = s && item && at ? at.i : null;
+      if (!s || !item || !at) {
+        out.push({ side, msg: { type: "blur" } });
+        if (lens)
+          this.patch({
+            lensRects: { ...this.state.lensRects, [side]: null },
+            lensKids: { ...this.state.lensKids, [side]: {} },
+            lensWords: { ...this.state.lensWords, [side]: [] },
+          });
+        continue;
+      }
+      // Where each change inside is in the element, as this snapshot has them (the element itself — only).
+      // The exemplar of a group's lens — also where each line of the group's pattern is in it (`line:<k>`).
+      if (lens)
+        this.patch({
+          lensKids: {
+            ...this.state.lensKids,
+            [side]: at.exact
+              ? {
+                  ...kidsIn(item, side, s.nodes, at.i),
+                  ...this.patternIn(uid, side, s.nodes, at.i),
+                }
+              : {},
+          },
+        });
+      const dressed = !lens && at.exact;
+      out.push({
+        side,
+        msg: {
+          type: "focus",
+          seq: s.seq,
+          i: at.i,
+          align: "center",
+          ...(lens && at.exact && words ? { text: words[side] } : {}),
+          decor: {
+            kind: "entry",
+            spotlight: dressed,
+            // The lens shows the element itself; a callout would only cover the crop.
+            callout: card && dressed ? (this.callout(item, side) ?? item.label) : null,
+            decide: card && dressed,
+            ...(card
+              ? {
+                  card: {
+                    kind: item.kind,
+                    // Of the screen's numbered rows (rows.ts): not an entry under a data root, nor one of a
+                    // state the person left.
+                    of: screenEntries(this.shown(), this.state.tasks, this.app).length,
+                    more: item.repeat ? item.repeat.count - 1 : 0,
+                  },
+                }
+              : {}),
+          },
+        },
+      });
+    }
+    // An item that is itself resized or shifted — the branch crop draws its own dimension lines.
+    if (lens) {
+      const [base, branch] = [this.screen.get("base"), this.screen.get("branch")];
+      const self =
+        item && isGeometryKind(item.kind) && base && branch
+          ? selfBoxes(item, base, branch, new Map(this.state.diff.pairs))
+          : null;
+      this.patch({ lensSelf: self });
+    }
+    return out;
+  }
+
+  // ---------- the person ----------
+
+  setTop(top: Side): Command[] {
+    if (top === this.state.top) return [];
+    this.patch({ top, autoHidden: true });
+    return this.paint();
+  }
+
+  toggleTop(): Command[] {
+    return this.setTop(other(this.state.top));
+  }
+
+  /** The controller's timer, AUTO_HIDE_MS after a switch. */
+  showMarks(): Command[] {
+    if (!this.state.autoHidden) return [];
+    this.patch({ autoHidden: false });
+    return this.paint();
+  }
+
+  toggleHighlight(): Command[] {
+    this.patch({ highlight: !this.state.highlight });
+    return this.paint();
+  }
+
+  /**
+   * The entry is of another web app of the pair than the one on screen: its way is walked there (`setApp`, then
+   * `select`) — here its address is another page, or none. Null — it is this app's, or shown already.
+   */
+  elsewhere(uid: string | null): { app: string; path: string } | null {
+    const e = this.list.get(uid);
+    if (!e?.app || !this.app || e.app === this.app || onScreen(e)) return null;
+    const first = e.route?.steps[0]?.step;
+    return { app: e.app, path: first?.type === "goto" ? first.path : e.page };
+  }
+
+  /**
+   * A live entry is focused right away. One that is not on screen is reached first: its route
+   * plays in both versions (by address where it can), then it is focused.
+   */
+  select(uid: string | null): Command[] {
+    // What the lens shows and what is selected are one. A member of the group in the lens
+    // goes into it; anything else — another item, none — closes the lens: the crops must never centre the selection while
+    // the head still names what the lens held («element not in this version» after a click
+    // on the group's card, the group's lens left over item 10).
+    const held = this.list.lens;
+    if (held?.kind === "group" && uid !== null && this.state.lensGroup?.members.includes(uid)) {
+      const into = this.pickInGroupLens(uid);
+      if (into.length || liveElement(held) === uid) return into;
+    }
+    const closed = held !== null && uid !== liveElement(held);
+    if (closed) {
+      this.list.closeLens();
+      this.patch(LENS_CLEARED);
+    }
+    let painted = this.choose(asEntry(uid));
+    // The selection may be the same (the lens's own element): the marks still go from the lens's to the page's.
+    if (closed && !painted.length) {
+      this.syncList();
+      painted = this.paint();
+    }
+    const e = this.list.get(uid);
+    if (!e || onScreen(e) || !e.route) {
+      return [...painted, ...this.focus(uid, liveElement(this.list.lens) ? "lens" : "selection")];
+    }
+    const blur = SIDES.map((side): Command => ({ side, msg: { type: "blur" } }));
+    return [...painted, ...blur, ...this.afterReplay(this.replay.toEntry(e.uid, e.route))];
+  }
+
+  /**
+   * The person picked a task (null — none). The entry selection goes; the task's element gets a dashed
+   * frame, its pin and its card in each version where it is on screen (scrolled to) — on branch at its pair, so
+   * switching versions keeps the frame on the same element. No element on screen: only the row is selected. Its
+   * page not on screen: the page is opened, and the frame goes up once base finds the element there.
+   */
+  selectTask(uid: string | null): Command[] {
+    this.list.openLens(null);
+    const painted = this.choose(this.tasks.has(uid) ? asTask(uid) : null);
+    // Its page not on screen: open it, as an entry of another page is gone to.
+    const path = uid ? this.tasks.pageOf(uid) : undefined;
+    const away =
+      path && path !== this.state.path
+        ? this.playScenarios([{ name: `Open ${path}`, start: path, steps: [] }], "all")
+        : [];
+    this.patch(LENS_CLEARED);
+    return [...painted, ...away, ...this.focusTask()];
+  }
+
+  /** The selected task's frame, pin and card in each version where its element is on screen. */
+  private focusTask(): Command[] {
+    const uid = pickedTask(this.state.selection);
+    const task = uid ? this.tasks.card(uid, (u) => this.list.get(u)) : null;
+    return SIDES.map((side): Command => {
+      const s = this.screen.get(side);
+      const i = uid ? this.tasks.nodeOf(uid, side) : null;
+      if (!s || !task || i === null) return { side, msg: { type: "blur" } };
+      return {
+        side,
+        msg: { type: "focus", seq: s.seq, i, align: "center", decor: { kind: "task", task } },
+      };
+    });
+  }
+
+  /**
+   * Another state of a page — its tab `tab`
+   * pressed in both versions on `path`, opened first when the versions stand elsewhere. Walked as a route is: the
+   * steps go into the journal and border the data windows; the run's status is at `uid` (the card that asked).
+   */
+  openTab(uid: string, path: string, tab: string): Command[] {
+    const press: Step = { type: "click", target: { role: "tab", text: tab } };
+    const here = this.screen.get(this.leader())?.path ?? this.state.path;
+    const steps = [...(here === path ? [] : [gotoStep(path)]), { step: press, urlAfter: "" }];
+    return this.afterReplay(this.replay.toEntry(uid, { steps }));
+  }
+
+  /** «Drop» / «Drop all» under «Earlier states»: those entries of states the person left go, here and in the review. */
+  dropLeft(uids: readonly string[]): Command[] {
+    this.list.dropLeft(new Set(uids));
+    this.syncList();
+    return this.paint();
+  }
+
+  /** «Stay here»: forget the stopped route's message, the versions stay where they are. */
+  dismissRoute(uid: string): Command[] {
+    this.replay.dismiss(uid);
+    return this.afterReplay([]);
+  }
+
+  /** Stop whatever runs; the entry it was going to loses its progress line. */
+  stopRun(): Command[] {
+    return this.afterReplay(this.replay.stop());
+  }
+
+  /** The replay's view into the state, when it changed. */
+  private afterReplay(cmds: Command[]): Command[] {
+    const { run, queueView: scenarios } = this.replay;
+    if (run !== this.state.run || scenarios !== this.state.scenarios) {
+      this.patch({ run, scenarios });
+    }
+    this.syncLeft();
+    // A run began a step, both versions did it (the list looked at `walked`, the frames not yet), or it
+    // ended without that (a stop, the person took over).
+    return [...cmds, ...this.holdMoved()];
+  }
+
+  /** Where the app took the versions from — a stopped goto's, else the journal's. */
+  private syncLeft() {
+    const status = this.state.run?.status;
+    const left = (status?.state === "stopped" && status.away) || this.journal.bounced();
+    const was = this.state.left;
+    if (left?.from !== was?.from || left?.to !== was?.to) this.patch({ left });
+  }
+
+  /** The numbers waited CHECKING_MAX_MS for their data item — items of their own now. */
+  private waitedLong(): Command[] {
+    if (this.waitingSince === null || this.now() - this.waitingSince < CHECKING_MAX_MS) return [];
+    this.waitedOut = true;
+    this.syncList();
+    return this.paint();
+  }
+
+  /** The controller's clock (a few times a second): timeouts of runs and landings. */
+  poll(): Command[] {
+    this.observation.tick(this.now(), {
+      base: this.screen.get("base")?.path ?? null,
+      branch: this.screen.get("branch")?.path ?? null,
+    });
+    this.reading.tick();
+    return [
+      ...this.waitedLong(),
+      ...this.holdMoved(),
+      ...this.afterReplay(this.replay.poll()),
+      ...this.syncApart(),
+      ...this.syncLook(),
+    ];
+  }
+
+  toggleMirror(): Command[] {
+    this.patch({ mirror: !this.state.mirror });
+    if (this.state.mirror) return [];
+    // Each version goes on by itself; its next hover or focus stays there, and is no item.
+    this.repeats.stopped();
+    return [...SIDES.flatMap((side) => [ghostOff(side), caretOff(side)]), ...this.repeatsMoved()];
+  }
+
+  // ---------- scenarios (the file layer is src/scenarios) ----------
+
+  /** Play scenarios one after another; the summary comes in state.scenarios at the end. */
+  playScenarios(items: PlayItem[], mode: "all" | "step"): Command[] {
+    return this.afterReplay(this.replay.playScenarios(items, mode));
+  }
+
+  /** Step mode: the next step; `rest` — run the remaining ones without pausing. */
+  nextStep(rest = false): Command[] {
+    return this.afterReplay(this.replay.next(rest));
+  }
+
+  /** Step mode: play on through the trail step `target` and pause after it. */
+  stepTo(target: number): Command[] {
+    return this.afterReplay(this.replay.nextUntil(target));
+  }
+
+  startRecording() {
+    this.recorded = { start: this.journal.address(), since: this.now(), mark: this.journal.mark() };
+    this.patch({ recording: { since: this.recorded.since, steps: 0 } });
+  }
+
+  /** The recorded steps from where recording began; null if nothing was recording. */
+  stopRecording(): { start: string; steps: Step[]; unstable: string[] } | null {
+    const r = this.recorded;
+    this.recorded = null;
+    this.patch({ recording: null });
+    if (!r) return null;
+    const trail = this.journal.since(r.mark);
+    return {
+      start: r.start,
+      steps: trail.map((t) => t.step),
+      unstable: trail.flatMap((t) => (t.unstable ? [t.unstable] : [])),
+    };
+  }
+
+  /** The row `d` away from the selection: what `step` goes to; null — none. */
+  stepTarget(d: 1 | -1): Selection | null {
+    const rows = screenRows(this.shown(), this.state.tasks, this.app);
+    const next = stepRow(rows, this.state.selection, d);
+    return next ? rowSelection(next) : null;
+  }
+
+  /**
+   * J / K: the row `d` steps away from the selection — an entry or a task — in the screen's order, wrapping
+   * around.
+   */
+  step(d: 1 | -1): Command[] {
+    const next = this.stepTarget(d);
+    if (!next) return [];
+    const { kind, uid } = next;
+    return kind === "task" ? this.selectTask(uid) : this.select(uid);
+  }
+
+  openLens(uid: string | null): Command[] {
+    // An entry in the lens is the selection (EntryList.openLens selects it): no task stays selected with it.
+    this.list.openLens(uid);
+    return this.lensOpened();
+  }
+
+  /**
+   * The lens of a group (`key`; null — close the lens): shown as a block of its members (A), its
+   * first member large (B — that member is the lens's element, `pickInGroupLens` another), or frames (C, no live crop).
+   * A group with no lens opens nothing.
+   */
+  openGroupLens(key: string | null): Command[] {
+    if (key === null) return this.openLens(null);
+    const entries = this.list.entries;
+    const group = groupByKey(entries, key);
+    const shape = group ? groupLensShape(group, entries) : null;
+    if (!group || !shape) return [];
+    // The exemplar is the lens's element and the selection; frames are the group's — none.
+    const big = shape === "exemplar" ? exemplarOf(liveMembers(group, entries)) : null;
+    this.list.openGroupLens(key, shape, big);
+    return this.lensOpened();
+  }
+
+  /** The member of the group in the lens shown large — its tile, its chip, J / K, ‹ ›; the exemplar — back. */
+  pickInGroupLens(uid: string): Command[] {
+    if (!this.state.lensGroup?.members.includes(uid) || !this.list.pickMember(uid)) return [];
+    return this.lensOpened();
+  }
+
+  /** The lens opened, closed or changed what it holds: its rects anew, the marks, the agents' focus. */
+  private lensOpened(): Command[] {
+    this.patch(LENS_CLEARED);
+    this.syncList();
+    return [...this.paint(), ...this.lensFocus()];
+  }
+
+  /** What the agents centre for the lens: its element (a group's member shown large), nothing for frames; no lens — the selection. */
+  private lensFocus(): Command[] {
+    const subject = this.list.lens;
+    const element = liveElement(subject);
+    if (element) return this.focus(element, "lens");
+    return subject ? [] : this.focus(this.list.selected, "selection");
+  }
+
+  /**
+   * The screen's frames resized (the view, the sidebar, the window — stage.tsx): the agents measure the element in the
+   * lens again (the same `focus`), and the crops keep the rects they have until the answer comes — no «not in this
+   * version» in between, the selection and the lens's row stay. No live lens — nothing to measure.
+   */
+  measureLens(): Command[] {
+    return showsLive(this.list.lens) ? this.lensFocus() : [];
+  }
+
+  setShowAll(showAll: boolean): Command[] {
+    this.patch({ showAll });
+    this.refreshList();
+    // A rewritten page shown in full is compared element by element: its tasks are looked for now.
+    return [...this.linkTasks(), ...this.paint()];
+  }
+
+  retryLogin(): Command[] {
+    return SIDES.filter((s) => this.state.login[s] === "failed").map((side) => ({
+      side,
+      msg: { type: "login-retry" },
+    }));
+  }
+
+  /**
+   * Another app of the pair (or the same one anew): new frames, nothing carried over. `app` — the
+   * web app they show.
+   */
+  reset(path: string, app: string | null) {
+    this.app = app;
+    this.screen.clear();
+    this.journal.reset(path, this.now());
+    // The holds of the frames that are gone go with them (`hold()`): the run, the catchup and its reason; a paused
+    // version stays paused — its service is still down.
+    this.replay.stop();
+    this.mirroring.clear();
+    this.diverged.forget();
+    this.catchup.clear();
+    this.repeats = new HoverRepeats();
+    this.screen.compareHovers(this.repeats.ready);
+    this.look.clear();
+    this.dataDeps.clear();
+    this.apart.forget();
+    this.along = null;
+    this.drawn = null;
+    this.observation.clear();
+    this.recorded = null;
+    this.list.clear(app);
+    this.unmeasuredActs.clear();
+    this.syncMirrorQueue();
+    this.patch({
+      unmeasured: 0,
+      tooLarge: [],
+      shapesCompared: [],
+      diff: emptyDiff(),
+      entries: [],
+      selection: null,
+      lens: null,
+      lensGroup: null,
+      lensSubject: null,
+      path,
+      ...LENS_CLEARED,
+      run: null,
+      recording: null,
+      links: NO_LINKS,
+      tabs: NO_TABS,
+      seen: this.seenBy.get(app ?? "") ?? [],
+      checked: [],
+      left: null,
+      held: false,
+      waiting: null,
+      diverged: null,
+      consequences: [],
+      look: null,
+      pageNoise: [],
+    });
+    // A cleared list is no removal: the sync forgets, the review's entries
+    // are back at once, not live, as after a load.
+    this.review.reset();
+    this.restoreReview();
+  }
+}
+
+/**
+ * The own-origin links of a snapshot, in the order of the page, each address once: the agent keeps
+ * an own link's `href` as path + search (text/normalize.ts normUrl), another origin's whole.
+ */
+export function linksOf(snap: Snapshot | null): ScreenLink[] {
+  const out = new Map<string, ScreenLink>();
+  for (const n of snap?.nodes ?? []) {
+    const path = n.attrs.href;
+    if (n.tag !== "a" || !path || !isOwnPath(path)) continue;
+    const text = (n.label ?? n.text).trim().slice(0, 60);
+    const had = out.get(path);
+    if (!had || (!had.text && text)) out.set(path, { path, text });
+  }
+  return [...out.values()];
+}
+
+/**
+ * The visible tabs of a snapshot (`role="tab"`), in the order of the page, each label once — what it
+ * says and whether it is selected (`aria-selected`, the agent's `state`).
+ */
+export function tabsOf(snap: Snapshot | null): ScreenTab[] {
+  const out = new Map<string, ScreenTab>();
+  for (const n of snap?.nodes ?? []) {
+    const label = (n.label || n.text).trim().slice(0, 60);
+    if (n.role !== "tab" || !n.visible || !label || out.has(label)) continue;
+    out.set(label, { label, selected: n.state?.["aria-selected"] === "true" });
+  }
+  return [...out.values()];
+}
+
+/** Links seen kept at most per app. */
+const MAX_SEEN = 300;
+
+/**
+ * `seen` with the links of `page` noted — each address once, its first words kept, but those to the
+ * page's own path (its states, not its name). The same array when nothing is new. Pure.
+ */
+export function noteLinks(seen: ScreenLink[], page: string, links: ScreenLink[]): ScreenLink[] {
+  const at = pathname(page);
+  const had = new Set(seen.map((l) => l.path));
+  const add: ScreenLink[] = [];
+  for (const l of links) {
+    const path = ownAddress(l.path);
+    const text = l.text.trim();
+    if (!text || path === null || pathname(path) === at || had.has(path)) continue;
+    if (seen.length + add.length >= MAX_SEEN) break;
+    had.add(path);
+    add.push({ path, text });
+  }
+  return add.length ? [...seen, ...add] : seen;
+}
+
+/** Where the branch's probe goes (`CompareSession.dataTarget`). */
+export interface DataTarget {
+  key: string;
+  start: string;
+  steps: Step[];
+  normal: Snapshot;
+}
+
+/** The key of a state of a page for the probe: the page and the in-memory state steps left it in (`Trail.signature`). */
+export const dataKey = (page: string, signature: string): string => `${page}␟${signature}`;

@@ -1,0 +1,38 @@
+{
+  "description": "Twinfork: at the start of a session gives the agent the review block (data-testid, scenarios, `reply`) in a repository with .twinfork/config.yml and shows the session on «Branches» until it ends; after the agent's turn tells the model to open the review window (once per new branch commit). --no-install: the hook must not quietly download the twinfork package if the project lacks it, nor slow every Stop with a download; the package must be installed (a devDependency of the project, global, or npm link).",
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "npx --no-install twinfork adapter claude-code session-start",
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "npx --no-install twinfork adapter claude-code stop",
+            "timeout": 60
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "npx --no-install twinfork adapter claude-code session-end",
+            "timeout": 15
+          }
+        ]
+      }
+    ]
+  }
+}

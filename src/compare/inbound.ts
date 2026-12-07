@@ -1,0 +1,154 @@
+// What a message from a version's frame may make the portal do: one leaf for all of them. The
+// frame's document runs the branch's own code, which can post any message in the envelope (the
+// pair's hash and the proxy's origin are in its page): so nothing here is a decision, and no type
+// of it can carry one. A decision is born only of a trusted event in the
+// portal's own document. A new message of the agent gets its line in FRAME_MESSAGES first — ask
+// what happens when the branch's code sends it.
+import type { AgentMessage, DecisionKey, DownMessage, HotKey } from "./protocol.js";
+
+export type FrameIntent =
+  /** Files a document loaded on a page: data for the keeper, which keeps only what the proxy served. */
+  | { kind: "loaded"; path: string; urls: string[] }
+  /**
+   * Files of the React components a document drew on a page: the same. `passing` —
+   * drawn in a passing snapshot only (a hover).
+   */
+  | { kind: "drawn"; path: string; urls: string[]; passing?: true }
+  /** The proxy's own 502 page (no agent there): the version's server did not answer. */
+  | { kind: "down"; status: number; error: string }
+  /** A panel key pressed in the site: it moves around the screen. */
+  | { kind: "navigate"; key: NavKey }
+  /**
+   * A or C pressed in the site: the panel points at its button — no focus moved, nothing opened (the page never moves
+   * the focus to a decision button).
+   */
+  | { kind: "point"; key: DecisionKey }
+  /** What the frame saw and did: the session's to compare (src/compare/session.ts, onAgent). */
+  | { kind: "session"; msg: AgentMessage };
+
+type Route = "loaded" | "drawn" | "down" | "hotkey" | "session";
+
+/** Every message a frame sends, and where it goes. `down` is the proxy's error page's own line. */
+export const FRAME_MESSAGES: Record<AgentMessage["type"] | DownMessage["type"], Route> = {
+  hello: "session",
+  snapshot: "session",
+  // The branch's code can say it from its frame: the session has no case for it there, only base's unseen frame is heard.
+  look: "session",
+  // Only the branch's unseen probe frame is heard saying it (the controller routes it by the frame's window).
+  "data-look": "session",
+  modules: "loaded",
+  drawn: "drawn",
+  facts: "session",
+  origin: "session",
+  nav: "session",
+  scroll: "session",
+  hotkey: "hotkey",
+  login: "session",
+  focused: "session",
+  step: "session",
+  action: "session",
+  unrepeated: "session",
+  settled: "session",
+  performed: "session",
+  cursor: "session",
+  "cursor-out": "session",
+  caret: "session",
+  // The branch's code can say them: what they move is only whether a hover's snapshot is compared, and it can post any snapshot.
+  "caret-out": "session",
+  repeat: "session",
+  located: "session",
+  down: "down",
+};
+
+/** Keys forwarded from the site: the session's own toggles, the moves (the panel's, the folds'), A / C. */
+const KEYS = {
+  "toggle-side": "session",
+  "toggle-highlight": "session",
+  "toggle-mirror": "session",
+  panel: "navigate",
+  "move-panel": "navigate",
+  next: "navigate",
+  prev: "navigate",
+  "fold-sidebar": "navigate",
+  "fold-toolbar": "navigate",
+  focus: "navigate",
+  lens: "navigate",
+  accept: "point",
+  remark: "point",
+} as const satisfies Record<HotKey, "session" | "navigate" | "point">;
+
+/** The keys that only move around the screen: the item panel's, the folds' and the lens' — those `KEYS` sends to `navigate`. */
+export type NavKey = {
+  [K in keyof typeof KEYS]: (typeof KEYS)[K] extends "navigate" ? K : never;
+}[keyof typeof KEYS];
+
+const own = <T extends object>(table: T, key: unknown): key is keyof T =>
+  typeof key === "string" && Object.hasOwn(table, key);
+
+/**
+ * What a document that has gone may still be heard saying: what it did as it left. Not what it looked like:
+ * a snapshot of the page just left would stand over the next document's.
+ */
+const LAST_WORDS: ReadonlySet<string> = new Set<AgentMessage["type"]>([
+  "step",
+  "action",
+  "performed",
+  "nav",
+]);
+
+export const isLastWord = (type: string): boolean => LAST_WORDS.has(type);
+
+/** A message's `step` is a scenario's answer step (whatever message carries it: a step, an action, a repeat). */
+const isAnswerStep = (step: unknown): boolean =>
+  typeof step === "object" && step !== null && (step as { type?: unknown }).type === "answer";
+
+/**
+ * What the portal itself knows of where the person's keys go: `holdsFocus` — the frame the message comes from holds the
+ * portal's focus (`document.activeElement` is its iframe), the one frame a key of the person's can have been pressed in.
+ * `layerOpen` — a modal layer of the portal (a dialog, a sheet, a menu) is open: the person's
+ * keys belong to it, and a key a frame reports does nothing then, whatever holds the focus.
+ */
+export interface FrameFocus {
+  holdsFocus: boolean;
+  layerOpen: boolean;
+}
+
+/**
+ * What a frame's message (its envelope already checked) makes the portal do; null — nothing. A
+ * key counts only from the frame that holds the portal's focus — in the comment box, on a button of the panel or nowhere,
+ * the person's keys go to the portal itself, and «a key was pressed in me» is the page's own word.
+ */
+export function frameIntent(
+  data: { type: string } & Record<string, unknown>,
+  focus: FrameFocus,
+): FrameIntent | null {
+  const { type } = data;
+  if (!own(FRAME_MESSAGES, type)) return null;
+  const route = FRAME_MESSAGES[type];
+  switch (route) {
+    case "loaded":
+    case "drawn": {
+      const { path, urls } = data;
+      if (typeof path !== "string" || !Array.isArray(urls)) return null;
+      if (!urls.every((u): u is string => typeof u === "string")) return null;
+      if (route === "drawn" && data.passing === true)
+        return { kind: route, path, urls, passing: true };
+      return { kind: route, path, urls };
+    }
+    case "down":
+      return { kind: "down", status: Number(data.status), error: String(data.error) };
+    case "hotkey": {
+      const { key } = data;
+      if (!focus.holdsFocus || focus.layerOpen || !own(KEYS, key)) return null;
+      const to = KEYS[key];
+      if (to === "navigate") return { kind: "navigate", key: key as NavKey };
+      if (to === "point") return { kind: "point", key: key as DecisionKey };
+      return { kind: "session", msg: { type: "hotkey", key } };
+    }
+    default:
+      // An answer step is the scenario player's alone (it sets the pair's answer rules through the
+      // keeper). No agent records one; a frame saying it is the branch's code — repeated, it would set base's answers.
+      if (isAnswerStep(data.step)) return null;
+      return { kind: "session", msg: data as unknown as AgentMessage };
+  }
+}

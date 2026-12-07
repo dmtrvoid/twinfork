@@ -1,0 +1,183 @@
+// What the person saying something to an item does to a review, as a pure step: the keeper's store
+// (`ReviewStore.say`, which then writes the draft) and the portal's fixtures (a review in memory
+// the browser tests click through) both take it, so a fixture cannot drift from the store.
+import { isCriticalTest } from "../basetests/types.js";
+import { HttpError } from "../http-error.js";
+import { BASE_TESTS_WORDS } from "../text/basetests-words.js";
+import { fileWaitOf, rootsOf } from "./counting.js";
+import { partsOf, signatureOf } from "./signature.js";
+import { describeSubject } from "./subject.js";
+import { effectAt, isOut, liveId, objectionAt, objectionsOf } from "./thread.js";
+import type { Message, ReviewFile, ReviewItem, SayInput, Subject } from "./types.js";
+import { BRANCH_UID } from "./uid.js";
+
+/**
+ * A file whose changed lines some no item shows (counting.ts `unshown`), by the one rule of the count and the card
+ * (`fileWaitOf` with the round's Root causes): a file a root explains has no card, so a batch may take it.
+ */
+const unshownIn = (s: Subject, review: ReviewFile, round: number): boolean => {
+  if (s.kind !== "file") return false;
+  const roots = rootsOf(review.items, round);
+  return fileWaitOf(s, s.path, roots.files, roots.same) === "unshown";
+};
+
+/** The refusal of a batch that takes such a file. */
+const unshownInBatch = (label: string): string =>
+  `${label} has lines no item shows: it is accepted on its own, after a look — not with others`;
+
+/** `id` and `at` of the new message — the caller owns what is random and what is the clock. */
+export interface SayStamp {
+  id: string;
+  at: string;
+}
+
+/** The message `input` makes on the item `itemId`, and the review with it. Throws `HttpError`. */
+export function sayTo(
+  review: ReviewFile,
+  itemId: string,
+  input: SayInput,
+  stamp: SayStamp,
+  round: number,
+): { review: ReviewFile; message: Message } {
+  if (itemId === BRANCH_UID) return sayToBranch(review, input, stamp, round);
+  // An item joined into another (one change in the code) is said to as that one.
+  const id = liveId(review, itemId);
+  const item = review.items.find((i) => i.id === id);
+  if (!item) throw new HttpError(404, `No item “${itemId}” in the review`);
+  const base = { ...stamp, round, from: "person" as const };
+  let message: Message;
+  if (input.type === "objection") {
+    // The Effect as the root has it: the address may name it by its keys or by its label.
+    const effect = effectAt(review, item, input.effect);
+    if (typeof effect === "string") throw new HttpError(400, effect);
+    if (objectionAt(item, effect))
+      throw new HttpError(409, `“${effect.label}” already has an objection`);
+    const text = input.text?.trim();
+    message = { ...base, type: "objection", effect, ...(text ? { text } : {}) };
+  } else if (input.type === "withdraw") {
+    const objection = objectionsOf(item).find((o) => o.objection.id === input.re);
+    if (!objection) throw new HttpError(404, `No objection “${input.re}” on the item`);
+    if (!objection.open) throw new HttpError(409, "This objection is already withdrawn");
+    message = { ...base, type: "withdraw", re: input.re };
+  } else if (input.type === "remark" && input.re) {
+    // «Make it a fix» on a saved remark: the same message, changed in place (no second copy of the words in the thread).
+    const at = item.thread.findIndex((m) => m.id === input.re);
+    const old = item.thread[at];
+    if (old?.from !== "person" || old.type !== "remark")
+      throw new HttpError(404, `No comment “${input.re}” on the item`);
+    const { question: _question, ...rest } = old;
+    const fixed: Message = { ...rest, fix: true };
+    const thread = item.thread.map((m, i) => (i === at ? fixed : m));
+    return {
+      review: {
+        ...review,
+        items: review.items.map((i) => (i.id === id ? { ...item, thread } : i)),
+      },
+      message: fixed,
+    };
+  } else if (input.type === "remark") {
+    const text = input.text.trim();
+    if (!text) throw new HttpError(400, "A comment cannot be empty");
+    const group = input.group && { ...input.group, rule: input.group.rule.trim() };
+    if (group && !group.rule) throw new HttpError(400, "A group's rule cannot be empty");
+    message = {
+      ...base,
+      type: "remark",
+      text,
+      ...(input.question ? { question: true } : input.fix ? { fix: true } : {}),
+      ...(group ? { group } : {}),
+      // What the item is as the person speaks: a fix shows it struck out over what it is then.
+      was: describeSubject(item.subject).acceptedAs,
+    };
+  } else {
+    // A critical test item is taken one by one — whichever client sends a batch (`acceptCalls`).
+    if (input.type === "accept" && input.batch && isCriticalTest(item.subject))
+      throw new HttpError(409, BASE_TESTS_WORDS.criticalInBatch(item.subject.label));
+    // Lines no item shows are looked at, as code is — not accepted with others.
+    if (input.type === "accept" && input.batch && unshownIn(item.subject, review, round))
+      throw new HttpError(409, unshownInBatch(item.subject.label));
+    const note = input.note?.trim();
+    // An accept is signed with what is accepted: it holds while the item stays the same. One of a change inside
+    // (`part`) is signed with that change's content: it holds while the change stays the same.
+    const part = input.part ? partsOf(item.subject).find((p) => p.id === input.part) : undefined;
+    if (input.part && !part)
+      throw new HttpError(404, `No change “${input.part}” inside the item “${itemId}”`);
+    const signed =
+      input.type !== "accept"
+        ? {}
+        : part
+          ? { sig: part.content, was: part.label }
+          : { sig: signatureOf(item.subject), was: describeSubject(item.subject).acceptedAs };
+    message = {
+      ...base,
+      type: input.type,
+      ...(note ? { note } : {}),
+      ...signed,
+      ...onPart(input.part),
+    };
+  }
+  const next: ReviewItem = { ...item, thread: [...item.thread, message] };
+  return {
+    review: { ...review, items: review.items.map((i) => (i.id === id ? next : i)) },
+    message,
+  };
+}
+
+/**
+ * A comment on the whole branch is no item's — it is kept in `ReviewFile.branchNotes`, with the round
+ * it was made in. A remark, or the withdrawal of one (of this round's — an earlier round's holds
+ * nothing, the agent answered it with a commit): there is nothing on the branch to accept, object to or reply to.
+ */
+function sayToBranch(
+  review: ReviewFile,
+  input: SayInput,
+  stamp: SayStamp,
+  round: number,
+): { review: ReviewFile; message: Message } {
+  if (input.type === "withdraw") {
+    const note = review.branchNotes?.find((n) => n.id === input.re);
+    if (!note) throw new HttpError(404, `No comment “${input.re}” on the branch`);
+    if (note.withdrawn) throw new HttpError(409, "This comment is already withdrawn");
+    if (note.round !== round)
+      throw new HttpError(409, "This comment is of an earlier round: it holds nothing");
+    const branchNotes = review.branchNotes?.map((n) =>
+      n === note ? { ...n, withdrawn: { at: stamp.at, sent: isOut(review, note.at) } } : n,
+    );
+    return {
+      review: { ...review, branchNotes },
+      message: { ...stamp, round, from: "person", type: "withdraw", re: note.id },
+    };
+  }
+  if (input.type === "remark" && input.re) {
+    const note = review.branchNotes?.find((n) => n.id === input.re);
+    if (!note) throw new HttpError(404, `No comment “${input.re}” on the branch`);
+    const { question: _question, ...rest } = note;
+    const fixed = { ...rest, fix: true as const };
+    return {
+      review: {
+        ...review,
+        branchNotes: review.branchNotes?.map((n) => (n === note ? fixed : n)),
+      },
+      message: fixed,
+    };
+  }
+  if (input.type !== "remark")
+    throw new HttpError(
+      400,
+      "The whole branch takes comments only: there is nothing on it to accept or object to",
+    );
+  const text = input.text.trim();
+  if (!text) throw new HttpError(400, "A comment cannot be empty");
+  const message = {
+    ...stamp,
+    round,
+    from: "person" as const,
+    type: "remark" as const,
+    text,
+    ...(input.question ? { question: true as const } : input.fix ? { fix: true as const } : {}),
+  };
+  return { review: { ...review, branchNotes: [...(review.branchNotes ?? []), message] }, message };
+}
+
+/** The change inside the item a word is about (a row of the lens), when it is about one. */
+const onPart = (part: string | undefined) => (part ? { part } : {});

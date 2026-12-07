@@ -1,0 +1,331 @@
+// A step: the unit of mirrored actions, scenarios and routes to a change. One format for all
+// of them — a scenario file, a route attached to a list entry and a mirrored click are the
+// same steps, executed by the same engine in both versions.
+import type { Side } from "../types.js";
+import { type Anchor, anchorKey, anchorName, type Point } from "./anchor.js";
+
+/** Enter's outcome in the leading version (`Step` input, `enterDid`): a button's click, the form submitted, keys only. */
+export type EnterDid = { click: Anchor } | "submit" | "keys";
+
+export type Step =
+  /** Navigation by address: the start of a route and its URL shortcut. */
+  | { type: "goto"; path: string }
+  | {
+      type: "click";
+      target: Anchor;
+      at?: Point;
+      /**
+       * The click's number in a quick series, as the browser counts it in `detail`: 2 — the second click of a double-click
+       * (the page hears `dblclick` after it), 3 — of a triple one. Absent — a single click. The first click of the series
+       * is a step of its own: the page heard it as one (a desktop-like app may open a window on a double-click only).
+       */
+      count?: number;
+    }
+  /**
+   * The final value of a field, not keystrokes. Checkbox / radio: "true" | "false"; select:
+   * the option value. `enter` — then Enter in this field, in a form or not: the other version presses it there,
+   * and `enterDid` says what the browser made of it. `secret` — a password
+   * field: the value is never stored and the step cannot be replayed.
+   */
+  | {
+      type: "input";
+      target: Anchor;
+      /** The field's value once the page was done with it. */
+      value: string;
+      /**
+       * What was typed, when the page's own handler turned it into another `value` (a field that makes it capitals):
+       * each version answers it for itself, or the other one is handed the leader's answer and they always match.
+       */
+      typed?: string;
+      enter?: true;
+      /**
+       * What the leading version's browser did with that Enter: clicked this submit button, submitted the form with
+       * none, or nothing but the keys. The other version does the same, whatever its browser's own rules; absent (a
+       * step recorded before) — it follows HTML's implicit submission.
+       */
+      enterDid?: EnterDid;
+      secret?: true;
+      /** A list of several picks (`select multiple`): every option picked; `value` is the first of them, as the browser's. */
+      picked?: string[];
+    }
+  /**
+   * Scroll so the target's top is `offset` px below the top of what scrolls it — its scrolling
+   * container, else the viewport; null — the page top.
+   */
+  | { type: "scroll"; target: Anchor | null; offset: number }
+  /** Wait for the target to appear, or for `ms`. */
+  | { type: "wait"; target?: Anchor; ms?: number }
+  /**
+   * A key the page handles itself: Escape closes a dialog, arrows move in a menu, Tab moves the
+   * focus. `target` — the focused element; absent — the page. Typing is an input step, not keys.
+   */
+  | { type: "key"; key: StepKey; target?: Anchor; shift?: true }
+  /**
+   * Keys typed into an element whose text the page draws itself — an editable block, or a field the page keeps out of
+   * sight and draws elsewhere (an editor's input field): its value says nothing, so the other version is given the same
+   * keys there, in order, and its page does with them what it does.
+   */
+  | { type: "keys"; target: Anchor; keys: TypedKey[] }
+  /**
+   * The pointer pressed on the target at `at`, moved and let go over `to` at `toAt` — a drag the page does by its own
+   * pointer handlers (a slider, a clip on a timeline, a row moved in a list). The other version gets the same press, moves
+   * and release between its own two elements. A drag of the browser's (`draggable`) is not this: it is said, not repeated.
+   */
+  | { type: "drag"; target: Anchor; at?: Point; to: Anchor; toAt?: Point }
+  /**
+   * The answer of an API request — `method` (GET when absent) and a path template
+   * (`:name` or `*` for one segment) — set to a state alike in both versions by the pair's proxies,
+   * until the scenario ends or a step sets it `real` again. Path ALL_ANSWERS with `real` lifts every
+   * rule. Done by no element: each version's agent tells its proxy.
+   */
+  | { type: "answer"; method?: string; path: string; state: AnswerState | "real" };
+
+/**
+ * The states an answer step sets: an empty list, a server error, a long list.
+ * What each does to an answer is the proxy's (src/proxy/answers.ts).
+ */
+export const ANSWER_STATES = ["empty", "error", "many"] as const;
+export type AnswerState = (typeof ANSWER_STATES)[number];
+/** The path of an answer step that means every request: with `real`, every rule is lifted. */
+export const ALL_ANSWERS = "*";
+/** Every rule lifted: what a scenario that set one ends with in both versions. */
+export const LIFT_ANSWERS: Step = { type: "answer", path: ALL_ANSWERS, state: "real" };
+
+/** A state in the person's words: «empty», «500», «many rows». */
+const STATE_WORD: Record<AnswerState, string> = { empty: "empty", error: "500", many: "many rows" };
+
+/** Keys the engine carries over: what they do lives in the page's own handlers. */
+export const STEP_KEYS = [
+  "Escape",
+  "Tab",
+  "ArrowUp",
+  "ArrowDown",
+  "ArrowLeft",
+  "ArrowRight",
+] as const;
+export type StepKey = (typeof STEP_KEYS)[number];
+
+/** Keys that edit what the page draws itself (a `keys` step), besides the text typed. */
+export const EDIT_KEYS = [
+  "Backspace",
+  "Delete",
+  "Enter",
+  "Tab",
+  "ArrowUp",
+  "ArrowDown",
+  "ArrowLeft",
+  "ArrowRight",
+  "Home",
+  "End",
+] as const;
+export type EditKey = (typeof EDIT_KEYS)[number];
+
+/** One key of a `keys` step: the text it typed, or a key that edits (with Shift — it selects as it moves). */
+export type TypedKey = { text: string } | { key: EditKey; shift?: true };
+
+/** How an editing key is shown in the words of a step. */
+const EDIT_KEY_SIGN: Record<EditKey, string> = {
+  Backspace: "⌫",
+  Delete: "⌦",
+  Enter: "⏎",
+  Tab: "⇥",
+  ArrowUp: "↑",
+  ArrowDown: "↓",
+  ArrowLeft: "←",
+  ArrowRight: "→",
+  Home: "Home",
+  End: "End",
+};
+
+/** The keys of a `keys` step as one line: the text as typed, an editing key by its sign. */
+export const keysText = (keys: TypedKey[]): string =>
+  keys.map((k) => ("text" in k ? k.text : `${k.shift ? "⇧" : ""}${EDIT_KEY_SIGN[k.key]}`)).join("");
+
+/** What the engine does by the kind of a step — the policy of each kind, in one place. */
+export interface StepKind {
+  /**
+   * Changes nothing to accept: not repeated in the other version, it is only said («not
+   * mirrored») and holds no merge; alike targets are not checked before it is sent.
+   */
+  soft: boolean;
+  /** Without a target: what has the focus ("focus"), the page top ("top"), a pause ("pause"). */
+  untargeted: "focus" | "top" | "pause" | null;
+}
+
+export const STEP_KINDS: Record<Step["type"], StepKind> = {
+  goto: { soft: false, untargeted: null },
+  click: { soft: false, untargeted: null },
+  input: { soft: false, untargeted: null },
+  scroll: { soft: true, untargeted: "top" },
+  wait: { soft: false, untargeted: "pause" },
+  key: { soft: false, untargeted: "focus" },
+  keys: { soft: false, untargeted: null },
+  drag: { soft: false, untargeted: null },
+  // The page is not touched: the proxy answers differently from the next request on.
+  answer: { soft: false, untargeted: "pause" },
+};
+
+/** A recorded step and what the engine learned while it happened. In memory and in routes. */
+export interface TrailStep {
+  step: Step;
+  /** The step's target in each version, when the diff matched it (a changed text still pairs). */
+  targets?: Partial<Record<Side, Anchor>>;
+  /** path + search after the step; a change means this state lives in the address. */
+  urlAfter: string;
+  /**
+   * The document the step led to, where its address does not tell. `posted` — the answer to the form it sent: the
+   * address opens another page, or none. `got` — the page of its address, after a posted one on the same address.
+   */
+  document?: "posted" | "got";
+  /** Value or target is fragile: unique-looking value, generated id, found only by path. */
+  unstable?: string;
+}
+
+/** The way to an entry: the full chain, and a shortcut where the state lives in the address. */
+export interface Route {
+  /** Starts with goto; login is never a step. */
+  steps: TrailStep[];
+  /** goto(jump.path), then steps[jump.from…]; absent when no step changed the address. */
+  jump?: { path: string; from: number };
+}
+
+export type StopReason =
+  | "not-found"
+  | "timeout"
+  | "rejected"
+  | "unstable"
+  | "secret"
+  | "login"
+  /** A goto got to its address and the app took the version elsewhere (`away` says where). */
+  | "redirected";
+
+/** Result of replaying a route or a scenario, shown at the entry it was going to. */
+export type RouteStatus =
+  | {
+      state: "running";
+      step: number;
+      of: number;
+      phase?: "login";
+      /** Step mode: waiting for «Step ▸» before `step`. */
+      paused?: true;
+    }
+  | { state: "done"; via: "jump" | "steps" }
+  | {
+      state: "stopped";
+      /** Index of the step that failed; the steps before it succeeded in both versions. */
+      at: number;
+      of: number;
+      side: Side | "both";
+      reason: StopReason;
+      /** «Menu item “Edit”», «Field “Phone”: 555-01 ≠ (555) 01». */
+      detail: string;
+      /** The steps that ran, in the person's words: the list under the message. */
+      steps: string[];
+      /**
+       * The stopped step was a goto that reached `from`, and the app took the version to
+       * `to` (a redirect, the auto-login leaving the login page).
+       */
+      away?: { from: string; to: string };
+      /** One version stopped (`side`) after the other had done the same step: what that one did is proven. */
+      otherDid?: true;
+    };
+
+// ---------- the step vocabulary ----------
+
+export const gotoStep = (path: string): TrailStep => ({
+  step: { type: "goto", path },
+  urlAfter: path,
+});
+
+/** The step's target as it was recorded (goto and a page-top scroll have none). */
+export function targetOf(step: Step): Anchor | null {
+  return "target" in step && step.target ? step.target : null;
+}
+
+/**
+ * Add a step. Typing into the same field again replaces the previous input step, so a trail
+ * holds the final value, not every pause in typing.
+ */
+export function pushStep(trail: TrailStep[], s: TrailStep): TrailStep[] {
+  const last = trail[trail.length - 1];
+  if (
+    last &&
+    s.step.type === "input" &&
+    last.step.type === "input" &&
+    !last.step.enter &&
+    anchorKey(last.step.target) === anchorKey(s.step.target)
+  ) {
+    return [...trail.slice(0, -1), s];
+  }
+  // Keys typed on into the same editor are one step of what was typed there, as a field's typing is.
+  if (
+    last &&
+    s.step.type === "keys" &&
+    last.step.type === "keys" &&
+    anchorKey(last.step.target) === anchorKey(s.step.target)
+  ) {
+    return [
+      ...trail.slice(0, -1),
+      { ...s, step: { ...s.step, keys: joinKeys(last.step.keys, s.step.keys) } },
+    ];
+  }
+  return [...trail, s];
+}
+
+/** Two runs of typed keys as one: text that meets text runs together. */
+function joinKeys(a: TypedKey[], b: TypedKey[]): TypedKey[] {
+  const out = [...a];
+  for (const k of b) {
+    const last = out.at(-1);
+    if ("text" in k && last && "text" in last) out[out.length - 1] = { text: last.text + k.text };
+    else out.push(k);
+  }
+  return out;
+}
+
+/**
+ * The state a step leads to: the one place that words it. The list names its states with it (`EntryList.stateName`) and a
+ * group of consequences finds the step that caused them by it (compare/groups.ts) — two words for one thing would drift.
+ */
+export const stateAfter = (s: Step): string => `after: ${describeStep(s)}`;
+
+/** A click by its number in a series (`count`): the second of a double-click is said as the double-click it made. */
+const CLICK_WORD: Record<number, string> = { 1: "click", 2: "double-click", 3: "triple-click" };
+
+/** «click “Edit”», «type “Title” = “x”», «go to /a» — a step in the person's words. */
+export function describeStep(s: Step): string {
+  switch (s.type) {
+    case "goto":
+      return `go to ${s.path}`;
+    case "click":
+      return `${CLICK_WORD[s.count ?? 1] ?? "click"} ${anchorName(s.target)}`;
+    case "input":
+      return s.secret
+        ? `type ${anchorName(s.target)} (password)`
+        : `type ${anchorName(s.target)} = “${s.value}”`;
+    case "scroll":
+      return s.target ? `scroll to ${anchorName(s.target)}` : "scroll to top";
+    case "wait":
+      return s.target ? `wait for ${anchorName(s.target)}` : `pause ${s.ms ?? 0} ms`;
+    case "key": {
+      const key = `${s.shift ? "Shift+" : ""}${s.key}`;
+      return s.target ? `key ${key} on ${anchorName(s.target)}` : `key ${key}`;
+    }
+    case "keys":
+      return `type “${keysText(s.keys)}” in ${anchorName(s.target)}`;
+    case "drag":
+      return `drag ${anchorName(s.target)} to ${anchorName(s.to)}`;
+    case "answer": {
+      if (s.path === ALL_ANSWERS) return "real answers to every request";
+      const request = `${(s.method ?? "GET").toUpperCase()} ${s.path}`;
+      return s.state === "real"
+        ? `real answer to ${request}`
+        : `answer ${request} as “${STATE_WORD[s.state]}”`;
+    }
+  }
+}
+
+/** What a step acted on, for a line that says «after …»: a click is said by what it pressed («“Answer”»), any other step by its words. */
+export function stepSubject(s: Step): string {
+  return s.type === "click" ? anchorName(s.target) : describeStep(s);
+}

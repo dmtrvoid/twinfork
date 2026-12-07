@@ -1,0 +1,12 @@
+{
+  "name": "twinfork",
+  "description": "Marketplace of the Twinfork plugin for Claude Code",
+  "owner": { "name": "Twinfork" },
+  "plugins": [
+    {
+      "name": "twinfork",
+      "source": "./adapters/claude-code",
+      "description": "Review an agent's branch in Twinfork: the review window, /twinfork-feedback, a status line"
+    }
+  ]
+}
