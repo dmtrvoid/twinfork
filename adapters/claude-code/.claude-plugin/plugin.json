@@ -1,7 +1,7 @@
 {
   "name": "twinfork",
   "displayName": "Twinfork",
-  "version": "0.1.0-beta.1",
+  "version": "0.1.0-beta.2",
   "description": "Review an agent's branch in Twinfork: the review window after a turn, /twinfork-feedback for comments, a status line. The plugin has no logic of its own — everything is in `npx twinfork`.",
   "author": {
     "name": "Dmitrii Agapov"

@@ -1,0 +1,121 @@
+# Publishes Twinfork to npm from this repository, on a version tag (v0.1.0-beta.2, v1.0.0, …).
+# npm trusts this workflow by OpenID Connect (trusted publishing): no npm token is stored anywhere, and npm signs a
+# provenance statement that ties the tarball to this repository, this commit and this run. Anyone can check it:
+#   npm audit signatures            (in a project that installed twinfork)
+# The package page on npmjs.com shows it too, with a link to the commit and the workflow run.
+# Setup, once: npmjs.com → the twinfork package → Settings → Trusted Publisher → GitHub Actions, with the repository's
+# owner and name, the workflow file name "publish.yml" and the environment "npm"; allowed actions: "npm publish" and
+# "npm dist-tag".
+name: Publish
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions: {}
+
+concurrency:
+  group: publish
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    # The private repository holds this file too and gets the same tags: nothing runs there.
+    if: github.repository == 'dmtrvoid/twinfork'
+    runs-on: ubuntu-latest
+    # The environment shows each release under "Deployments", and can be given a required reviewer in the repository's
+    # settings, so a pushed tag waits for a click before it reaches npm.
+    environment:
+      name: npm
+      url: https://www.npmjs.com/package/twinfork
+    permissions:
+      contents: write # the GitHub release of the tag
+      id-token: write # trusted publishing: npm checks this run's identity and signs the provenance
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false # a release builds from the lockfile alone, never from a cache
+
+      # Trusted publishing needs 11.5.1; moving a dist-tag with it needs 11.21.0.
+      - name: npm 11.21 or later
+        run: npm install -g 'npm@^11.21.0' && npm --version
+
+      - name: The tag is the version, on main, with its changelog
+        id: release
+        run: |
+          version=$(node -p "require('./package.json').version")
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::the tag $GITHUB_REF_NAME is not the version of package.json, $version"; exit 1
+          fi
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::$GITHUB_REF_NAME is not on main: a release is built from main only"; exit 1
+          fi
+          # The changelog section of this version: from its heading to the next one.
+          awk -v v="$version" '
+            index($0, "## " v " ") == 1 { on = 1; next }
+            on && /^## / { exit }
+            on { print }
+          ' CHANGELOG.md > "$RUNNER_TEMP/notes.md"
+          if ! grep -q '[^[:space:]]' "$RUNNER_TEMP/notes.md"; then
+            echo "::error::CHANGELOG.md has no section «## $version — <date>»"; exit 1
+          fi
+          # A pre-release goes under its own dist-tag (0.1.0-beta.2 → beta); `latest` is moved onto it at the end.
+          case "$version" in
+            *-*) tag=${version#*-}; tag=${tag%%.*}; echo "prerelease=true" >> "$GITHUB_OUTPUT" ;;
+            *) tag=latest; echo "prerelease=false" >> "$GITHUB_OUTPUT" ;;
+          esac
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "dist_tag=$tag" >> "$GITHUB_OUTPUT"
+
+      - run: npm ci
+
+      # Every step from here is skipped when it is done already, so a failed run can simply be run again.
+      # prepublishOnly checks the real tarball (install it into a fresh project, run the binary), prepack builds it.
+      - name: Publish to npm with provenance
+        env:
+          DIST_TAG: ${{ steps.release.outputs.dist_tag }}
+          VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          if [ -n "$(npm view "twinfork@$VERSION" version 2>/dev/null)" ]; then
+            echo "twinfork@$VERSION is on npm already"
+          else
+            npm publish --tag "$DIST_TAG"
+          fi
+
+      - name: GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ steps.release.outputs.version }}
+          PRERELEASE: ${{ steps.release.outputs.prerelease }}
+        run: |
+          {
+            cat "$RUNNER_TEMP/notes.md"
+            echo
+            echo "npm: [twinfork@$VERSION](https://www.npmjs.com/package/twinfork/v/$VERSION), built and signed by [this run]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)."
+          } > "$RUNNER_TEMP/release.md"
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then exit 0; fi
+          flags=()
+          if [ "$PRERELEASE" = true ]; then flags+=(--prerelease --latest=false); fi
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "Twinfork $VERSION" \
+            --notes-file "$RUNNER_TEMP/release.md" "${flags[@]}"
+
+      # While there is no stable release, `npx twinfork` should give the newest pre-release. Once `latest` is a stable
+      # version it stays there. Needs «Allow npm dist-tag» on the Trusted Publisher. Last: the release stands without it.
+      - name: latest follows the newest pre-release
+        if: steps.release.outputs.prerelease == 'true'
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          latest=$(npm view twinfork dist-tags.latest)
+          case "$latest" in
+            *-*|"") npm dist-tag add "twinfork@$VERSION" latest ;;
+            *) echo "latest stays on the stable $latest" ;;
+          esac

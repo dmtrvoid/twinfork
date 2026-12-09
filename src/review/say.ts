@@ -5,7 +5,7 @@ import { isCriticalTest } from "../basetests/types.js";
 import { HttpError } from "../http-error.js";
 import { BASE_TESTS_WORDS } from "../text/basetests-words.js";
 import { fileWaitOf, rootsOf } from "./counting.js";
-import { partsOf, signatureOf } from "./signature.js";
+import { partsOf, signatureOf, valuesOf } from "./signature.js";
 import { describeSubject } from "./subject.js";
 import { effectAt, isOut, liveId, objectionAt, objectionsOf } from "./thread.js";
 import type { Message, ReviewFile, ReviewItem, SayInput, Subject } from "./types.js";
@@ -107,7 +107,11 @@ export function sayTo(
         ? {}
         : part
           ? { sig: part.content, was: part.label }
-          : { sig: signatureOf(item.subject), was: describeSubject(item.subject).acceptedAs };
+          : {
+              sig: signatureOf(item.subject),
+              ...onValues(valuesOf(item.subject)),
+              was: describeSubject(item.subject).acceptedAs,
+            };
     message = {
       ...base,
       type: input.type,
@@ -181,3 +185,6 @@ function sayToBranch(
 
 /** The change inside the item a word is about (a row of the lens), when it is about one. */
 const onPart = (part: string | undefined) => (part ? { part } : {});
+
+/** A cause's values, signed apart, only when it shows more than one: one alone is what `sig` already stands on. */
+const onValues = (vals: string[] | undefined) => (vals && vals.length > 1 ? { vals } : {});

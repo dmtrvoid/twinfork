@@ -318,7 +318,7 @@ function shownString(line: string): string | undefined {
  * a module's top level (a route table, a constant), even of a `.tsx` — are no component. The agent's other half of «component» — the fibers it reads as drawn — is `compositeAbove`
  * (src/agent/react.ts: function and class components, by their source file).
  */
-export function inComponent(f: DiffFile): boolean {
+export function inComponent(f: Pick<DiffFile, "hunks">): boolean {
   return f.hunks.some((h) => h.scope !== undefined && /^\p{Lu}/u.test(h.scope));
 }
 
@@ -364,10 +364,18 @@ export function linkFiles(input: LinkInput): BranchMap {
   const itemPages = input.entries.flatMap((e) =>
     isOffPage(e) ? [] : [{ page: e.page, apps: appsOf(e) }],
   );
-  /** The visited pages that can show a file of `app`, in the order they were first known. */
+  /**
+   * Of the visited pages, those one version reported and the other did not (`oneSided`): not open in both — a page the
+   * branch never drew (white on render: no report of it, `Snapshot.broken`) shows none of its files, base's report alone.
+   */
+  const oneSided = new Set(input.oneSided ?? []);
+  /** The visited pages open in both versions that can show a file of `app`. */
+  const openIn = (app: string | null) =>
+    visits.filter((v) => showsApp(app, v.app) && !oneSided.has(v.key)).map((v) => v.page);
+  /** The pages open in both versions that can show a file of `app`, and its items' pages, in the order they were first known. */
   const visitedBy = (app: string | null): string[] => [
     ...new Set([
-      ...visits.filter((v) => showsApp(app, v.app)).map((v) => v.page),
+      ...openIn(app),
       ...itemPages
         .filter((p) => app === null || p.apps === null || p.apps.has(app))
         .map((p) => p.page),
@@ -529,9 +537,6 @@ export function linkFiles(input: LinkInput): BranchMap {
   // The pages of a server's routes,
   // and those open in both versions.
   const pageRoutes = input.branch.routes.filter((r) => r.server && !r.layout && !r.api);
-  const oneSided = new Set(input.oneSided ?? []);
-  const openIn = (app: string | null) =>
-    visits.filter((v) => showsApp(app, v.app) && !oneSided.has(v.key)).map((v) => v.page);
   const appOfRoute = (r: RouteDef) => webAppOf(ownerOf(r.definedIn, input.services), input.web);
   for (const f of files) {
     f.at = placed(groupOf(f, visitedBy(f.app), input.branch.routes), input.placeOf?.(f.path));

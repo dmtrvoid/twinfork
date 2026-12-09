@@ -268,7 +268,71 @@ export function runsAs(path: string, text: string): string | null {
   return JSON.stringify([canon(program, erase), buildComments(program, parsed.comments, erase)]);
 }
 
-/** Both versions of a changed file as they run (`runsAs`); null — either does not parse. */
+/** A member of a type's body by what a person reads as its name: `borderVariant`, `onClick`; a signature without a name — its text. */
+function memberName(m: Node, text: string): string {
+  const key = m.key;
+  if (isNode(key) && key.type === "Identifier") return String(key.name);
+  if (isNode(key) && key.type === "Literal") return String(key.value);
+  return text.slice(m.start, m.end).replace(/\s+/g, " ");
+}
+
+/**
+ * The members of each exported interface and type literal of the file, by the declaration's name: the part of a type a
+ * component's users read (`ComponentProps.borderVariant`). Erased at run time, yet it is the public face of the file: a
+ * member added or taken away is an edit of the API, not «types only». null — not TS or it does not parse.
+ */
+export function exportedTypeMembers(path: string, text: string): Map<string, Set<string>> | null {
+  if (!/\.[cm]?tsx?$/.test(path) || DECLARATION_FILE.test(path)) return null;
+  let parsed: ReturnType<typeof parseSync>;
+  try {
+    parsed = parseSync(path, text);
+  } catch {
+    return null;
+  }
+  if (parsed.errors.length) return null;
+  const out = new Map<string, Set<string>>();
+  for (const s of (parsed.program as unknown as Node).body as unknown[]) {
+    if (
+      !isNode(s) ||
+      !/^Export(?:Named|Default)Declaration$/.test(s.type) ||
+      !isNode(s.declaration)
+    )
+      continue;
+    const d = s.declaration;
+    const body =
+      d.type === "TSInterfaceDeclaration" && isNode(d.body)
+        ? d.body
+        : d.type === "TSTypeAliasDeclaration" &&
+            isNode(d.typeAnnotation) &&
+            d.typeAnnotation.type === "TSTypeLiteral"
+          ? d.typeAnnotation
+          : null;
+    const members = body && (body.body ?? body.members);
+    if (!Array.isArray(members) || !isNode(d.id)) continue;
+    out.set(String(d.id.name), new Set(members.filter(isNode).map((m) => memberName(m, text))));
+  }
+  return out;
+}
+
+/** The names a type of both versions gained or lost, `Type+name` and `Type-name`; none — the members stand as they were. */
+function memberChanges(path: string, base: string, branch: string): string[] {
+  const a = exportedTypeMembers(path, base);
+  const b = exportedTypeMembers(path, branch);
+  if (!a || !b) return [];
+  const out: string[] = [];
+  for (const [name, was] of a) {
+    const now = b.get(name);
+    if (!now) continue; // the declaration itself came or went: not a member
+    for (const m of now) if (!was.has(m)) out.push(`${name}+${m}`);
+    for (const m of was) if (!now.has(m)) out.push(`${name}-${m}`);
+  }
+  return out;
+}
+
+/**
+ * Both versions of a changed file as they run (`runsAs`); null — either does not parse. A member added to or taken from
+ * an exported type is an edit of the API: the branch's side carries it, so the two never read as the same.
+ */
 function versionsAsRun(
   f: Pick<DiffFile, "path" | "from">,
   base: string,
@@ -276,7 +340,9 @@ function versionsAsRun(
 ): Ran | null {
   const a = runsAs(f.from ?? f.path, base);
   const b = a === null ? null : runsAs(f.path, branch);
-  return a !== null && b !== null ? [a, b] : null;
+  if (a === null || b === null) return null;
+  const changed = memberChanges(f.path, base, branch);
+  return [a, changed.length ? `${b}\u0000type members: ${changed.join(" ")}` : b];
 }
 
 /** At most this many bytes of versions in one `git cat-file --batch`: well under a git command's output limit (runner.ts). */

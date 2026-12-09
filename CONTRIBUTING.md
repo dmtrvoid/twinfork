@@ -13,5 +13,6 @@ let the author use and relicense it. When you open your first pull request, the 
 sign with your GitHub account; a pull request is not merged until it is signed.
 
 ## Licence
-Twinfork is source-available under the [PolyForm Noncommercial License 1.0.0](LICENSE); see the
+Twinfork is source-available under the [PolyForm Noncommercial License 1.0.0](LICENSE), or for a trial the
+[PolyForm Free Trial License 1.0.0](LICENSE-FREE-TRIAL); see the
 “License” section of the [README](README.md).

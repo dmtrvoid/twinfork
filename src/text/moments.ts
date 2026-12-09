@@ -4,7 +4,13 @@
 // («5 minutes ago») is a mark in them, by its kind and never by how near it is to now: what an element is named, matched,
 // signed and fingerprinted by must not turn with the hour it was captured at. Beside the words stands what was said at the
 // marks (`TimeSaid`), and the comparison reads that. A leaf: pure string functions, no DOM — the agent bundles it.
-import { MOMENT_SLACK_MS, NOW_WINDOW_MS, RELATIVE_SLACK_MS } from "./rules.js";
+import {
+  EPOCH_AHEAD_MS,
+  EPOCH_PAST_MS,
+  MOMENT_SLACK_MS,
+  NOW_WINDOW_MS,
+  RELATIVE_SLACK_MS,
+} from "./rules.js";
 
 /** What a masked time-like fragment becomes. */
 export const TIME_MARK = "⟨t⟩";
@@ -19,7 +25,11 @@ const dayMonth = (d: string, m: string) =>
 const eitherOrder = (a: string, b: string) => dayMonth(a, b) || dayMonth(b, a);
 
 /** What a fragment is: a date (exact), a moment (a date and a time), a clock of the day, a span back from now. */
-type Kind = "date" | "moment" | "clock" | "ago";
+type Kind = "date" | "moment" | "clock" | "ago" | "epoch";
+
+/** An epoch number in ms (a clock reading: 2001–2033) lies near `now` for the data and the text alike. */
+export const isEpochNear = (ms: number, now: number): boolean =>
+  ms - now < EPOCH_AHEAD_MS && now - ms < EPOCH_PAST_MS;
 
 /**
  * Time-like fragments, each with a check of its parts: only a plausible date or clock is one, so versions (2.4.12),
@@ -50,6 +60,8 @@ const TIME_LIKE: Array<{ kind: Kind; re: RegExp; ok?: (g: string[]) => boolean }
     re: /(?<![\d./])(\d{2})\.(\d{2})\.(\d{2})(?![./]?\d)/g,
     ok: ([d, m]) => dayMonth(d as string, m as string),
   },
+  // 1796101181844 — a clock reading in ms; a number of 13 digits that begins like one and is no part of a longer one
+  { kind: "epoch", re: /(?<![\d.,-])1\d{12}(?![\d]|[.,]\d)/g },
   // 9:41, 09:41:07, 9:41 PM, 9:41 a.m.
   {
     kind: "clock",
@@ -214,6 +226,7 @@ function gapOf(a: Fragment, b: Fragment): number | null {
     const [x, y] = [clockOf(a.raw), clockOf(b.raw)];
     return x && y ? circle(x.ms, y.ms) : null;
   }
+  if (a.kind === "epoch") return Math.abs(Number(a.raw) - Number(b.raw));
   const gap = Math.abs(Date.parse(a.raw) - Date.parse(b.raw));
   return Number.isFinite(gap) ? gap : null;
 }
@@ -226,6 +239,8 @@ function sameMoment(a: Fragment, b: Fragment, near: boolean): boolean {
   if (gap === null || gap === 0) return gap === 0 && !differs(a, b);
   if (!sameForm(a, b)) return false;
   if (a.kind === "ago") return gap <= RELATIVE_SLACK_MS;
+  // Two readings of the clock made at the run (a start, a build stamp) are one whatever the gap between the versions' starts.
+  if (a.kind === "epoch") return near || gap <= MOMENT_SLACK_MS;
   return gap <= (precision(a.raw) === "seconds" ? MOMENT_SLACK_MS : near ? MINUTE : 0);
 }
 
@@ -288,6 +303,7 @@ const kindOf = (raw: string): Fragment | null => {
 /** Whether a moment is within the hour of `now`, by the clock of the page or of UTC. */
 function isNear(f: Fragment, now: number): boolean {
   if (f.kind === "ago") return true;
+  if (f.kind === "epoch") return isEpochNear(Number(f.raw), now);
   if (f.kind === "moment") return Math.abs(Date.parse(f.raw) - now) < NOW_WINDOW_MS;
   const c = clockOf(f.raw);
   if (!c) return false;

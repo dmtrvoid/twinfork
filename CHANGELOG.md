@@ -1,9 +1,38 @@
 # Changelog
 
 All notable changes to Twinfork are listed here. Pre-release versions are named exactly
-(`npx twinfork@0.1.0-beta.1`); a range such as `^0.1.0` does not pick them.
+(`npx twinfork@0.1.0-beta.2`); a range such as `^0.1.0` does not pick them.
 
-## 0.1.0-beta.1 — unreleased
+## Unreleased
+
+## 0.1.0-beta.2 — 2026-12-09
+
+### Added
+
+- A second licence to choose: the PolyForm Free Trial License 1.0.0 ([LICENSE-FREE-TRIAL](LICENSE-FREE-TRIAL)). You,
+  or your company, may try Twinfork on work projects too for less than 32 consecutive calendar days, without a
+  commercial licence. The PolyForm Noncommercial License 1.0.0 stays as it was.
+
+### Changed
+
+- When one version does not follow the other, the lagging frame shows one card with a way out (“or reload both
+  pages”) instead of a line over the list. A click on an element only the branch has is labelled on the branch's page
+  as new in the branch, and its step stays in the list.
+- The comment box: a click on its title puts the focus in the field, A / U / R do not decide while it is open, and
+  “Make it a fix” is kept when you save and send.
+
+### Fixed
+
+- Fewer false differences: generated ids, the press state of a clicked control, clock readings and lockfile-only
+  version changes are no longer reported as changes of the page, and a click is mirrored more truthfully between the
+  two versions.
+- Data items name only real places in the code: an added or removed member of an exported type is an edit of the API,
+  and an imports-only change no longer drops its item.
+- An accepted item stays accepted when the branch drops one of the values it showed (`git reset --hard`, a revert).
+- A page the branch did not draw (blank, crashed on render) shows none of its files as compared: they stay “not
+  checked” with a link to the page.
+
+## 0.1.0-beta.1 — 2026-12-07
 
 The first version.
 

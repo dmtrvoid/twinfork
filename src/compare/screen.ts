@@ -170,13 +170,48 @@ export class Screen {
     // Versions on different pages are not compared (yet): no diff, no pairs.
     this.wholeDiff =
       base && branch && (base.path === branch.path || this.apart === addresses(base, branch))
-        ? this.quiet(diffSnapshots(base, branch, this.home, this.own), base, branch)
+        ? this.undrawn(this.quiet(diffSnapshots(base, branch, this.home, this.own), base, branch))
         : emptyDiff();
     this.withoutNoise();
     this.toOther = {
       base: new Map(this.diff.pairs),
       branch: new Map(this.diff.pairs.map(([b, r]) => [r, b])),
     };
+  }
+
+  /** The versions whose page is still being drawn (`Catchup.undrawn`): what they lack is not compared yet. */
+  private drawing: ReadonlySet<Side> = new Set();
+
+  /**
+   * The versions whose page the session knows is not drawn yet. An element such a version lacks, or shows hidden, is not
+   * «removed» — it is not drawn. The catchup holds the list only so long (`CATCHUP_MAX_MS`), a page slow to draw outlasts
+   * it, and what the list took then was a «removed in branch» that went by itself when the version drew. The wait for these
+   * is longer, and bounded as well (`Catchup.undrawn`): a page that never says it is drawn is compared in the end.
+   * True — the diff changed by it.
+   */
+  drawingNow(sides: readonly Side[]): boolean {
+    if (sides.length === this.drawing.size && sides.every((x) => this.drawing.has(x))) return false;
+    this.drawing = new Set(sides);
+    this.compare();
+    return true;
+  }
+
+  /**
+   * (see `drawingNow`) Items whose element a version lacks or shows hidden are left out of the diff while it is drawing.
+   */
+  private undrawn(diff: PageDiff): PageDiff {
+    if (diff.state !== "normal" || !this.drawing.size) return diff;
+    const shows = (i: DiffItem) =>
+      i.kind === "added" ||
+      i.kind === "removed" ||
+      i.changes.some((c) => c.field === "visible") ||
+      !!i.children?.some(shows);
+    return diff.items.some(shows)
+      ? withItems(
+          diff,
+          diff.items.filter((i) => !shows(i)),
+        )
+      : diff;
   }
 
   /**

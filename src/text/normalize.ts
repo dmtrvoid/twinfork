@@ -2,7 +2,7 @@
 // those who ask for it (`normText`), time and dates. Applied by the agent at capture time, so both sides of a diff are already
 // comparable — except the ids a seed generated in a text (`maskIds`): whether an id is one version's own the diff knows,
 // seeing both — and the times of day (`shownText`), compared as moments. Pure string functions — no DOM.
-import { idsIn, isGeneratedElementId } from "./ids.js";
+import { idsIn, isGeneratedElementId, isUseId } from "./ids.js";
 import { marksIn, maskTimes, TIME_MARK, type TimeSaid, wordsAt } from "./moments.js";
 
 export { TIME_MARK };
@@ -72,6 +72,7 @@ function isGeneratedClass(c: string): boolean {
     /^css-[a-z0-9]+(?:-|$)/i.test(c) || // emotion
     /^sc-[a-zA-Z0-9]+$/.test(c) || // styled-components
     /^(?:jsx|svelte|astro|ng-tns|data-v)-/.test(c) ||
+    /^s-(?=[A-Za-z0-9]*\d)(?=[A-Za-z0-9]*[A-Za-z])[A-Za-z0-9]{10,}$/.test(c) || // Svelte 5 scoped style: s-4U0ONdp5KL7u
     /^_[a-zA-Z0-9_]*_[a-zA-Z0-9]{5,}$/.test(c) || // CSS modules: _button_x1y2z
     /__[a-zA-Z0-9-]+___[a-zA-Z0-9]{5}$/.test(c) || // CSS modules: Button_root__AbC12
     (/_[a-zA-Z0-9]{5}$/.test(c) && /\d/.test(c.slice(-5))) || // name_a1b2c (hash suffix)
@@ -137,13 +138,14 @@ export const hasMask = (text: string) =>
 
 /**
  * A text with its generated ids (ids.ts `idsIn`) masked — all but those `keep` names. The diff keeps
- * the ids both versions show: only an id one version generated on its own is no change.
+ * the ids both versions show: only an id one version generated on its own is no change (but not React's useId:
+ * a render's number is never an identity, so it is masked even where both versions show it).
  */
 export function maskIds(text: string, keep: ReadonlySet<string>): string {
   let out = "";
   let from = 0;
   for (const { id, at } of idsIn(text)) {
-    if (keep.has(id)) continue;
+    if (keep.has(id) && !isUseId(id)) continue;
     out += `${text.slice(from, at)}${ID_MARK}`;
     from = at + id.length;
   }

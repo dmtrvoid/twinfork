@@ -111,6 +111,16 @@ export function isLockfile(path: string): boolean {
   return !isTwinforkOwn(path) && LOCKFILES.has(name);
 }
 
+/**
+ * The lines of a lockfile say nothing but `"version": "…"`, as many removed as added: the project's own version moved
+ * — a dependency changing brings its `resolved` and `integrity` with it. Lines cut at `MAX_TEXT` are not all read.
+ */
+function versionsOnly(f: Pick<DiffFile, "plus" | "minus"> | undefined): boolean {
+  if (!f?.plus.length || f.plus.length !== f.minus.length) return false;
+  if (f.plus.length >= MAX_TEXT || f.minus.length >= MAX_TEXT) return false;
+  return [...f.plus, ...f.minus].every((l) => /^"version":\s*"[^"]*",?$/.test(l));
+}
+
 export async function changedFiles(
   root: string,
   base: string,
@@ -129,9 +139,6 @@ export async function readDiff(
 ): Promise<{ files: DiffFile[]; lockfiles: LockfileChange[]; unshown: UnshownChange[] }> {
   const numstat = await git(root, ["diff", "--numstat", "-z", "-M", base, branch]);
   const all = parseNumstat(numstat);
-  const lockfiles = all
-    .filter((f) => isLockfile(f.path))
-    .map(({ path, added, removed }) => ({ path, added, removed }));
   const roots = [...services, ...(await packageRoots(root, branch))];
   // Nothing but documentation changed: that is the branch's whole edit, and a site may draw it as its pages (e.g.
   // `design/*.md` through `import.meta.glob`). Reviewed, not left out — an empty map said «ready to merge» over an edit
@@ -144,6 +151,10 @@ export async function readDiff(
   });
   const patch = await git(root, ["diff", "-U0", "--no-color", "--no-ext-diff", "-M", base, branch]);
   const hunks = parseHunks(patch);
+  // A lockfile whose lines only change versions (the project's own, bumped by a release) is the package's housekeeping: not told.
+  const lockfiles = all
+    .filter((f) => isLockfile(f.path) && !versionsOnly(hunks.get(f.path)))
+    .map(({ path, added, removed }) => ({ path, added, removed }));
   const files = kept.map((f) => {
     const h = hunks.get(f.path);
     return {

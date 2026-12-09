@@ -38,7 +38,7 @@ import type {
 const changedSince = (item: ReviewItem, accept: PersonVerdict): boolean =>
   accept.sig !== undefined &&
   (item.seenIn > accept.round || onPages(item.subject)) &&
-  !acceptHolds(accept.sig, item.subject);
+  !acceptHolds(accept.sig, item.subject, accept.vals);
 
 /** An accept of one change inside no longer holds — the same rule over the part's own content. */
 const partChanged = (item: ReviewItem, accept: PersonVerdict, part: Part): boolean =>

@@ -148,7 +148,7 @@ export function UncomparedRow() {
  * accept, no number, J / K walk past it.
  */
 export function DivergedCard() {
-  const { state, actions } = useCompare();
+  const { state } = useCompare();
   const diverged = state.diverged;
   // A parting that is a field's check — its item says it, no card of its own.
   if (!diverged || diverged.check) return null;
@@ -214,24 +214,6 @@ export function DivergedCard() {
             </>
           )}
         </dl>
-        <div className="mt-2 flex flex-wrap gap-1.25">
-          <Button
-            variant="soft"
-            size="22"
-            onClick={() => actions.alignDiverged(!diverged.aligning)}
-          >
-            {diverged.aligning
-              ? DIVERGED.cancel
-              : start
-                ? DIVERGED.sameStart(idle)
-                : DIVERGED.align(idle)}
-          </Button>
-          {!start && (
-            <Button variant="soft" size="22" onClick={() => actions.reloadFrames()}>
-              {DIVERGED.reload}
-            </Button>
-          )}
-        </div>
       </section>
       {diverged.hidden > 0 && (
         <NoteLine icon={<ChevronRight className={ICON} aria-hidden />} data-testid="diverged-held">

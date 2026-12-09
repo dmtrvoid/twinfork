@@ -2,7 +2,7 @@
 // a mark and an agent pill per item, the counts of the filter chips and of the footer.
 // Pure functions over the compare state.
 import { useMemo } from "react";
-import { addressesFor, type ScreenLink } from "../../../../branchmap/templates.js";
+import { addressesFor, matches, type ScreenLink } from "../../../../branchmap/templates.js";
 import type {
   BranchMap,
   FileGroup,
@@ -66,7 +66,7 @@ import type {
 } from "../../../../review/types.js";
 import { fileUid } from "../../../../review/uid.js";
 import { type RoundKind, type RoundSlice, roundSlice, toDecide } from "../../../../round/slice.js";
-import { samePage } from "../../../../text/address.js";
+import { pathname, samePage } from "../../../../text/address.js";
 import { OFF_PAGE_NOTE } from "../../../../text/review-words.js";
 import type { Side } from "../../../../types.js";
 import type { CompareState } from "../model";
@@ -778,26 +778,45 @@ export function unseenPages(
 ): number {
   // The pages of the config's `routes` nobody opened (`unviewedRoutes`) are branch pages not viewed the same way.
   const pages = new Set<string>(configured);
+  // One page is one page: a route that fits the page of a file's card (`/projects/1` of `/projects/:id`) is that page.
+  const listed = (p: string) =>
+    configured.some((c) => samePage(c, p) || matches(p, pathname(c)) || matches(pathname(c), p));
   for (const f of unseenFiles(files, view)) {
     // After the recheck: requests to send are no page to open.
     if (f.at.group !== "unseen" || f.at.requests) continue;
     // A shared module waits for each of its pages, as its card's «2 of 4 pages open» says.
     const { served } = f.at;
     const left = served?.routes.filter((r) => !served.open.includes(r));
-    for (const p of left?.length ? left : [f.at.template ?? f.at.open ?? f.path]) pages.add(p);
+    for (const p of left?.length ? left : [f.at.template ?? f.at.open ?? f.path])
+      if (!listed(p)) pages.add(p);
   }
   return pages.size;
 }
 
 /**
+ * Is the route `route` the page `at`: the same address, a trailing slash aside. A route with no query is the page whatever
+ * query the app put on it («/flows» — «/flows?page=1&sort=name»), as the branch map names a page by its path; one with
+ * no fragment is the page at any fragment of it.
+ */
+function opens(at: string, route: string): boolean {
+  if (samePage(at, route)) return true;
+  const bare = at.split("#")[0] ?? "";
+  if (route.includes("#")) return false;
+  return route.includes("?") ? samePage(bare, route) : samePage(pathname(bare), route);
+}
+
+/**
  * The pages the person listed in the config's `routes` that no version has shown yet, in the config's order
  * (the comparison opens `routes[0]` only, and the edit may be on the ninth). Viewed — a page of the branch map's visits
- * (`reported`, `shown`; of any app), or the page on screen now. The map not built yet — only the page on screen counts.
+ * (`reported`, `shown`; of any app), or a page both versions' snapshots showed (`here`: the screen's `visited` — not the
+ * address the frames are on their way to, and an empty page too), or a route the app redirected to a viewed page
+ * (`redirects`: «/» shown as «/en/app»). The map not built yet — only those pages count.
  */
 export function unviewedRoutes(
   routes: readonly string[],
   map: (Pick<BranchMap, "reported" | "shown"> & { files?: readonly unknown[] }) | null,
-  here: string,
+  here: string | readonly string[],
+  redirects: readonly { from: string; to: string }[] = [],
 ): string[] {
   // One page is where the comparison starts — the default «/» `init` writes, not a list the person made. A branch that
   // changed no file has nothing to show on any page (A/A: «15 pages to look at» over a branch equal to its base).
@@ -806,8 +825,10 @@ export function unviewedRoutes(
     const i = k.indexOf("␟");
     return i < 0 ? k : k.slice(i + 1);
   });
-  viewed.push(here);
-  return [...new Set(routes)].filter((r) => !viewed.some((v) => samePage(v, r)));
+  viewed.push(...(typeof here === "string" ? [here] : here));
+  // A page the app sent a route to, viewed: the route was opened.
+  for (const r of redirects) if (viewed.some((v) => opens(v, r.to))) viewed.push(r.from);
+  return [...new Set(routes)].filter((r) => !viewed.some((v) => opens(v, r)));
 }
 
 /** `unviewedRoutes` of the screen. */
@@ -815,8 +836,11 @@ export function useUnviewedRoutes(): string[] {
   const { state } = useCompare();
   const routes = state.view?.routes;
   const map = state.branchmap;
-  const here = state.path;
-  return useMemo(() => unviewedRoutes(routes ?? [], map, here), [routes, map, here]);
+  const { visited, redirects } = state;
+  return useMemo(
+    () => unviewedRoutes(routes ?? [], map, visited ?? [], redirects ?? []),
+    [routes, map, visited, redirects],
+  );
 }
 
 /** At most this many addresses on a card: the first is «Open …», the rest are chips. */

@@ -103,6 +103,12 @@ export interface Diverged {
    */
   missing?: true;
   /**
+   * `missing`, and the version that did it is the branch: the element is the branch's addition, so what the click did is
+   * its effect, not a parting. The base's click on an element the branch took away stays a
+   * parting.
+   */
+  expected?: true;
+  /**
    * Why the idle version did not repeat the click at all (alike elements, a hidden one, not found): it was not given it or
    * could not do it — «did nothing» there would be false, e.g. icons sharing one `alt` — «several identical».
    * Absent — it repeated the click and nothing came of it.
@@ -138,6 +144,12 @@ interface Aim {
   alike: boolean;
   /** The other version's target is paired by structure alone, as the one submit button of one form (`sameSubmit`). */
   submit: boolean;
+  /**
+   * The other version did not stand where the leader did when the step was taken — on another address, or on a page
+   * that is not drawn (an error page): its «no such element» says nothing of the branch, and the step is not held against
+   * the merge. The versions' addresses part and meet on their own (`Apart`), a broken page is its own item.
+   */
+  elsewhere: boolean;
 }
 
 /** What the close of the leader's window (its «action») says of the step. */
@@ -209,7 +221,15 @@ const divergedOf = (
           step: c.step,
           acted: leader,
           idle: other(leader),
-          ...(missing ? { missing: true as const } : unrepeated ? { unrepeated } : {}),
+          ...(missing
+            ? {
+                missing: true as const,
+                ...(leader === "branch" ? { expected: true as const } : {}),
+              }
+            : unrepeated
+              ? { unrepeated }
+              : {}),
+          ...(c.markupOnly ? { markupOnly: true as const } : {}),
         },
       }
     : {};
@@ -266,7 +286,15 @@ export class Mirroring {
       // over there: the leader's place could be another element.
       else if (target.nth !== undefined) alike = true;
     }
-    return { targets, alike, submit };
+    return { targets, alike, submit, elsewhere: this.elsewhere(side) };
+  }
+
+  /** `side`'s other version is not on the leader's page: another address, or not drawn while the leader's is. */
+  private elsewhere(side: Side): boolean {
+    const here = this.screen.get(side);
+    const there = this.screen.get(other(side));
+    if (!here || !there) return false;
+    return here.path !== there.path || (there.broken !== undefined && here.broken === undefined);
   }
 
   /** The other version's button of a click on a form's one submit button, paired by structure (`sameSubmit`). */
@@ -399,6 +427,7 @@ export class Mirroring {
     if (!mirror) return { cmds: this.follow(to, led), said: [] };
     // Not pressed there: said out loud; the other version follows the address only.
     const not = this.unpressed(side, m, aim);
+    if (not && aim.elsewhere) return { cmds: this.follow(to, led), said: [] };
     if (not) return done(not.reason, this.follow(to, led), not.noElement);
     const act = this.nextAct();
     const perform = this.send(m, side, act, aim, seen, closed);
@@ -473,6 +502,8 @@ export class Mirroring {
       this.observation.dropped(m.act);
       // Compared pages must stay the same: where the leader went, the other version goes.
       const cmds = this.follow(side, c.led);
+      // The other version stood elsewhere when the step was taken: what it could not find is no finding.
+      if (p.aim.elsewhere) return { cmds, said: [] };
       // «No such element» only when it is not there at all: one there but hidden is a repeat that failed, not the branch's
       // doing (a switch's hidden checkbox once read «branch has no such element» with the switch drawn in both).
       const gone = m.reason === "not-found" && m.detail !== ELEMENT_HIDDEN;

@@ -59,6 +59,19 @@ export interface DivergedView {
   check?: DivergedCheck;
 }
 
+/**
+ * What the screen says of a click on an element the branch added (`Diverged.expected`): no parting — the two pages keep being
+ * compared and what differs after the click is found as usual, its effect.
+ */
+export interface ExpectedView {
+  /** The step: «click “Me”». */
+  step: string;
+  /** The added element as a person reads it: «“Me”». */
+  name: string;
+  /** The step's own item (the card the element's item holds it under); absent — it has none. */
+  item?: string;
+}
+
 /** The field's item a parting at a click is, the browser's hint, and whether the check is `required`. */
 export interface DivergedCheck {
   item: string;
@@ -94,6 +107,8 @@ export class DivergedVersions {
   constructor(private readonly standingOf: (step: string) => StepStanding = () => "undecided") {}
 
   private now: Omit<DivergedView, "what" | "hidden"> | null = null;
+  /** A click on an element the branch added: said, nothing held back (`ExpectedView`). */
+  private expected: ExpectedView | null = null;
   /** What was found after each step with an item, as it was seen, until the step is decided — in memory only. */
   private kept: Kept[] = [];
   /** `step`: the uid of the step's own item (`stepUidOf`); null — it has none (a dialog decided it, a start apart). */
@@ -107,6 +122,18 @@ export class DivergedVersions {
 
   get active(): boolean {
     return this.now !== null;
+  }
+
+  /** What the branch's addition clicked says; null — none. */
+  get expectation(): ExpectedView | null {
+    return this.expected;
+  }
+
+  /** The person clicked an element the branch added: its effect is the branch's own, nothing is held back. */
+  expect(view: ExpectedView) {
+    if (this.expected || this.now) return;
+    this.expected = view;
+    this.loaded.clear();
   }
 
   get aligning(): Side | null {
@@ -219,7 +246,7 @@ export class DivergedVersions {
 
   /** A new document in `side`: once both loaded anew, nothing of the old states is left — true, it ended. */
   hello(side: Side): boolean {
-    if (!this.now) return false;
+    if (!this.now && !this.expected) return false;
     this.loaded.add(side);
     return this.loaded.size === 2;
   }
@@ -242,20 +269,26 @@ export class DivergedVersions {
     return { step, round, entries: changed };
   }
 
-  /** The entries the list did not have when the versions went diverged. */
+  /**
+   * The entries the list did not have when the versions went diverged. Not diverged (an expected click only): none — nothing
+   * was held back, and `known` is empty, so every entry would read as found since and the list would lose them all.
+   */
   private foundSince(entries: readonly Entry[]): Entry[] {
+    if (!this.now) return [];
     return entries.filter((e) => !this.known.has(e.uid));
   }
 
   /**
    * It is over (aligned, reloaded, a new screen): the uids of the new entries found since, for the list to drop. When the
-   * step has an item, they stay with it, as they were seen (`round` — the review's).
+   * step has an item, they stay with it, as they were seen (`round` — the review's). The end of an expected click drops
+   * nothing: its effect is items.
    */
   end(entries: readonly Entry[], round = 0): Set<string> {
     const found = new Set(this.foundSince(entries).map((e) => e.uid));
     const kept = this.current(entries, round);
     if (kept?.entries.length) this.kept = keep(this.kept, kept);
     this.now = null;
+    this.expected = null;
     this.step = null;
     this.page = null;
     this.known.clear();

@@ -9,7 +9,7 @@
 // typed — typed words stay with the item their chip names. Whether it is open is the folds' (`composer`). The
 // item's thread is its card's, not the box's.
 import { ArrowUp } from "lucide-react";
-import { type KeyboardEvent, useEffect, useRef, useState } from "react";
+import { type KeyboardEvent, useEffect, useRef } from "react";
 import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
 import { cn } from "@/lib/utils";
@@ -42,7 +42,7 @@ import { type ComposerRow, type ComposerTarget, useCanDecide, useCompare } from 
 import { ReadOnlyNote } from "../older";
 import { composerTargetOf, fileSubjectOf, hereOf, isBranch } from "./comment-subject";
 import { useReturnWhy } from "./DecisionBar";
-import { askedPatch, cameBackPatch, remarkInput, useDraft } from "./draft";
+import { askedPatch, cameBackPatch, isFix, remarkInput, useDraft } from "./draft";
 import { useSay } from "./ItemActions";
 import { useDecision } from "./state";
 
@@ -252,7 +252,8 @@ function ComposerBox({ inLens = false }: { inLens?: boolean }) {
     );
   const setAsked = (asked: ComposerTarget | null) => change({ asked });
   // «Make it a fix»: the words end in «?» and the person wants them done, not answered.
-  const [asFix, setAsFix] = useState(false);
+  const asFix = !!draft.asFix;
+  const setAsFix = (v: boolean) => change({ asFix: v });
   const area = useRef<HTMLTextAreaElement>(null);
   const focusNext = useRef(false);
   const unfold = () => {
@@ -368,10 +369,9 @@ function ComposerBox({ inLens = false }: { inLens?: boolean }) {
 
   // A comment that ends in «?» is sent as a question: said under the box, with the way to make it a fix.
   const endsAsked = !objection && !question && isQuestion({ text });
-  const fixed = asFix && /\?\s*$/.test(text.trim()) && !question;
+  const fixed = isFix(text, asFix, question);
   const done = () => {
-    setAsFix(false);
-    change({ text: "", asked: null });
+    change({ text: "", asked: null, asFix: false });
     fold();
   };
   const write = async (input: SayInput) => {
@@ -415,6 +415,7 @@ function ComposerBox({ inLens = false }: { inLens?: boolean }) {
   return (
     <>
       {!inLens && <ConflictLine />}
+      {/* biome-ignore lint/a11y/useKeyWithClickEvents: a click through to the field, the keyboard reaches it by Tab */}
       <section
         aria-label={COMPOSER.name}
         className={cn(
@@ -423,6 +424,14 @@ function ComposerBox({ inLens = false }: { inLens?: boolean }) {
         )}
         data-testid="composer"
         data-mode={mode}
+        // A click on the box's own words (its title, the line of the chip) is a click into the box: the field takes the
+        // focus, so what is typed next is written, not heard as keys. A button or a link keeps its click.
+        onClick={(e) => {
+          if (
+            !(e.target as HTMLElement).closest("button, a, input, textarea, select, [role=button]")
+          )
+            area.current?.focus();
+        }}
       >
         <div className="flex min-w-0 shrink-0 items-center gap-1.5">
           {!objection && (selected || branch) ? (

@@ -31,6 +31,7 @@ import {
   ABSENT,
   ASKED_AGAIN,
   againSentence,
+  DATA_BAND,
   inputSentence,
   LEG_WORD,
   NO_CODE,
@@ -147,6 +148,8 @@ export interface Found {
 const NO_SERVER_CHANGE =
   "the server did not change in the branch — the response changed without a server code edit";
 const NO_DEBUG = NO_CODE.dev;
+/** Placeless and honest about nothing else: «no place in the code» (the data band's own words). */
+const NO_PLACE = DATA_BAND.noCode;
 const NO_FRONT_CHANGE = NO_CODE.noFrontChange;
 
 // ---------- the screen ----------
@@ -766,8 +769,8 @@ function codeKey(cause: { cand: Candidate }, code: CodeRef | null, pr: Pairing):
 }
 
 /** The front's place of the candidate's code; no source in a development build is said differently. */
-function frontPlace(c: CompFact, pr: Pairing): FrontPlace {
-  const place = pr.locator.frontCode(c);
+function frontPlace(c: CompFact, pr: Pairing, o?: { imports?: boolean }): FrontPlace {
+  const place = pr.locator.frontCode(c, o);
   // No source in a development build is not a production build: say so differently.
   return place?.noCode && pr.branch.facts.front?.react === "dev"
     ? { code: null, noCode: NO_DEBUG }
@@ -809,7 +812,16 @@ function frontHeadline(b: Building, pr: Pairing): ScreenDiff | undefined {
       }
     }
   }
-  return values[0];
+  // No field names it: the value the changed file's own component draws, not one that only reached
+  // the file by its imports (a timer's tick) — that one is what follows, or noise, not the cause.
+  return values.find((s) => drawnByFile(s, code.file, pr)) ?? values[0];
+}
+
+/** The element's candidate component sits in this changed file: its own code, not an import's, computes it. */
+function drawnByFile(s: ScreenDiff, file: string, pr: Pairing): boolean {
+  const c = pr.candidate(s.at);
+  const src = c ? rootComp(c, pr)?.src : undefined;
+  return !!src && pr.locator.fileAt(src.file)?.path === file;
 }
 
 /**
@@ -1240,10 +1252,12 @@ const RULES: { [K in Cause["kind"]]: Rule<Extract<Cause, { kind: K }>> } = {
       if (!comp) return null;
       // The front did not change, the server did, and what it sent was not seen: the root may be
       // there — an unknown root without a place. Neither changed: not the branch's doing (null).
-      return (
-        frontPlace(comp, pr) ??
-        (pr.locator.serverChanged() ? { code: null, noCode: NO_FRONT_CHANGE } : null)
-      );
+      // A hunk of imports only is no place a value could have broken in (nothing proves it here).
+      const place = frontPlace(comp, pr, { imports: false });
+      if (place) return place;
+      // The front changed, in imports only: the values differ, so the root stays — placeless.
+      if (frontPlace(comp, pr)) return { code: null, noCode: NO_PLACE };
+      return pr.locator.serverChanged() ? { code: null, noCode: NO_FRONT_CHANGE } : null;
     },
     head: (_, b, pr) => frontHeadline(b, pr),
     describe: describeUnknown,
@@ -1270,7 +1284,8 @@ const RULES: { [K in Cause["kind"]]: Rule<Extract<Cause, { kind: K }>> } = {
     key: (c) => `input␟${pairName(c.pair)}␟${c.pair.asked.map((a) => a.what).join(",")}`,
     code: (c, pr) => {
       const origin = pr.askedBy(c.pair, "branch");
-      return { code: pr.locator.inputCode(origin?.stack ?? [], rootComp(c.cand, pr)?.src?.file) };
+      const code = pr.locator.inputCode(origin?.stack ?? []);
+      return code ? { code } : { code: null, noCode: NO_PLACE };
     },
     head: (c, b, pr) => requestHeadline(b, pr, c.pair.answered),
     describe: describeInput,
@@ -1347,13 +1362,15 @@ function rootOf(b: Building, pr: Pairing, silent: Silent[]): Found {
   // A root component that draws the value itself (`Percent`): what it draws on another card is
   // the root again, not its echo (demo/branches/README.md: calc-leaf — «no Effect»). The same
   // component as the root's, its changed code in that component's own file (a helper inside
-  // `Percent.tsx` too); a function it calls from elsewhere (`convert`) keeps its echo.
+  // `Percent.tsx` too); a function it calls from elsewhere (`convert`) keeps its echo. A component
+  // of the changed file with another name computes its own value just the same: its code is in the
+  // diff, so it is no echo of someone else's root. Without a place the name is all there is.
   const drawer = rule.screen ? rootComp(cause.cand, pr) : undefined;
   const drawsItself = (s: ScreenDiff) => {
     const c = drawer ? pr.candidate(s.at) : null;
     const comp = c && !c.below ? pr.comp("branch", c.root[1]) : undefined;
-    if (!comp || comp.name !== drawer?.name) return false;
-    if (!b.code) return true;
+    if (!comp) return false;
+    if (!b.code) return comp.name === drawer?.name;
     return !!comp.src && pr.locator.fileAt(comp.src.file)?.path === b.code.file;
   };
   const rest = rule.screen ? b.screens.filter((s) => s !== head) : b.screens;
@@ -1430,6 +1447,18 @@ export function compareVersions(base: Version, branch: Version, ctx: PageContext
       building.set(key, b);
     }
     if (screen) {
+      // The root's words are the changed file's own component's: the first element grouped here
+      // may be one that only reached the file by its imports.
+      const file = b.code?.file;
+      if (
+        file &&
+        b.cause.kind === cause.kind &&
+        (cause.kind === "front" || cause.kind === "unknown") &&
+        drawnByFile(screen, file, pr) &&
+        !b.screens.some((x) => drawnByFile(x, file, pr))
+      ) {
+        b.cause = cause;
+      }
       b.screens.push(screen);
       b.byValue = (b.byValue ?? true) && "byValue" in cause && !!cause.byValue;
     }

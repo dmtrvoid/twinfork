@@ -14,7 +14,7 @@
 // before it repeated the typing: «Field … changed» items of a state the person had already left
 // (the «6 left» of chapter 19 instead of 4).
 
-import { STEP_TIMEOUT_MS } from "../text/rules.js";
+import { PAGE_LOAD_MAX_MS, STEP_TIMEOUT_MS } from "../text/rules.js";
 import { SIDES, type Side } from "../types.js";
 
 /**
@@ -121,6 +121,17 @@ export class Catchup {
     }
     if (reasons.size > 1) return { side: null, why: "several" };
     return [...reasons.values()][0] ?? null;
+  }
+
+  /**
+   * The versions whose newest snapshot still says it is drawing its page (`loading`) or waiting for its data
+   * (`unanswered`), for at most PAGE_LOAD_MAX_MS from the first such snapshot. The list stops holding sooner (CATCHUP_MAX_MS):
+   * a page slow to draw — a dev server compiling the route, a board that never goes quiet — is on the list by then, and
+   * what a version has not drawn yet is no «removed in branch» (Screen.drawingNow).
+   */
+  undrawn(now: number): Side[] {
+    const young = (t: number | null) => t !== null && now - t < PAGE_LOAD_MAX_MS;
+    return SIDES.filter((side) => young(this.loading[side]) || young(this.unanswered[side]));
   }
 
   /** Some version has not caught up. */

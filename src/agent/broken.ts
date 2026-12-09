@@ -2,7 +2,7 @@
 // version's server answered `/` with 200 all the same — that says it is up, not that the page drew (a missing import is
 // a 500 of one module and a red overlay, or a white window). Read at every capture; nothing of the page changes.
 import type { Broken, OverlayBy, Uncompared } from "../compare/protocol.js";
-import { lastError } from "./failing.js";
+import { isBrowserNoise, lastError } from "./failing.js";
 
 /** How much of an overlay's or an error's words the snapshot keeps. */
 const WORDS_MAX = 240;
@@ -26,11 +26,14 @@ const shown = (el: Element | null | undefined): el is Element => {
  * `#webpack-dev-server-client-overlay`. Next: a dialog inside `nextjs-portal` — the portal itself is always there in
  * development (its badge), only an open dialog is an error over the page.
  */
-export function overlayOn(doc: Document = document): { by: OverlayBy; message?: string } | null {
+export function overlayOn(
+  doc: Document = document,
+): { by: OverlayBy; message?: string; host: Element } | null {
   const vite = doc.querySelector("vite-error-overlay");
   if (vite?.isConnected) {
     const root = vite.shadowRoot;
     return {
+      host: vite,
       by: "vite",
       message: said(root?.querySelector(".message-body")?.textContent ?? root?.textContent),
     };
@@ -41,7 +44,7 @@ export function overlayOn(doc: Document = document): { by: OverlayBy; message?: 
     try {
       words = said((frame as HTMLIFrameElement).contentDocument?.body?.textContent);
     } catch {}
-    return { by: "webpack", message: words };
+    return { host: frame as Element, by: "webpack", message: words };
   }
   for (const portal of doc.querySelectorAll("nextjs-portal")) {
     const root = portal.shadowRoot;
@@ -50,9 +53,36 @@ export function overlayOn(doc: Document = document): { by: OverlayBy; message?: 
     const desc = root.querySelector(
       "#nextjs__container_errors_desc, #nextjs__container_build_error_desc, [data-nextjs-dialog-header]",
     );
-    return { by: "next", message: said((desc ?? dialog).textContent) };
+    return { host: portal, by: "next", message: said((desc ?? dialog).textContent) };
   }
   return null;
+}
+
+const SHOWS = new Set([
+  "IMG",
+  "VIDEO",
+  "CANVAS",
+  "SVG",
+  "PICTURE",
+  "IFRAME",
+  "INPUT",
+  "BUTTON",
+  "SELECT",
+  "TEXTAREA",
+]);
+
+/** Whether the page drew something of its own: an element on screen outside the overlay that shows text, media or a control. */
+function drewApart(host: Element, doc: Document): boolean {
+  const look = (root: ParentNode): boolean => {
+    for (const el of root.querySelectorAll("*")) {
+      if (el === host || host.contains(el) || !shown(el)) continue;
+      if (SHOWS.has(el.tagName.toUpperCase())) return true;
+      for (const n of el.childNodes) if (n.nodeType === 3 && n.textContent?.trim()) return true;
+      if (el.shadowRoot && look(el.shadowRoot)) return true;
+    }
+    return false;
+  };
+  return look(doc.body ?? doc);
 }
 
 const NEEDLE_MIN = 16;
@@ -89,10 +119,16 @@ export function brokenPage(
   drew: boolean,
   uncompared: Uncompared,
   doc: Document = document,
-  words: string | undefined = lastError(),
+  wordsSaid: string | undefined = lastError(),
 ): Broken | undefined {
+  // The overlay is an error instead of the page only when the page drew nothing of its own: a page drawn in full under a
+  // recoverable error (hydration, a notice) is a page, compared as any other.
   const overlay = overlayOn(doc);
-  if (overlay) return { how: "overlay", ...overlay };
+  if (overlay && !uncompared.closed && !drewApart(overlay.host, doc)) {
+    const { host: _host, ...found } = overlay;
+    return { how: "overlay", ...found };
+  }
+  const words = isBrowserNoise(wordsSaid) ? undefined : wordsSaid;
   const printed = printsItsError(words, doc);
   if (printed) return { how: "error", message: printed };
   if (drew || uncompared.frames || uncompared.canvases || uncompared.closed) return undefined;

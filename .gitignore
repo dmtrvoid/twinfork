@@ -22,3 +22,6 @@ tmp/
 
 # The tutorial page, written by every `npm run tutorial`
 tutorial/
+
+# JetBrains IDE settings
+.idea/

@@ -359,6 +359,8 @@ export interface PersonVerdict extends MessageBase, OnPart {
   note?: string;
   /** An accept: the signature of what was accepted (signature.ts) — it holds while that is the same. */
   sig?: string;
+  /** An accept of a data item: each value it showed, signed apart (`valuesOf`) — dropping one keeps the accept. */
+  vals?: string[];
   /** An accept: what was accepted, in one line («Expenses → Website»), for the history. */
   was?: string;
 }

@@ -252,11 +252,45 @@ export function sameControl(
     const row = mine.index.rowOf(n, alike);
     if (row === null) continue;
     const pair = mine.pairs.get(row);
-    if (pair === undefined || !theirs.index.holds(pair, m)) return "ambiguous";
+    if (pair === undefined || !theirs.index.holds(pair, m)) return samePlace(here, there, i, alike);
     const named = mine.index.uniqueUnder(row);
-    if (![...theirs.index.uniqueUnder(pair)].some((k) => named.has(k))) return "ambiguous";
+    if (![...theirs.index.uniqueUnder(pair)].some((k) => named.has(k)))
+      return samePlace(here, there, i, alike);
   }
   return there.index.anchorOf(p);
+}
+
+/** What a row says: the tag, text and label of everything in it, in document order. */
+function rowSaid(page: PairedPage, n: number, alike: (x: SnapNode) => boolean): string {
+  const row = page.index.rowOf(n, alike) ?? n;
+  return page.index.nodes
+    .filter((x) => page.index.holds(row, x.i))
+    .map((x) => `${x.tag}|${x.text}|${x.label ?? ""}`)
+    .join("\n");
+}
+
+/**
+ * Alike ones nothing names (identical rows, icons of one `alt`): when both versions have as many of them and their rows
+ * say the same one after another, the one in the same place among them is the same control.
+ * Another count or another order — still "ambiguous".
+ */
+function samePlace(
+  here: PairedPage,
+  there: PairedPage,
+  i: number,
+  alike: (x: SnapNode) => boolean,
+): Anchor | "ambiguous" {
+  const mine = here.index.nodes.filter(alike);
+  const theirs = there.index.nodes.filter(alike);
+  const k = mine.findIndex((x) => x.i === i);
+  const target = theirs[k];
+  if (k < 0 || !target || mine.length !== theirs.length) return "ambiguous";
+  for (let j = 0; j < mine.length; j++) {
+    const a = mine[j];
+    const b = theirs[j];
+    if (!a || !b || rowSaid(here, a.i, alike) !== rowSaid(there, b.i, alike)) return "ambiguous";
+  }
+  return there.index.anchorOf(target.i);
 }
 
 export function anchorOf(nodes: SnapNode[], i: number): Anchor {

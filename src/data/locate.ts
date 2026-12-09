@@ -45,6 +45,25 @@ const DECLARES =
 const hunkAt = (f: MapFile, line: number) =>
   f.hunks.find((h) => h.lines > 0 && line >= h.start && line < h.start + h.lines);
 
+/**
+ * A hunk whose added lines are all imports (one line or a `import {` … `} from "x"` block): it
+ * computes no value, so it is not a place a value could have broken in. A hunk with a line the map
+ * did not keep, or none, is not proved so.
+ */
+function importsOnly(f: MapFile, h: Hunk): boolean {
+  const lines = (f.addedLines ?? []).filter((l) => l.line >= h.start && l.line < h.start + h.lines);
+  if (!lines.length) return false;
+  let open = false;
+  for (const { text } of lines) {
+    const t = text.trim();
+    if (open) open = !/\bfrom\s+["']/.test(t);
+    else if (/^(?:import|export)\b[^;]*\bfrom\s+["']/.test(t) || /^import\s+["']/.test(t)) continue;
+    else if (/^import\b/.test(t)) open = true;
+    else return false;
+  }
+  return !open;
+}
+
 function codeOfHunk(f: MapFile, h: Hunk, name?: string): CodeRef {
   return {
     file: f.path,
@@ -153,23 +172,23 @@ export class Locator {
    * root: the same code gave another number, which is not the branch's doing (null). No source at
    * all — a production build: the root stays, without a place.
    */
-  frontCode(c: CompFact): FrontPlace {
+  frontCode(c: CompFact, o: { imports?: boolean } = {}): FrontPlace {
     if (!c.src) return { code: null, noCode: NO_SOURCE };
     const own = this.fileAt(c.src.file);
     const line = c.src.line;
-    const live = own?.hunks.filter((h) => h.lines > 0) ?? [];
-    if (own && live.length) {
-      const h = live.find((x) => x.start >= line) ?? (live[live.length - 1] as Hunk);
+    // `imports: false` — a hunk of imports only is no place for a root that is not proved.
+    const live = (f: MapFile) =>
+      f.hunks.filter((h) => h.lines > 0 && (o.imports !== false || !importsOnly(f, h)));
+    const mine = own ? live(own) : [];
+    if (own && mine.length) {
+      const h = mine.find((x) => x.start >= line) ?? (mine[mine.length - 1] as Hunk);
       return { code: codeOfHunk(own, h, c.name) };
     }
     const served = c.src.file;
     const web = this.files
       .filter(
         (f) =>
-          f.layer === "web" &&
-          f.status !== "deleted" &&
-          f.hunks.some((h) => h.lines > 0) &&
-          this.ofPage(f.path),
+          f.layer === "web" && f.status !== "deleted" && live(f).length > 0 && this.ofPage(f.path),
       )
       .map((f) => ({ f, away: this.importsAway(f, served) }))
       .sort(
@@ -178,7 +197,7 @@ export class Locator {
           Number(b.f.loadedOn.length > 0) - Number(a.f.loadedOn.length > 0),
       );
     const f = web[0]?.f;
-    const h = f?.hunks.find((x) => x.lines > 0);
+    const h = f ? live(f)[0] : undefined;
     return f && h ? { code: codeOfHunk(f, h) } : null;
   }
 
@@ -221,10 +240,11 @@ export class Locator {
   }
 
   /**
-   * Input data: the frame of the request's stack (innermost first) inside a changed hunk, else
-   * the one in the candidate's own file, else the innermost.
+   * Input data: the frame of the request's stack (innermost first) inside a changed hunk. A frame
+   * outside every hunk is where the request is asked from, not a line the branch changed: no place
+   * (the root's «its code changed: line N» is only ever a line of the diff).
    */
-  inputCode(stack: SourceRef[], ownFile?: string): CodeRef | null {
+  inputCode(stack: SourceRef[]): CodeRef | null {
     for (const s of stack) {
       const f = this.fileAt(s.file);
       const h = f && hunkAt(f, s.line);
@@ -236,7 +256,6 @@ export class Locator {
         };
       }
     }
-    const s = (ownFile ? stack.find((x) => x.file === ownFile) : undefined) ?? stack[0];
-    return s ? this.codeOfSource(s, s.fn ?? "") : null;
+    return null;
   }
 }

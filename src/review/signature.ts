@@ -273,13 +273,30 @@ const unmarked = (sig: string) =>
   sig.endsWith(UNDETERMINED) ? sig.slice(0, -UNDETERMINED.length) : sig;
 
 /**
+ * Each value of a data item, signed apart (`PersonVerdict.vals`): an accept of a cause that showed several values holds
+ * while the item shows only values it accepted — the branch dropping one of them (`reset --hard`, a revert) leaves
+ * nothing new to look at. A value is its «before → after» alone: its `what` is the row's name, and that follows how the
+ * rows fold («Text changed in 2 rows · values differ» over two, «Text “$100.00”» over the one left). None — not a data
+ * item, or a noise one (its numbers are no part of what it stands on).
+ */
+export function valuesOf(s: Subject): string[] | undefined {
+  if (s.kind !== "data" || s.root.verdict === "noise") return undefined;
+  return s.root.values.map((v) => hash(JSON.stringify([v.base, v.branch])));
+}
+
+/**
  * An accept signed `sig` still holds over the item as it is now: the same signature — or, for a data
  * item, the same content where only the mark differs and the accept was not of an undetermined
- * source (a determined verdict that became undetermined, or an accept signed before the mark).
+ * source (a determined verdict that became undetermined, or an accept signed before the mark) — or, for a data item
+ * whose accept signed its values (`vals`), only values the accept saw, under the same rule for the mark.
  */
-export function acceptHolds(sig: string, s: Subject): boolean {
+export function acceptHolds(sig: string, s: Subject, vals?: readonly string[]): boolean {
   const now = signatureOf(s);
   if (sig === now) return true;
+  if (s.kind !== "data") return false;
   // An accept of an undetermined source carries the mark, and `unmarked` never does.
-  return s.kind === "data" && sig === unmarked(now);
+  if (sig === unmarked(now)) return true;
+  if (!vals?.length || sig.endsWith(UNDETERMINED)) return false;
+  const left = valuesOf(s);
+  return !!left?.length && left.every((v) => vals.includes(v));
 }

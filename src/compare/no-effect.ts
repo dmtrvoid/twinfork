@@ -8,20 +8,28 @@
 // and the messages' order.
 import type { Side } from "../types.js";
 import type { Mirrored, StepReport } from "./mirroring.js";
-import type { PageDiff } from "./types.js";
+import type { DiffItem, PageDiff } from "./types.js";
 
 /**
  * What the screen shows of the difference: equal marks — the same differences. By what the items say, not their ids: an id
  * is of one snapshot's nodes.
  */
-export function screenMark(diff: PageDiff, paths: Record<Side, string | null>): string {
+export function screenMark(
+  diff: PageDiff,
+  paths: Record<Side, string | null>,
+  /** Items that tell nothing of the click (the state of the press, `press-state.ts`): not in the mark. */
+  quiet: (it: DiffItem) => boolean = () => false,
+): string {
   return JSON.stringify([
     diff.state,
     paths.base,
     paths.branch,
-    diff.items.map((i) => [i.kind, i.label, i.detail ?? ""]),
+    diff.items.filter((i) => !quiet(i)).map((i) => [i.kind, i.label, i.detail ?? ""]),
   ]);
 }
+
+/** How long after the pages of the step the screen is watched for a click's late effect (`NoEffectProof.decide`). */
+const LATE_MS = 2000;
 
 export class NoEffectProof {
   /** The screen's mark at the leader's latest early word of a step, by its `t0`. */
@@ -29,7 +37,14 @@ export class NoEffectProof {
   /** The version whose page after its step window is still to come: its action was heard, its snapshot not yet. */
   private awaiting: Record<Side, boolean> = { base: false, branch: false };
   /** A click of no effect in one version, held until the screen after the step is known; `before` — the screen at its early word. */
-  private held: { r: Mirrored; before: string } | null = null;
+  private held: {
+    r: Mirrored;
+    before: string;
+    /** A click not repeated there: its effect in the leader may draw after the page of its window (`LATE_MS`). */
+    late: boolean;
+    /** The pages after the step showed the screen as before it; watched for a late change until then (0 — not yet). */
+    until: number;
+  } | null = null;
 
   /** The leader told a step at its event: the screen before it. */
   step(t0: number, mark: string) {
@@ -52,10 +67,10 @@ export class NoEffectProof {
    */
   hold(r: Mirrored): boolean {
     // A navigation or a request is the click's own doing, and what it brings may draw after the step's snapshot.
-    const x = r.diverged?.markupOnly ? noEffectOf(r.said) : undefined;
+    const x = r.diverged?.markupOnly ? provenOf(r) : undefined;
     if (!x || this.told?.t0 !== x.t0) return false;
     // One at a time: a newer one comes after the person's next step, and the older is released by then.
-    this.held = { r, before: this.told.mark };
+    this.held = { r, before: this.told.mark, late: x.noEffect !== true, until: 0 };
     this.told = null;
     return true;
   }
@@ -64,24 +79,42 @@ export class NoEffectProof {
    * With both pages after the step in, a held report is said only when the screen (`mark`, read only then) differs from
    * before the step; dropped otherwise. Still awaiting a page — held on, nothing said.
    */
-  decide(mark: () => string): Mirrored | undefined {
+  decide(mark: (r: Mirrored) => string, now = 0): Mirrored | undefined {
     const h = this.held;
     if (!h || this.awaiting.base || this.awaiting.branch) return undefined;
+    if (mark(h.r) !== h.before) {
+      this.held = null;
+      return h.r;
+    }
+    // A click that did something in the leader (the other version did not repeat it): the page of its window may come
+    // before the leader's render of it (a row opened in the tutorial's «Identical buttons»), so the screen is watched a
+    // moment longer — a change in it is the click's, an unchanged one proves the click showed nothing new.
+    if (h.late && (h.until === 0 || now < h.until)) {
+      if (h.until === 0) h.until = now + LATE_MS;
+      return undefined;
+    }
     this.held = null;
-    return mark() === h.before ? undefined : h.r;
+    return undefined;
   }
 
   /** The person's next step, or a new document (the step led away): what is held is said, as before this rule. */
   release(): Mirrored | undefined {
     const h = this.held;
     this.held = null;
-    return h?.r;
+    // Already found to show nothing new (and only watched on for a late change): nothing to say.
+    return h && h.until === 0 ? h.r : undefined;
   }
 }
 
-function noEffectOf(said: readonly StepReport[]) {
-  return said.find(
+/**
+ * The step report a held click is said by: the click of no effect in one version, or the one the other version did not
+ * repeat (alike elements it cannot tell apart, a hidden one) — «base did not repeat it» is as false as «did nothing» when the
+ * page shows the same after the step in both.
+ */
+function provenOf(r: Mirrored) {
+  const unrepeated = r.diverged?.unrepeated !== undefined && !r.diverged.missing;
+  return r.said.find(
     (x): x is Extract<StepReport, { kind: "step" | "values" }> =>
-      x.kind === "step" && x.noEffect === true,
+      x.kind === "step" && (x.noEffect === true || (unrepeated && !x.noElement)),
   );
 }

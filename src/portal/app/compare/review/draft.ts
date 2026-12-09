@@ -19,6 +19,8 @@ import { composerTargetOf } from "./comment-subject";
 export interface Parked {
   text: string;
   asked: ComposerTarget;
+  /** «Make it a fix» was chosen for these words. */
+  fix?: boolean;
 }
 
 export interface Draft {
@@ -26,6 +28,8 @@ export interface Draft {
   text: string;
   /** What the last request (or the selection, once it moved) fixed the box on; null — the selected item. */
   asked: ComposerTarget | null;
+  /** «Make it a fix» was chosen for the words in the box (it counts only while they end in «?»). */
+  asFix?: boolean;
   /** The item selected when the box last looked, to tell a selection that moved while the box was not drawn. */
   seen: string | null;
   /** Words left at their items by the item the box moved to, by item. */
@@ -72,10 +76,14 @@ export function askedPatch(
   if (target.item === now) return { asked: target };
   const parked = { ...draft.parked };
   if (draft.text.trim() && now)
-    parked[now] = { text: draft.text, asked: draft.asked ?? { item: now, mode: "comment" } };
+    parked[now] = {
+      text: draft.text,
+      asked: draft.asked ?? { item: now, mode: "comment" },
+      ...(draft.asFix ? { fix: true } : {}),
+    };
   const back = parked[target.item];
   delete parked[target.item];
-  return { text: back?.text ?? "", asked: target, parked };
+  return { text: back?.text ?? "", asked: target, asFix: !!back?.fix, parked };
 }
 
 /**
@@ -88,7 +96,7 @@ export function cameBackPatch(draft: Draft, selected: string | null): Partial<Dr
   if (!back) return null;
   const parked = { ...draft.parked };
   delete parked[selected];
-  return { text: back.text, asked: back.asked, parked };
+  return { text: back.text, asked: back.asked, asFix: !!back.fix, parked };
 }
 
 /** Words typed and not saved, and the item and mode they were typed for. */
@@ -97,15 +105,26 @@ export interface Unsaved {
   target: ComposerTarget;
   /** The item it is parked at; undefined — it is in the box. */
   parkedAt?: string;
+  /** «Make it a fix» was chosen for it. */
+  fix?: boolean;
 }
+
+/** «Make it a fix» holds for words that still end in «?» and are not a question's own. */
+export const isFix = (text: string, asFix: boolean | undefined, question: boolean): boolean =>
+  !!asFix && /\?\s*$/.test(text.trim()) && !question;
 
 /** Every unsaved words of the pair: those in the box (for its target) and those parked at other items. */
 export function unsavedOf(draft: Draft, selected: string | null): Unsaved[] {
   const all: Unsaved[] = [];
   if (draft.text.trim())
-    all.push({ text: draft.text, target: composerTargetOf(draft.asked, selected) });
+    all.push({
+      text: draft.text,
+      target: composerTargetOf(draft.asked, selected),
+      ...(draft.asFix ? { fix: true } : {}),
+    });
   for (const [item, p] of Object.entries(draft.parked))
-    if (p.text.trim()) all.push({ text: p.text, target: p.asked, parkedAt: item });
+    if (p.text.trim())
+      all.push({ text: p.text, target: p.asked, parkedAt: item, ...(p.fix ? { fix: true } : {}) });
   return all;
 }
 

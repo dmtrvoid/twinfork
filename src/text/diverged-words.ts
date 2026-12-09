@@ -22,11 +22,27 @@ export const DIVERGED = {
   aligningTitle: (idle: string) => `Click in ${idle} to align the versions`,
   aligningBody: (idle: string, acted: string) =>
     `Your next click in ${idle} is not repeated in ${acted}: bring ${idle} to the state ${acted} shows.`,
-  align: (idle: string) => `Align: click in ${idle}`,
+  /** The card's one button, on the frame of the version that did not follow. */
+  align: (idle: string) => `Point to it in ${idle}`,
   cancel: "Cancel",
+  /** The card on the lagging frame: its title, and the one line of why. */
+  lagTitle: (idle: string) => `${cap(idle)} didn't follow`,
+  lagReason: (idle: string, missing = false, unrepeated?: string) =>
+    missing
+      ? `${cap(idle)} has no such element.`
+      : unrepeated
+        ? `${cap(unrepeated)}.`
+        : `The click did nothing in ${idle}.`,
+  /** The tag over the frame while the person points: «“Me”» — the element's name from the step, none — «place». */
+  /** Under the card's button: what it does not do for the person. */
+  lagHint: (idle: string, thing?: string) =>
+    `Then click the same ${thing ?? "place"} in ${idle} yourself — Twinfork could not repeat it there.`,
+  clickSameHere: (thing?: string) => `Click the same ${thing ?? "place"} here`,
   /** To the step's card, where what was found since waits as its tree. */
   toStep: "Under the step ›",
-  reload: "Reload both",
+  reload: "or reload both pages",
+  /** The label at the click on the branch frame while the click on an element the branch added is the step in force. */
+  clickTag: "your click · new in branch",
   card: "Versions diverged",
   notItem: "not a review item",
   step: "Step",

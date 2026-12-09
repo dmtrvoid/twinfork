@@ -105,9 +105,12 @@ function start(cfg: AgentConfig) {
         },
       });
       // A page not drawn (blank, an error overlay over it, the app's own printed error) or a sign-in form where the
-      // app should be (`signInGate`) is no page seen: what it loaded waits for the snapshot that draws the app, and the
-      // branch map does not count its files as compared.
-      if (snapshot.broken || signInGate(snapshot)) return;
+      // app should be (`signInGate`) is no page seen: what it loaded waits for the snapshot that draws this page — not
+      // the next page's (`hold`) — and the branch map does not count its files as compared.
+      if (snapshot.broken || signInGate(snapshot)) {
+        modules.hold(snapshot.path);
+        return;
+      }
       readFacts();
       const urls = modules.take(snapshot.path);
       if (urls) post({ type: "modules", path: snapshot.path, urls });
@@ -192,7 +195,10 @@ function start(cfg: AgentConfig) {
     highlight: (m) => viewport.setHighlight(m),
     focus: (m) => viewport.focus(m),
     blur: () => viewport.blur(),
-    zoom: (m) => overlay.setZoom(m.k),
+    zoom: (m) => {
+      overlay.setZoom(m.k);
+      cursor.setZoom(m.k);
+    },
     resnapshot: () => page.capture(true),
     "login-retry": () => login.retry(),
     perform: (m) => {
@@ -202,6 +208,7 @@ function start(cfg: AgentConfig) {
     // Said only to the probe's unseen frame (src/agent/data-look.ts), never to a version on screen.
     "data-steps": () => {},
     mode: (m) => cursor.setMode(m.split),
+    "click-tag": (m) => cursor.setClickTag(m.on),
     "cursor-map": (m) => cursor.setMap(m),
     ghost: (m) => cursor.setGhost(m),
     "ghost-off": (m) => cursor.ghostOff(m.release === true),

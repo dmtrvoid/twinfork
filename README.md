@@ -22,7 +22,7 @@ The full guide — every step, the screen, the commands, `config.yml` — is [do
 
 ## Quick start
 ```bash
-npm install -g twinfork@0.1.0-beta.1   # a pre-release: name the exact version
+npm install -g twinfork@0.1.0-beta.2   # a pre-release: name the exact version
 cd your-project
 npx twinfork                           # the portal: the “Branches” screen, a review of any branch by a button
 ```
@@ -107,15 +107,17 @@ tutorial are not published yet. Bugs and questions — [GitHub issues](https://g
 What each version brought — [CHANGELOG.md](CHANGELOG.md).
 
 ## License
-Twinfork is source-available, not open source: the code is public, and its use is governed by the
-[PolyForm Noncommercial License 1.0.0](LICENSE). In plain words (the [LICENSE](LICENSE) text is what
+Twinfork is source-available, not open source: the code is public, and you may use it under either of
+two licences, whichever fits — the [PolyForm Noncommercial License 1.0.0](LICENSE) or the
+[PolyForm Free Trial License 1.0.0](LICENSE-FREE-TRIAL). In plain words (the licence texts are what
 counts, this is only a summary):
 
-- **Free for noncommercial use** — learning, personal and hobby projects, research, trying Twinfork
-  out for yourself. Charities, schools, public research bodies and government institutions may use it
-  free as well.
-- **Commercial use needs a commercial licence** — using Twinfork at work or for a client, and building
-  or offering a product or service on its code.
+- **Free for noncommercial use** — learning, personal and hobby projects, research. Charities, schools,
+  public research bodies and government institutions may use it free as well.
+- **Free to try at work** — you, or your company, may evaluate whether Twinfork suits your project for
+  less than 32 consecutive calendar days, on your work projects too (the Free Trial licence).
+- **Commercial use beyond the trial needs a commercial licence** — using Twinfork at work or for a client,
+  and building or offering a product or service on its code.
 - **Commercial licences** are planned for individual developers (to bring Twinfork to work) and for
   companies. To get one, write to the author: dmitrii.igorevich.agapov@gmail.com.
 

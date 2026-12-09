@@ -10,7 +10,7 @@ import type { Beyond } from "../review/types.js";
 import { servedFile } from "../text/folders.js";
 import { wholeWordRe } from "../text/regex.js";
 import { MAX_TEXT } from "./edit-touches.js";
-import { textsOf } from "./link.js";
+import { inComponent, textsOf } from "./link.js";
 import type { BranchMap, MapFile, Unshown } from "./types.js";
 
 /**
@@ -39,6 +39,10 @@ export interface LineFacts {
  */
 const NOT_CODE =
   /^(?:$|\/\/|\/\*|\*|<!--|-->|\{#|<%#|#\s|[})\]]+[;,]?$|<\/[\w.-]+>$|<%-?\s*[})\]]+\)?;?\s*-?%>$)|^(?:import\b|export\s+(?:\*|\{[^}]*\})\s+from\b)/;
+
+/** A JSX file with a changed component in it: what an element of the page is drawn by. */
+const drawsComponent = (f: Pick<MapFile, "path" | "hunks">): boolean =>
+  /\.[jt]sx$/.test(f.path) && inComponent(f);
 
 /** Page items: a page new on the branch, or rewritten past matching, is accepted as a whole — and its files with it. */
 const isPageItem = (e: Entry) => e.kind === "new-page" || e.kind === "rewritten";
@@ -94,7 +98,9 @@ export function unshownOf(
     const [from, to] = facts.bodyOf(code.line, code.name) ?? [code.line, code.line];
     for (const line of all) if (line >= from && line <= to) shown.add(line);
   }
-  if (lineless && noLine === "file") return [];
+  // A component file a production build gives no line for: its item is named at this file, and the build's missing map is what
+  // leaves the lines unlinked — «no item shows» would say what is not known. A module of functions stays judged by lines.
+  if (lineless && (noLine === "file" || drawsComponent(f))) return [];
   const out: Unshown[] = [];
   for (const lines of hunks) {
     if (noLine === "hunk" && lines.some((l) => shown.has(l))) continue;

@@ -27,6 +27,7 @@ import {
   ID_SHAPES,
   PAGE_ID_MIN_LENGTH,
   PER_VERSION_ID,
+  SHORT_SHA,
   SLUG_SIGN,
   USE_ID,
 } from "./rules.js";
@@ -95,10 +96,16 @@ export function idsIn(text: string): Array<{ id: string; at: number }> {
   const out = longIdsIn(text);
   // React's useId inside a value (`base-ui-_r_4_-viewport`, a `data-id`): the underscores split it from
   // the runs above, so it is looked for on its own.
-  if (!text.includes("_r_")) return out;
-  for (const m of text.matchAll(new RegExp(USE_ID, "gi"))) out.push({ id: m[0], at: m.index });
-  return out.sort((x, y) => x.at - y.at);
+  if (text.includes("_r_"))
+    for (const m of text.matchAll(new RegExp(USE_ID, "gi"))) out.push({ id: m[0], at: m.index });
+  // A git sha shown short (a footer's build, a session's cut id): shorter than any run above, a shape of its own.
+  if (text.length >= 7)
+    for (const m of text.matchAll(SHORT_SHA)) out.push({ id: m[0], at: m.index });
+  return out.length > 1 ? out.sort((x, y) => x.at - y.at) : out;
 }
+
+/** React's useId alone: a render's number, never the identity of a thing — masked even where both versions show it. */
+export const isUseId = (id: string): boolean => new RegExp(`^${USE_ID.source}$`, "i").test(id);
 
 function longIdsIn(text: string): Array<{ id: string; at: number }> {
   const out: Array<{ id: string; at: number }> = [];

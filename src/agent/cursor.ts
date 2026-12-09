@@ -7,10 +7,12 @@
 // classes) and the page hears the pointer come (`Repeat`); the same for the focus.
 import type { Point } from "../compare/anchor.js";
 import type { AgentMessage, PortalMessage } from "../compare/protocol.js";
+import { DIVERGED } from "../text/diverged-words.js";
 import { REPEAT_SETTLE_MS } from "../text/rules.js";
 import { OVERLAY_ID } from "./capture.js";
 import { levelOf } from "./cursor-level.js";
 import { closestOf, eventElement, focusedElement, nodeUnder, pointIn } from "./dom.js";
+import { MAX_U } from "./overlay.js";
 import type { Page } from "./page.js";
 import { kindColor } from "./palette.js";
 import { installPseudoStates, type PseudoStates } from "./pseudo.js";
@@ -47,6 +49,10 @@ const CSS = `
 .ring { position: fixed; width: 26px; height: 26px; margin: -13px 0 0 -13px; border: 2px solid #171717;
   border-radius: 50%; pointer-events: none; animation: ring .45s ease-out forwards; }
 @keyframes ring { from { opacity: .7; transform: scale(.5); } to { opacity: 0; transform: scale(1.3); } }
+.click-tag { position: fixed; left: 0; top: 0; scale: var(--u, 1); transform-origin: 0 0; display: none; align-items: center; gap: 6px; pointer-events: none;
+  font: 600 11.5px -apple-system, system-ui, sans-serif; color: #171717; background: #fff; border-radius: 999px;
+  padding: 4px 10px 4px 8px; box-shadow: 0 0 0 1px #ddd, 0 2px 6px rgba(0,0,0,.12); white-space: nowrap; }
+.click-tag i { width: 8px; height: 8px; border-radius: 50%; display: block; }
 .caret { position: fixed; width: 2px; background: #171717; pointer-events: none; animation: blink 1s steps(1) infinite; }
 @keyframes blink { 50% { opacity: 0; } }
 `;
@@ -79,6 +85,11 @@ export class Cursor {
   private box: HTMLElement;
   private edge: HTMLElement;
   private caretEl: HTMLElement;
+  /** «your click · new in branch»: where the person's click on an element the branch added was (`setClickTag`). */
+  private tagEl: HTMLElement;
+  private tagOn = false;
+  /** The person's last press here: the element it hit and where in it, for the label to stand there. */
+  private pressed: { el: Element; at: Point; x: number; y: number } | null = null;
   private ghost: Ghost | null = null;
   private caret: Caret | null = null;
   private down = false;
@@ -110,11 +121,20 @@ export class Cursor {
     this.edge.className = "edge";
     this.caretEl = document.createElement("div");
     this.caretEl.className = "caret";
-    this.layer.append(this.box, this.ghostEl, this.edge, this.caretEl);
+    this.tagEl = document.createElement("div");
+    this.tagEl.className = "click-tag";
+    const dot = document.createElement("i");
+    // The dot's colour by the CSSOM, not a `style` attribute a strict CSP refuses.
+    dot.style.background = kindColor("added");
+    this.tagEl.append(dot, DIVERGED.clickTag);
+    this.layer.append(this.box, this.ghostEl, this.edge, this.caretEl, this.tagEl);
     root.append(this.layer);
     this.hide();
     this.listen();
-    const redraw = () => this.draw();
+    const redraw = () => {
+      this.draw();
+      this.drawTag();
+    };
     addEventListener("scroll", redraw, { capture: true, passive: true });
     addEventListener("resize", redraw, { passive: true });
   }
@@ -197,6 +217,18 @@ export class Cursor {
       if (!e.isTrusted || !el) return;
       this.down = down;
       if (down && this.split) this.ring(e.clientX, e.clientY);
+      if (down) {
+        const r = el.getBoundingClientRect();
+        this.pressed = {
+          el,
+          x: e.clientX,
+          y: e.clientY,
+          at: {
+            x: r.width ? Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)) : 0.5,
+            y: r.height ? Math.min(1, Math.max(0, (e.clientY - r.top) / r.height)) : 0.5,
+          },
+        };
+      }
       this.pending = { x: e.clientX, y: e.clientY, el };
       this.report();
     };
@@ -379,6 +411,49 @@ export class Cursor {
     this.pseudo?.set({ focus: null });
     this.repeat.focus(null);
     this.draw();
+  }
+
+  /**
+   * The person's click here was on an element the branch added (`on`), or that step is over: the label «your click · new
+   * in branch» at the place of the click, in either view; the place follows the element when the page scrolls.
+   */
+  setClickTag(on: boolean) {
+    this.tagOn = on;
+    this.drawTag();
+  }
+
+  private drawTag() {
+    const p = this.pressed;
+    if (!this.tagOn || !p) {
+      this.tagEl.style.display = "none";
+      return;
+    }
+    // The element may be gone (the click removed it): the place of the click itself, then.
+    let x = p.x;
+    let y = p.y;
+    let above = p.y;
+    if (p.el.isConnected) {
+      const r = p.el.getBoundingClientRect();
+      x = r.left + r.width * p.at.x;
+      y = r.top + r.height * p.at.y;
+      above = r.top;
+    }
+    this.tagEl.style.display = "inline-flex";
+    const box = this.tagEl.getBoundingClientRect();
+    const w = box.width;
+    const h = box.height;
+    // Over the clicked element, not over what the click opened under it; below the click only when there is no room above.
+    const left = Math.max(4, Math.min(x + 12, innerWidth - w - 4));
+    const top = above - h - 4 >= 4 ? above - h - 4 : Math.min(y + 14, innerHeight - h - 4);
+    this.tagEl.style.left = `${left}px`;
+    this.tagEl.style.top = `${top}px`;
+  }
+
+  /** The portal draws this page at `k` (the split view, the lens): the label keeps its size on the person's screen, as the overlay's. */
+  setZoom(k: number) {
+    const u = Number.isFinite(k) && k > 0 ? Math.min(MAX_U, 1 / k) : 1;
+    this.tagEl.style.setProperty("--u", String(u));
+    this.drawTag();
   }
 
   private hide() {

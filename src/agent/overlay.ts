@@ -15,7 +15,7 @@ import { adoptStyles } from "./sheet.js";
 const NEUTRAL = "0.2 0 0";
 
 /** The most the overlay is enlarged to hold its size on a page drawn small. */
-const MAX_U = 4;
+export const MAX_U = 4;
 
 /** The verdict badge's size: the CSS of `.badge` and the placement beside the element share it. */
 const BADGE = 16;
@@ -600,11 +600,12 @@ export class Overlay {
       g.style.setProperty("--c", toneOf(f.card.kind));
       g.textContent = look.glyph;
       hd.append(g, look.word);
-      // The element's number in the list; an element without one (under a data root) has no
-      // place to count from: «of N» alone would say nothing.
-      if (mark?.n) {
+      // The item's own number in the list (the card's, not the drawn element's mark: a removed item stands at its
+      // neighbour, which has a number of its own); an item without one (under a data root) has no place to count
+      // from: «of N» alone would say nothing.
+      if (f.card.n) {
         const n = document.createElement("b");
-        n.textContent = `${mark.n} of ${f.card.of}`;
+        n.textContent = `${f.card.n} of ${f.card.of}`;
         hd.append(" · ", n);
       }
       if (f.card.more) hd.append(` · ${f.card.more} more`);

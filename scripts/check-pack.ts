@@ -87,6 +87,7 @@ function main(): void {
     for (const required of [
       "CHANGELOG.md",
       "LICENSE",
+      "LICENSE-FREE-TRIAL",
       "NOTICE",
       "dist/cli.js",
       "dist/portal/app/THIRD_PARTY_NOTICES.txt",
@@ -98,7 +99,7 @@ function main(): void {
     const maps = paths.filter((p) => p.endsWith(".map"));
     check(maps.length === 0, `the tarball ships source maps: ${maps.slice(0, 3).join(", ")} …`);
     ok(
-      "tarball has CHANGELOG.md, LICENSE, NOTICE, both THIRD_PARTY_NOTICES.txt, no .map files and no leftovers",
+      "tarball has CHANGELOG.md, LICENSE, LICENSE-FREE-TRIAL, NOTICE, both THIRD_PARTY_NOTICES.txt, no .map files and no leftovers",
     );
 
     const project = join(tmp, "install");

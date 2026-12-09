@@ -258,6 +258,9 @@ export const VALUES_DIFFER = "values differ";
 /** «List item changed in 9 rows»: rows of one edit, after another left them. */
 export const foldLabel = (field: string, n: number): string => `${field} changed in ${n} rows`;
 
+/** Is the label a fold label («Field changed in 2 rows»): it names rows, not an element's kind. */
+export const isFoldLabel = (label: string): boolean => / changed in \d+ rows\b/.test(label);
+
 /** «Amount changed in 12 rows · values differ». */
 export const valuesDifferLabel = (field: string, n: number): string =>
   `${foldLabel(field, n)} · ${VALUES_DIFFER}`;

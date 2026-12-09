@@ -37,14 +37,14 @@ import { type RoundKind, roundLook } from "../round/slice.js";
 import { isOwnPath, ownAddress, pathname } from "../text/address.js";
 import { CHECKING_MAX_MS, PAGE_LOAD_MAX_MS } from "../text/rules.js";
 import { otherSide as other, SIDES, type Side } from "../types.js";
-import { anchorKey, effectKey, resolveAnchor } from "./anchor.js";
+import { anchorKey, anchorName, effectKey, resolveAnchor } from "./anchor.js";
 import { Apart } from "./apart.js";
 import { baseTestEntries } from "./basetests.js";
 import { Catchup, type Waiting } from "./catchup.js";
 import { type ConsequencesView, stepStanding } from "./consequences.js";
 import type { DataDeps } from "./data-look.js";
 import { emptyDiff } from "./diff.js";
-import { checkOf, DivergedVersions, type DivergedView } from "./diverged.js";
+import { checkOf, DivergedVersions, type DivergedView, type ExpectedView } from "./diverged.js";
 import type { Command } from "./engine.js";
 import { ghostMarks, selfBoxes } from "./ghost.js";
 import {
@@ -83,7 +83,8 @@ import { type Mirrored, Mirroring, type MirrorQueue, type StepReport } from "./m
 import { NoEffectProof, screenMark } from "./no-effect.js";
 import { type Effect, Observation, schemaEntries } from "./observation.js";
 import { codeOfNode, type ElementCode, routeOfPage } from "./one-change.js";
-import { componentNames, type OwnCode, ownCodeNodes } from "./own-code.js";
+import { componentNames, ownCodeNodes } from "./own-code.js";
+import { isPressState, type PressScopes, pressScope } from "./press-state.js";
 import {
   type AgentMessage,
   isGeometryKind,
@@ -264,6 +265,16 @@ export interface SessionState {
    * and was sent on); null — it did not.
    */
   left: { from: string; to: string } | null;
+  /**
+   * The addresses (path, query, `#…`) both versions' snapshots showed together, in that order — what the person
+   * has looked at, empty pages too (no file, no module, nothing in the branch map). Kept over a reset: the review's.
+   */
+  visited: string[];
+  /**
+   * Every address an app took the versions away from with no step of the person's (a redirect: «/» to «/en/app»):
+   * `from` was shown as `to`. `left` says it for the moment, this keeps it.
+   */
+  redirects: { from: string; to: string }[];
   /** The review's tasks and where each stands this round (src/compare/tasks.ts). */
   tasks: TaskView[];
   /** What the mirror still waits for, and when it last took a message up. */
@@ -274,6 +285,11 @@ export interface SessionState {
    * show the same.
    */
   diverged: DivergedView | null;
+  /**
+   * A click on an element the branch added (`Diverged.expected`): not a parting — nothing is held back, the pages go on being
+   * compared and what differs after the click is found as usual, its effect. Null — no such click.
+   */
+  expected: ExpectedView | null;
   /**
    * What steps of a different outcome hold back — undecided or sent back —
    * by step. A step decided «✓ Intended» holds nothing: its consequences are `entries`, `afterStep` it.
@@ -362,9 +378,12 @@ export function initialSessionState(path = "/"): SessionState {
     seen: [],
     checked: [],
     left: null,
+    visited: [],
+    redirects: [],
     tasks: [],
     mirrorQueue: { waiting: 0, at: null },
     diverged: null,
+    expected: null,
     consequences: [],
     look: null,
     pageNoise: [],
@@ -674,6 +693,7 @@ export class CompareSession {
 
   onAgent(side: Side, m: AgentMessage): Command[] {
     const out = this.handle(side, m);
+    out.push(...this.clickTag());
     this.syncMirrorQueue();
     out.push(...this.holdMoved());
     this.syncRequests();
@@ -686,6 +706,17 @@ export class CompareSession {
       ...this.syncApart(),
       ...this.syncLook(),
     ];
+  }
+
+  /** Whether the branch was told its click is the one on an element it added (`click-tag`). */
+  private clickTagged = false;
+
+  /** The branch's label at the click, as long as `expected` stands: said when it starts and when it ends, not between. */
+  private clickTag(): Command[] {
+    const on = this.diverged.expectation !== null;
+    if (on === this.clickTagged) return [];
+    this.clickTagged = on;
+    return [{ side: "branch", msg: { type: "click-tag", on } }];
   }
 
   // ---------- the branch's probe ----------
@@ -854,6 +885,7 @@ export class CompareSession {
         this.screen.set(side, null);
         this.itself.hello(side);
         this.catchup.hello(side);
+        this.screen.drawingNow(this.catchup.undrawn(this.now()));
         this.mirroring.hello(side);
         this.sayProven(this.noEffect.release());
         this.repeats.hello(side, side === this.leader());
@@ -901,14 +933,20 @@ export class CompareSession {
         if (side === "base") this.look.saw(m.snapshot);
         // What the version changed by itself since its last snapshot is known before the screen compares this one.
         const itself = this.itself.saw(side, m.snapshot, this.screen.whole.items.length > 0);
+        this.catchup.snapshot(side, m.snapshot, this.now());
+        this.screen.drawingNow(this.catchup.undrawn(this.now()));
         this.screen.set(side, m.snapshot);
         if (itself) this.dropItself(m.snapshot.path);
         this.noEffect.snapshot(side);
-        this.sayProven(this.noEffect.decide(() => this.screenMark()));
-        this.catchup.snapshot(side, m.snapshot, this.now());
+        this.sayProven(
+          this.noEffect.decide((r) => this.screenMark(r.diverged?.step.step), this.now()),
+        );
         this.observation.snapshot(this.now(), side, m.snapshot.login);
         // The session's start path is a guess until the leading version's first page reports.
-        if (side === this.leader()) this.journal.started(m.snapshot.path, this.now());
+        if (side === this.leader()) {
+          const asked = this.journal.started(m.snapshot.path, this.now());
+          if (asked !== null) this.redirected(asked, m.snapshot.path);
+        }
         this.patch({
           login: { ...this.state.login, [side]: m.snapshot.login },
           ...(side === this.state.top
@@ -1184,8 +1222,9 @@ export class CompareSession {
     this.sayProven(this.noEffect.release());
     this.itself.step();
     const cmds = this.mirroring.step(side, m, this.mirrors(side));
-    // The screen before the step, for a click of no effect in one version (src/compare/no-effect.ts).
-    if (cmds.length) this.noEffect.step(m.t0, this.screenMark());
+    // The screen before the step, for a click of no effect in one version or one not repeated there (src/compare/no-effect.ts).
+    if (cmds.length || (this.mirrors(side) && m.step.type === "click"))
+      this.noEffect.step(m.t0, this.screenMark(m.step));
     // The leader's page after the step comes after its window: the list waits for it as well.
     this.sentOver(cmds, side);
     return cmds;
@@ -1260,7 +1299,7 @@ export class CompareSession {
    * their step, when it has an item, else gone.
    */
   private endDiverged() {
-    if (!this.diverged.active) return;
+    if (!this.diverged.active && !this.diverged.expectation) return;
     this.list.drop(this.diverged.end(this.list.entries, this.reviewRound));
     this.settleConsequences();
   }
@@ -1296,7 +1335,9 @@ export class CompareSession {
     if (this.state.paused.length) return r.cmds;
     // A click of no effect in one version waits for the screen after it (src/compare/no-effect.ts).
     if (this.noEffect.hold(r)) {
-      this.sayProven(this.noEffect.decide(() => this.screenMark()));
+      this.sayProven(
+        this.noEffect.decide((r) => this.screenMark(r.diverged?.step.step), this.now()),
+      );
       return r.cmds;
     }
     return this.said(r);
@@ -1319,9 +1360,24 @@ export class CompareSession {
   }
 
   /** The screen's mark of the difference, for a click of no effect in one version. */
-  private screenMark(): string {
+  private screenMark(step?: Step): string {
     const path = (side: Side) => this.screen.get(side)?.path ?? null;
-    return screenMark(this.screen.whole, { base: path("base"), branch: path("branch") });
+    const scopes = step ? this.pressScopes(step) : {};
+    return screenMark(this.screen.whole, { base: path("base"), branch: path("branch") }, (it) =>
+      isPressState(it, scopes),
+    );
+  }
+
+  /** Where a click's own state may stand in each version: the pressed control of the step's target (`press-state.ts`). */
+  private pressScopes(step: Step): PressScopes {
+    const target = targetOf(step);
+    const out: PressScopes = {};
+    for (const side of ["base", "branch"] as const) {
+      const nodes = this.screen.get(side)?.nodes;
+      const hit = nodes && target ? resolveAnchor(nodes, target) : null;
+      if (nodes && hit) out[side] = pressScope(nodes, hit.i);
+    }
+    return out;
   }
 
   /** A held click of no effect in one version that is said after all. */
@@ -1352,7 +1408,19 @@ export class CompareSession {
       .map((x) => (x.kind === "step" && !x.noEffect ? { ...x, within: this.within(x) } : x))
       .filter((x) => this.list.report(x, this.state.path));
     // What the list finds from here on compares two different states.
-    if (r.diverged) {
+    if (r.diverged?.expected) {
+      // The branch's own addition was clicked: its effect, nothing held back, nothing to align.
+      const said = r.said.find(
+        (x): x is Extract<StepReport, { kind: "step" | "values" }> => x.kind === "step",
+      );
+      const item = said ? stepUidOf(said, this.state.path) : null;
+      const target = targetOf(r.diverged.step.step);
+      this.diverged.expect({
+        step: describeStep(r.diverged.step.step),
+        name: target ? anchorName(target) : describeStep(r.diverged.step.step),
+        ...(item && this.list.get(item) ? { item } : {}),
+      });
+    } else if (r.diverged) {
       // The step's own item, if it has one — what is found from here on is kept under it.
       const said = check
         ? undefined
@@ -1704,6 +1772,7 @@ export class CompareSession {
     // The block left under the pointer: no leave is heard of a block that is gone.
     if (!this.screen.noisy.length) this.noisePointed = false;
     this.syncLinks();
+    this.noteVisited();
     this.refreshList();
     this.drawn = this.hold();
     return [
@@ -1956,6 +2025,7 @@ export class CompareSession {
       selection,
       lens: liveElement(subject),
       diverged: this.diverged.view(held),
+      expected: this.diverged.expectation,
     });
     // The steps' trees change with a step's finds or a decision, not with every word of the agents.
     const consequences = this.diverged.views(this.list.entries, this.reviewRound);
@@ -2317,6 +2387,8 @@ export class CompareSession {
           },
         });
       const dressed = !lens && at.exact;
+      const order = screenEntries(this.shown(), this.state.tasks, this.app);
+      const place = order.findIndex((e) => e.uid === uid) + 1;
       out.push({
         side,
         msg: {
@@ -2337,7 +2409,8 @@ export class CompareSession {
                     kind: item.kind,
                     // Of the screen's numbered rows (rows.ts): not an entry under a data root, nor one of a
                     // state the person left.
-                    of: screenEntries(this.shown(), this.state.tasks, this.app).length,
+                    ...(place ? { n: place } : {}),
+                    of: order.length,
                     more: item.repeat ? item.repeat.count - 1 : 0,
                   },
                 }
@@ -2508,6 +2581,24 @@ export class CompareSession {
     const left = (status?.state === "stopped" && status.away) || this.journal.bounced();
     const was = this.state.left;
     if (left?.from !== was?.from || left?.to !== was?.to) this.patch({ left });
+    if (left) this.redirected(left.from, left.to);
+  }
+
+  /** `from` was shown as `to`: the address a route names is where the app took it (kept, `SessionState.redirects`). */
+  private redirected(from: string, to: string) {
+    if (from === to || this.state.redirects.some((r) => r.from === from && r.to === to)) return;
+    this.patch({ redirects: [...this.state.redirects, { from, to }] });
+  }
+
+  /** The page both versions' snapshots are of now is a page looked at (`SessionState.visited`). */
+  private noteVisited() {
+    const base = this.screen.get("base");
+    const branch = this.screen.get("branch");
+    if (!base || !branch || base.path !== branch.path) return;
+    // A blank document still on its way is no page yet; an empty one that has loaded is a page seen.
+    if ([base, branch].some((x) => x.broken?.how === "blank" && x.loading)) return;
+    const at = `${branch.path}${fragmentOf(branch.href)}`;
+    if (!this.state.visited.includes(at)) this.patch({ visited: [...this.state.visited, at] });
   }
 
   /** The numbers waited CHECKING_MAX_MS for their data item — items of their own now. */
@@ -2525,9 +2616,11 @@ export class CompareSession {
       branch: this.screen.get("branch")?.path ?? null,
     });
     this.reading.tick();
+    // The wait for a page to be drawn ran out (`Catchup.undrawn`): what it left out of the diff is compared now.
+    const drawn = this.screen.drawingNow(this.catchup.undrawn(this.now()));
     return [
       ...this.waitedLong(),
-      ...this.holdMoved(),
+      ...(drawn ? this.recompute() : this.holdMoved()),
       ...this.afterReplay(this.replay.poll()),
       ...this.syncApart(),
       ...this.syncLook(),
@@ -2711,6 +2804,7 @@ export class CompareSession {
       held: false,
       waiting: null,
       diverged: null,
+      expected: null,
       consequences: [],
       look: null,
       pageNoise: [],

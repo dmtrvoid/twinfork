@@ -59,7 +59,7 @@ import { BringBack } from "./BringBack";
 import { commentOn } from "./comment-on";
 import { hereOf } from "./comment-subject";
 import { DecisionActions, DecisionTitle } from "./DecisionShell";
-import { remarkInput, unsavedOf, useDraft } from "./draft";
+import { isFix, remarkInput, unsavedOf, useDraft } from "./draft";
 import { type MergeLine, mergeLines } from "./merge-lines";
 import { mergeTitle, readyLine } from "./merge-words";
 import {
@@ -433,10 +433,14 @@ export function ReturnBody() {
     try {
       if (withTyped) {
         for (const u of unsaved) {
-          const input = remarkInput(u.target, u.text);
+          const input = remarkInput(
+            u.target,
+            u.text,
+            isFix(u.text, u.fix, u.target.mode === "question"),
+          );
           if (!input) continue;
           await actions.say(u.target.item, input);
-          if (u.parkedAt === undefined) changeDraft({ text: "", asked: null });
+          if (u.parkedAt === undefined) changeDraft({ text: "", asked: null, asFix: false });
           else {
             const { [u.parkedAt]: _saved, ...rest } = draft.parked;
             changeDraft({ parked: rest });

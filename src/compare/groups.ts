@@ -10,7 +10,7 @@
 // (src/compare/step-cause.ts), what was found after a step of another outcome is the step's tree (src/compare/consequences.ts).
 // An entry is in at most one group. A group is two or more rows; a lone entry stays a plain row. Pure.
 import type { SayInput } from "../review/types.js";
-import { kindsOf } from "./labels.js";
+import { isFoldLabel, kindsOf } from "./labels.js";
 import { type ElementEntry, type Entry, isElement } from "./list.js";
 import { inStepTree } from "./step-cause.js";
 
@@ -259,7 +259,11 @@ export function groupTitle(group: Group, entries: readonly Entry[]): string {
   const named = tpl.split("*").flatMap(words).filter(Boolean).join(" ");
   // A container of no kind of its own (an element, a list item, a table row) is a row of the page.
   const kind = first.label.split(" “")[0] ?? "";
-  const many = /^(Element|List item|Table row)/.test(kind) ? "rows" : kindsOf(kind);
+  // A fold label has no quotes: its words are not a kind, they already say «rows».
+  const many =
+    isFoldLabel(first.label) || /^(Element|List item|Table row)/.test(kind)
+      ? "rows"
+      : kindsOf(kind);
   const range = parts.length > 1 ? `${parts[0]}…${parts.at(-1)}` : parts[0];
   return `${named.replace(/^./, (c) => c.toUpperCase())} ${many} ${range}`;
 }

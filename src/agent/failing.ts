@@ -18,9 +18,19 @@ const wordsOf = (e?: Event): string | undefined => {
   const said = what instanceof Error ? `${what.name}: ${what.message}` : what;
   return typeof said === "string" && said.trim() ? said.trim() : undefined;
 };
+/**
+ * What a browser says of its own layout and not of the page: `ResizeObserver loop …` (both wordings), reported as an
+ * uncaught error by every page that resizes something in an observer. Not an error of the page, nothing on screen.
+ */
+export const isBrowserNoise = (words: string | undefined): boolean =>
+  /^(Uncaught\s+)?(\w*Error:\s*)?ResizeObserver loop (completed with undelivered notifications|limit exceeded)/.test(
+    (words ?? "").trim(),
+  );
+
 const uncaught = (e?: Event) => {
   note();
-  lastWords = wordsOf(e) ?? lastWords;
+  const words = wordsOf(e);
+  if (!isBrowserNoise(words)) lastWords = words ?? lastWords;
 };
 
 /** Listens to the window's errors and wraps its `console.error` once, before the app's code runs. */

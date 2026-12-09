@@ -16,6 +16,7 @@ import {
   registerLookFrame,
   setFrameZoom,
 } from "./controller";
+import { DivergedFrame } from "./DivergedFrame";
 import { useDataFrame } from "./data-probe";
 import {
   drawnRects,
@@ -280,6 +281,26 @@ export function Stage() {
             top: geo.cells[1].top - LABEL - 2,
             height: LABEL - 2,
           }}
+        />
+      )}
+      {/* The version that did not follow: dimmed, with the card — or ringed while the person points (DivergedFrame). */}
+      {app && !lensOn && state.diverged && (
+        <DivergedFrame
+          cell={
+            split
+              ? (() => {
+                  const c = geo.cells[SIDES.indexOf(state.diverged.idle)];
+                  return (
+                    c && {
+                      left: c.left,
+                      top: c.top,
+                      width: geo.width * geo.k,
+                      height: geo.height * geo.k,
+                    }
+                  );
+                })()
+              : undefined
+          }
         />
       )}
       {shape === "band" && <LensBand />}

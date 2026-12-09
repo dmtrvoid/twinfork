@@ -88,6 +88,13 @@ export { setOwn } from "./own.js";
 const MAX_NODES = 8000;
 
 /**
+ * The elements the last snapshot took. A page that grows past `MAX_NODES` (a live log) must not push out what was
+ * already seen: `plan` puts these right after what is in view, so the growing tail takes the room, not the button
+ * an item was found on.
+ */
+let lastTaken: WeakSet<Element> = new WeakSet();
+
+/**
  * Characters a snapshot keeps of the texts past their 200th (`SnapNode.tailText`), over all its elements: a page of
  * long texts grows by this much at most, not by `TAIL_KEEP` for each of 8 000 elements. The elements first in document
  * order keep their tails; later ones only the hash, and a change there is told without the piece around it.
@@ -529,13 +536,13 @@ function opensDialog(el: Element, T: string): boolean {
 
 /**
  * Which elements of a page larger than `limit` the snapshot takes: best first — visible ones and
- * open dialogs (tier 0), then out-of-view `main` (1), then the rest (2), each tier in document
- * order — so a cut takes the footer and the long tail of a list, not the modal at the end of
- * body. Null when everything fits. `of` — about how many elements the page has.
+ * open dialogs (tier 0), then out-of-view elements the last snapshot took (1), then out-of-view `main` (2), then the
+ * rest (3), each tier in document order — so a cut takes the footer and the long tail of a list, not the modal at the
+ * end of body, and not an element that was in the snapshot a moment ago. Null when everything fits. `of` — about how many elements the page has.
  */
 function plan(limit: number): { keep: Set<Element>; of: number } | null {
   type Item = { el: Element; main: boolean; dialog: boolean };
-  const tiers: Item[][] = [[], [], []];
+  const tiers: Item[][] = [[], [], [], []];
   const vw = window.innerWidth;
   const vh = window.innerHeight;
   const push = (el: Element, inMain: boolean, inDialog: boolean) => {
@@ -549,7 +556,7 @@ function plan(limit: number): { keep: Set<Element>; of: number } | null {
       r.width === 0 && r.height === 0
         ? checkVisibilityOf(el) !== false
         : r.bottom > 0 && r.top < vh && r.right > 0 && r.left < vw;
-    tiers[inView || dialog ? 0 : main ? 1 : 2]?.push({ el, main, dialog });
+    tiers[inView || dialog ? 0 : lastTaken.has(el) ? 1 : main ? 2 : 3]?.push({ el, main, dialog });
   };
   /** Children in reverse, so the stack gives them back in document order. */
   const pushKids = (it: Item) => {
@@ -595,6 +602,7 @@ export function capture(side: Side, seq: number, status: number, login: LoginSta
   let taken = walkPage(keep, origin, sx, sy);
   if (taken.overflow && !keep && cut()) taken = walkPage(keep, origin, sx, sy);
   const { nodes, refs, roots, uncompared, drew } = taken;
+  lastTaken = new WeakSet(refs);
 
   const h1 = document.querySelector("h1")?.textContent ?? "";
   const notFound = /\b404\b|not found|не найден/i.test(`${documentTitle()} ${h1}`);

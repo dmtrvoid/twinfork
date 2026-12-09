@@ -79,6 +79,7 @@ const KnownMessageSchema = z.discriminatedUnion(
       type: z.enum(["accept", "unaccept"]),
       note: str.optional(),
       sig: str.optional(),
+      vals: z.array(str).optional(),
       was: str.optional(),
       part: str.optional(),
     }),

@@ -253,6 +253,14 @@ export const COLLECTION = /^[a-z][a-z-]*s$/;
 export const USE_ID = /(?<![0-9a-z])_r_[0-9a-z]+_(?![0-9a-z])/i;
 
 /**
+ * A git sha shown short (`46ea79ba`, `385de4e82`) as a separate word of a text: 7 to 12 lowercase hex characters
+ * with both a digit and a letter (a word has no digit, a number no letter), not part of a word, a dashed slug or a
+ * `#` colour.
+ */
+export const SHORT_SHA =
+  /(?<![0-9A-Za-z_#-])(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,12}(?![0-9A-Za-z_-])/g;
+
+/**
  * The `id` attributes an element's framework or a counter generated — useless as its identity: the
  * two versions render other ones.
  */
@@ -262,6 +270,9 @@ export const GENERATED_ELEMENT_ID: readonly RegExp[] = [
   // a library's prefix and a counter
   /^(?:radix|headlessui|mui|ember|rc|react-select|downshift|ant|vue|mat|ng|bits)[-_].*\d/i, // bits: Bits UI (Svelte), «bits-s15»
   /^(?:el|v)-\d/,
+  // Mantine: «mantine-» and 9 random base36 characters, and the ids it derives from one («…-body», «…-tab-system»); a word
+  // of that length («mantine-container») has no digit and no rare letter
+  /^mantine-(?=[a-z0-9]*[0-9jqxz])[a-z0-9]{9}(?:-[a-z][a-z-]*)?$/i,
   /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}/i, // a uuid inside
   /[0-9a-f]{10,}/i, // a long hex run: a hash
   /\d{5,}/, // a long counter or a timestamp: four digits are a year or a name's number
@@ -537,6 +548,15 @@ export const HTML_WAIT_MS = 500;
  * and is masked; a seed's dates lie further and are compared (the demo's calc-hidden).
  */
 export const NOW_WINDOW_MS = 60 * 60 * 1000;
+
+/**
+ * An epoch number (a clock reading in ms, 13 digits) is «made at the run» when it lies in the last fortnight or the next day
+ * of the capture: a start time or a build stamp is read at the start of the stand, days before the page is opened, and the two
+ * versions read it a moment apart. A seed's own date is not that close to the capture.
+ */
+export const EPOCH_PAST_MS = 14 * 24 * 60 * 60 * 1000;
+/** How far ahead of the capture a clock reading is still one made at the run (an expiry a day out). */
+export const EPOCH_AHEAD_MS = 24 * 60 * 60 * 1000;
 
 /**
  * Two moments no further apart than this are one — a row made on the way of the review,

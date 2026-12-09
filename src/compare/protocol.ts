@@ -420,10 +420,12 @@ export type FocusDecor =
        */
       decide: boolean;
       /**
-       * The callout's head: the item's kind, how many items there are and how many more elements
-       * repeat it. Its number and state are read from the element's mark, so they follow the review.
+       * The callout's head: the item's kind, its own number in the screen's list (`n`, of `of` — the same list, so
+       * `n` <= `of`; none for an item that is not in it) and how many more elements repeat it. The element drawn may be
+       * another item's (a removed one stands at its neighbour), so the number is not read from its mark. The state
+       * is read from the mark, so it follows the review.
        */
-      card?: { kind: ItemKind; of: number; more: number };
+      card?: { kind: ItemKind; n?: number; of: number; more: number };
     }
   /** The element is a selected task's — a dashed frame, its pin and its card instead of the callout. */
   | { kind: "task"; task: TaskCard };
@@ -732,6 +734,11 @@ export type PortalMessage =
   | { type: "data-steps"; n: number; steps: Step[] }
   /** View mode: in split view the agent draws the ghost and the caret. */
   | { type: "mode"; split: boolean }
+  /**
+   * The person's last click here was on an element the branch added (`ExpectedView`): label the place of it — on while that
+   * step is the one in force, off when it ends. Said to the branch only; the label is the agent's, drawn over the page.
+   */
+  | { type: "click-tag"; on: boolean }
   /**
    * The cursor map of this version's snapshot `seq`: elements that have a pair, and roots of
    * blocks that exist only here (added on branch, removed on base).

@@ -93,6 +93,9 @@ function DivergedBanner() {
   const diverged = state.diverged;
   // A parting that is a field's check — its item says it, no line over the site.
   if (!diverged || diverged.check) return null;
+  // A dead end is a card on the frame that did not follow (DivergedFrame); the line stays for «Different start» only,
+  // and while the person points the frame says it.
+  if (diverged.cause !== "start" || diverged.aligning) return null;
   const acted = SIDE_NAMES[diverged.acted];
   const idle = SIDE_NAMES[diverged.idle];
   const start = diverged.cause === "start";

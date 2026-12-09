@@ -946,7 +946,6 @@ function OffPageFiles() {
  * 3 tests, 1 doc · list»); «list» names them, each with its size and «open» — the strip, as for a lockfile.
  */
 function UnshownFiles({ files }: { files: NonNullable<BranchMap["unshown"]> }) {
-  const { actions } = useCompare();
   const [open, setOpen] = useState(false);
   if (!files.length) return null;
   const tests = files.filter((f) => f.kind === "test").length;
@@ -1065,6 +1064,9 @@ const ROUTES_SHOWN = 3;
 function UnviewedRoutes() {
   const { state, actions } = useCompare();
   const left = useUnviewedRoutes();
+  // The title says the number the note at the head of the section says — branch pages not viewed, from one source
+  // (`unseenPages`: these routes and the pages of the branch map's files, each once); the rows are the routes among them.
+  const pages = useDecision()?.pages ?? 0;
   const [all, setAll] = useState(false);
   const routes = state.view?.routes ?? [];
   if (!left.length) return null;
@@ -1079,7 +1081,9 @@ function UnviewedRoutes() {
       <div className="flex items-start gap-2">
         <Info className="mt-0.5 size-3.25 shrink-0 text-muted-foreground" />
         <div className="min-w-0 flex-1">
-          <p className="text-ui font-medium">{OFF_PAGE_NOTE.pagesUnseen(left.length)}</p>
+          <p className="text-ui font-medium">
+            {OFF_PAGE_NOTE.pagesUnseen(Math.max(pages, left.length))}
+          </p>
           <p className="text-meta text-muted-foreground">{OFF_PAGE_NOTE.routesWhy}</p>
           <ul className="m-0 mt-1.5 flex list-none flex-col p-0">
             {rows.map((path) => {

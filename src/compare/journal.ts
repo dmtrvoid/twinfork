@@ -265,10 +265,13 @@ export class Journal {
   }
 
   /** The first document reports where it is: before anything happened, that is the start. */
-  started(path: string, now: number) {
-    if (!this.pristine) return;
-    if (path !== this.address()) this.reset(path, now);
+  started(path: string, now: number): string | null {
+    if (!this.pristine) return null;
+    const asked = this.address();
+    if (path !== asked) this.reset(path, now);
     this.pristine = false;
+    // The address the session started at that the app moved on from (a redirect), if it did.
+    return path !== asked ? asked : null;
   }
 
   /**

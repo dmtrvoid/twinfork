@@ -13,6 +13,11 @@ export class LoadedModules {
   private fresh: string[] = [];
   /** Pages already reported by this document. */
   private pages = new Set<string>();
+  /**
+   * What a page loaded while it was not drawn (`hold`), by page: it is that page's, told only when a snapshot draws
+   * it — never with the next page the person opens (a white `/behave` gave its file to `/plain`, «no difference»).
+   */
+  private held = new Map<string, string[]>();
 
   constructor() {
     try {
@@ -30,7 +35,8 @@ export class LoadedModules {
     }
   }
 
-  private note(name: string) {
+  /** @internal A resource the document loaded — the observer's, and a test's. */
+  note(name: string) {
     let url: URL;
     try {
       url = new URL(name);
@@ -56,11 +62,23 @@ export class LoadedModules {
    * know it was shown. Null — nothing to report.
    */
   take(page: string): string[] | null {
-    const out = this.fresh;
+    const kept = this.held.get(page) ?? [];
+    this.held.delete(page);
+    const out = [...kept, ...this.fresh];
     if (!out.length && this.pages.has(page)) return null;
     this.fresh = [];
     this.pages.add(page);
     return out;
+  }
+
+  /**
+   * `page` is on screen and not drawn (`Snapshot.broken`, a sign-in form where the app should be): what it loaded so far
+   * is its own, kept for the snapshot that draws it (`take` on the same page).
+   */
+  hold(page: string): void {
+    if (!this.fresh.length) return;
+    this.held.set(page, [...(this.held.get(page) ?? []), ...this.fresh]);
+    this.fresh = [];
   }
 }
 
