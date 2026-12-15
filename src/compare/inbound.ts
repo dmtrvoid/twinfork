@@ -23,10 +23,15 @@ export type FrameIntent =
    * the focus to a decision button).
    */
   | { kind: "point"; key: DecisionKey }
+  /**
+   * The view's zoom asked from the site (⌘ + / − / 0, a pinch at a point of the page, space held): only the view moves —
+   * the page's code can say it too, and all it can do is zoom the portal's view.
+   */
+  | ({ kind: "view" } & Omit<Extract<AgentMessage, { type: "view" }>, "type">)
   /** What the frame saw and did: the session's to compare (src/compare/session.ts, onAgent). */
   | { kind: "session"; msg: AgentMessage };
 
-type Route = "loaded" | "drawn" | "down" | "hotkey" | "session";
+type Route = "loaded" | "drawn" | "down" | "hotkey" | "view" | "session";
 
 /** Every message a frame sends, and where it goes. `down` is the proxy's error page's own line. */
 export const FRAME_MESSAGES: Record<AgentMessage["type"] | DownMessage["type"], Route> = {
@@ -43,7 +48,10 @@ export const FRAME_MESSAGES: Record<AgentMessage["type"] | DownMessage["type"], 
   nav: "session",
   scroll: "session",
   hotkey: "hotkey",
+  // The view's zoom (src/agent/view-keys.ts): the branch's code can zoom the portal's view, nothing more.
+  view: "view",
   login: "session",
+  tint: "session",
   focused: "session",
   step: "session",
   action: "session",
@@ -144,6 +152,20 @@ export function frameIntent(
       if (to === "navigate") return { kind: "navigate", key: key as NavKey };
       if (to === "point") return { kind: "point", key: key as DecisionKey };
       return { kind: "session", msg: { type: "hotkey", key } };
+    }
+    case "view": {
+      // Under an open dialog or menu nothing moves; a key (⌘ + / −, space) only from the frame with the focus, a wheel from
+      // the frame under the pointer — which need not hold the focus.
+      if (focus.layerOpen) return null;
+      const { zoom, wheel, pan } = data;
+      if (zoom === "in" || zoom === "out" || zoom === "fit")
+        return focus.holdsFocus ? { kind: "view", zoom } : null;
+      if (pan === "hold" || pan === "free")
+        return focus.holdsFocus || pan === "free" ? { kind: "view", pan } : null;
+      const w = wheel as { dy?: unknown; x?: unknown; y?: unknown } | undefined;
+      if (w && [w.dy, w.x, w.y].every((n) => typeof n === "number" && Number.isFinite(n)))
+        return { kind: "view", wheel: { dy: w.dy as number, x: w.x as number, y: w.y as number } };
+      return null;
     }
     default:
       // An answer step is the scenario player's alone (it sets the pair's answer rules through the

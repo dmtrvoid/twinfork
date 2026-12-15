@@ -2,6 +2,7 @@
 // has changed lines none of them shows (branchmap/unshown.ts), so ONE card for the file: its rows of lines with their `−` / `+`
 // lines, what the open pages did not say of them, «Open /?page= in both» when they read an address parameter, «✓ Looked,
 // accept», «✎ Comment». Until it is decided there is no «ready to merge». Which files, how many lines — review/unshown-rows.ts.
+
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import type { Unshown } from "../../../../review/types.js";
@@ -10,6 +11,7 @@ import type { UnshownFile } from "../../../../review/unshown-rows.js";
 import { addressOf, linesWord, UNSHOWN } from "../../../../text/unshown-words.js";
 import { addressAsk } from "../address-ask";
 import { useCompare } from "../model";
+import { CardComposer } from "../review/Composer";
 import { CommentButton } from "../review/ItemActions";
 import { useReviewView } from "../review/state";
 import { useUnshown } from "../review/unshown-view";
@@ -54,6 +56,8 @@ export const paramOf = (rows: readonly Unshown[]): string | undefined =>
 
 /** The field a file's rows took out of an answer that the web code still reads — the first row that names one. */
 const readsOf = (rows: readonly Unshown[]) => rows.find((r) => r.reads)?.reads;
+/** What of a stylesheet's lines no item says, when an item's colour came from them (`Unshown.partly`). */
+const partlyOf = (rows: readonly Unshown[]) => rows.find((r) => r.partly)?.partly;
 
 /** The title of a file's card: its rows' lines when it has one, else the file alone. */
 const whereOf = (rows: readonly Unshown[]): string | null =>
@@ -89,7 +93,7 @@ function Card({ file }: { file: UnshownFile }) {
         <Row key={r.line} row={r} labelled={file.rows.length > 1} path={file.path} />
       ))}
       <p className="mt-1.5 text-meta text-muted-foreground" data-testid="unshown-why">
-        {UNSHOWN.why(file.lines, param, readsOf(file.rows))}
+        {UNSHOWN.why(file.lines, param, readsOf(file.rows), partlyOf(file.rows))}
       </p>
       {param && !file.accepted && (
         <div className="mt-1.5 flex">
@@ -102,6 +106,7 @@ function Card({ file }: { file: UnshownFile }) {
           onClick={() => actions.comment(fileUid(file.path))}
         />
       </LookedButton>
+      <CardComposer id={fileUid(file.path)} />
     </div>
   );
 }
@@ -134,7 +139,7 @@ export function MergeUnshown({ file }: { file: UnshownFile }) {
         <Row key={r.line} row={r} labelled={file.rows.length > 1} path={file.path} />
       ))}
       <p className="mt-1.5 text-meta text-muted-foreground">
-        {UNSHOWN.why(file.lines, param, readsOf(file.rows))}
+        {UNSHOWN.why(file.lines, param, readsOf(file.rows), partlyOf(file.rows))}
       </p>
       {param && (
         <div className="mt-1.5 flex">

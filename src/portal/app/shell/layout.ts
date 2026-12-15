@@ -16,6 +16,9 @@ export const WIDE_WINDOW_QUERY = `(min-width: ${WIDE_WINDOW_MIN_PX}px)`;
 export const PANEL_COLUMN_MIN_PX = 1100;
 export const PANEL_COLUMN_QUERY = `(min-width: ${PANEL_COLUMN_MIN_PX}px)`;
 
+/** Under this width the bottom panel's one line has no room for the count's long words: «0 / 9 9 left» instead. */
+export const ROOMY_LINE_QUERY = "(min-width: 1000px)";
+
 /**
  * «Narrow» is the agent's own window (`/review/<branch>`, whatever its width) or any window under
  * `WIDE_WINDOW_MIN_PX`: one line on top, no sidebar, no split view.

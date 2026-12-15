@@ -12,10 +12,12 @@ import { REPLY_COMMAND } from "../text/reply-command.js";
 import { QUIET, RECHECK, REFACTORING } from "../text/review-words.js";
 import { linesWord, UNSHOWN } from "../text/unshown-words.js";
 import { FEEDBACK_PATH, TASKS_PATH } from "../twinfork-files.js";
+import { CHECKED_NOTE } from "./by-eye.js";
 import { fileWaitOf, rootsOf } from "./counting.js";
 import { code, indent } from "./markdown.js";
 import { LINE } from "./package.js";
 import { placeWords } from "./place-words.js";
+import { readiness } from "./readiness.js";
 import { partsOf } from "./signature.js";
 import { describeSubject, fileWaits, isTask } from "./subject.js";
 import {
@@ -27,7 +29,6 @@ import {
   liveNotes,
   owed,
   partMarks,
-  readiness,
   roundOf,
   uncheckedIn,
   verdictOf,
@@ -557,9 +558,12 @@ export function renderFeedback(
     // One the person has not looked at in this round is said so.
     const unchecked = (i: ReviewItem) =>
       uncheckedIn(i, round) ? ` — ${RECHECK.agent(round)}` : "";
+    // Places the screen could not prove, which the person tried on their own («I checked these N myself»).
+    const byPerson = (i: ReviewItem) =>
+      acceptOf(i)?.note === CHECKED_NOTE ? ` — ${CHECKED_NOTE}` : "";
     out.push(
       `## ${h.accepted} (${accepted.length})`,
-      ...accepted.map((i) => `${describeSubject(i.subject).accepted}${unchecked(i)}`),
+      ...accepted.map((i) => `${describeSubject(i.subject).accepted}${byPerson(i)}${unchecked(i)}`),
       "",
     );
   }

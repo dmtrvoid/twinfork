@@ -14,7 +14,7 @@
 // the close, so either order ends the same as the answer after the close. No «step» (an older agent, a
 // target waiting for its place) — the close does it all, as it always did.
 
-import { ELEMENT_HIDDEN, ONE_VERSION } from "../text/one-version-words.js";
+import { ALIKE, ELEMENT_HIDDEN, ONE_VERSION } from "../text/one-version-words.js";
 import { STEP_TIMEOUT_MS } from "../text/rules.js";
 import { otherSide as other, type Side } from "../types.js";
 import type { Anchor } from "./anchor.js";
@@ -24,7 +24,7 @@ import { MirrorTimingLog } from "./mirror-timing.js";
 import type { Observation } from "./observation.js";
 import type { AgentMessage, Blocked, StepToRepeat } from "./protocol.js";
 import type { Screen } from "./screen.js";
-import { STEP_KINDS, type Step, type TrailStep, targetOf } from "./steps.js";
+import { isInput, STEP_KINDS, type Step, type TrailStep, targetOf } from "./steps.js";
 import { type SubmitPage, sameSubmit } from "./submit-pair.js";
 
 /**
@@ -215,7 +215,7 @@ const divergedOf = (
   missing = false,
   unrepeated?: string,
 ): { diverged?: Diverged } =>
-  c.step.step.type === "click" && c.acted && !c.failed
+  parts(c) && !c.failed
     ? {
         diverged: {
           step: c.step,
@@ -234,11 +234,32 @@ const divergedOf = (
       }
     : {};
 
+/**
+ * The leader's step that parts the versions when the other did not take it: a click or input that surely did something
+ * there; a value typed — always, the field holds it. A password is never recorded: the person signs in there on their own.
+ */
+const parts = (c: Closed): boolean => {
+  const s = c.step.step;
+  return s.type === "input" ? !s.secret : (s.type === "click" || isInput(s)) && c.acted;
+};
+
+/**
+ * The step as the other version is to do it. A key whose focused element is not surely the same control there (its words
+ * changed — a renamed «Cancel» —, it exists only here, alike ones) goes to that version's own focus: Escape closes the
+ * dialog open there, Tab and arrows move from where its focus is. A key presses nothing, so the rule that keeps a
+ * structural pair from being clicked does not hold it back; sent with the leader's anchor it found nothing.
+ */
+function overThere(step: Step, theirs: Anchor | undefined): Step {
+  if (step.type !== "key" || theirs || !step.target) return step;
+  const { target: _, ...untargeted } = step;
+  return untargeted;
+}
+
 /** «several identical buttons»: alike elements the other version cannot tell apart. */
 function alikeReason(target: Anchor, to: Side): string {
   const what = target.role === "button" ? "buttons" : target.role === "link" ? "links" : "elements";
   const which = target.role === "button" ? "which to press" : "which one";
-  return `several identical ${what} — cannot tell ${which} in ${to}`;
+  return `${ALIKE} ${what} — cannot tell ${which} in ${to}`;
 }
 
 type Action = Extract<AgentMessage, { type: "action" }>;
@@ -319,6 +340,8 @@ export class Mirroring {
     aim: Aim,
   ): { reason: string; noElement: boolean } | null {
     const to = other(side);
+    // A key goes to the other version's focus when its target is not surely there (`send`): nothing to refuse.
+    if (m.step.type === "key") return null;
     // The element exists only here (added on branch, removed on base): there is nothing to
     // click in the other version. (A place found after the event may be ahead of the other
     // version's snapshot: not a proof.)
@@ -355,7 +378,13 @@ export class Mirroring {
       closed,
     });
     this.owed.set(act, to);
-    const sent = performIn(to, act, m.step, aim.targets[to] ?? null, STEP_TIMEOUT_MS);
+    const sent = performIn(
+      to,
+      act,
+      overThere(m.step, aim.targets[to]),
+      aim.targets[to] ?? null,
+      STEP_TIMEOUT_MS,
+    );
     if (aim.submit && sent.msg.type === "perform") sent.msg.submit = true;
     return sent;
   }
@@ -525,7 +554,7 @@ export class Mirroring {
     // «a crash is always an item»): a version that failed in the step's window did not part
     // from the other by a choice — the page broke there; what differs after it is a finding, nothing is held back.
     const apart =
-      c.step.step.type !== "click"
+      c.step.step.type !== "click" && !isInput(c.step.step)
         ? undefined
         : c.acted && !here && !c.failed
           ? { acted: p.leader, idle: side, blocked: m.blocked, markupOnly: c.markupOnly }

@@ -2,7 +2,9 @@
 // version only («Click … — done in branch only»: the other version has no such element — the branch added or took it away) is
 // no node of Behaviour. It stands under the element it is missing for in the other version: an item whose element, in the
 // version that has it, is the step's target or one of its ancestors (an added button, a reworked row). It is decided with
-// that item — accepting the item accepts it. Found none — the step stays an item of Behaviour. Pure.
+// that item — accepting the item accepts it. On a page base does not have every step of the person is one base could not
+// repeat: none says more than the item «New page», so they stand under it. Found none — the step stays an item of
+// Behaviour. Pure.
 
 import type { SayInput } from "../review/types.js";
 import type { Side } from "../types.js";
@@ -49,15 +51,29 @@ const doneIn = (step: DivergedEntry): Side => (step.side === "base" ? "branch" :
 /**
  * The item a step done in one version stands under: on its page, of an element the version it was done in has and the other
  * lacks or has otherwise — added in the branch, removed from it, reworked — whose key is the step's target's or the nearest of
- * its ancestors' (`DivergedEntry.within`, nearest first). Undefined — none: the step is an item of its own.
+ * its ancestors' (`DivergedEntry.within`, nearest first); else, done in the branch, the page itself when base has no such
+ * page. Undefined — none: the step is an item of its own.
  */
 export function stepCause(step: DivergedEntry, entries: readonly Entry[]): string | undefined {
-  return causeIn(step, entries.filter(isElement));
+  return causeIn(step, entries.filter(isElement), newPagesOf(entries));
 }
 
-function causeIn(step: DivergedEntry, elements: readonly ElementEntry[]): string | undefined {
+/** The pages base does not have — app and page → the uid of the item «New page». */
+const newPagesOf = (entries: readonly Entry[]): Map<string, string> =>
+  new Map(
+    entries.flatMap((e) =>
+      e.kind === "new-page" && !e.gone ? [[pageKey(e), e.uid] as const] : [],
+    ),
+  );
+
+const pageKey = (e: Pick<Entry, "page" | "app">): string => `${e.app ?? ""}␟${e.page}`;
+
+function causeIn(
+  step: DivergedEntry,
+  elements: readonly ElementEntry[],
+  newPages: ReadonlyMap<string, string>,
+): string | undefined {
   const within = step.within ?? [];
-  if (!within.length) return undefined;
   const has = doneIn(step) === "branch" ? "added" : "removed";
   const fits = elements.filter(
     (e) => e.page === step.page && (e.kind === has || e.kind === "reworked"),
@@ -66,7 +82,7 @@ function causeIn(step: DivergedEntry, elements: readonly ElementEntry[]): string
     const hit = fits.find((e) => e.item.key === key);
     if (hit) return hit.uid;
   }
-  return undefined;
+  return doneIn(step) === "branch" ? newPages.get(pageKey(step)) : undefined;
 }
 
 /** `stepCauses` of a list already read: the list's entries are read by the numbers, the panel and the count alike. */
@@ -77,10 +93,11 @@ export function stepCauses(entries: readonly Entry[]): Map<string, string> {
   const known = read.get(entries);
   if (known) return known;
   const elements = entries.filter(isElement);
+  const newPages = newPagesOf(entries);
   const out = new Map<string, string>();
   for (const e of entries) {
     if (!doneInOne(e)) continue;
-    const cause = causeIn(e, elements);
+    const cause = causeIn(e, elements, newPages);
     if (cause) out.set(e.uid, cause);
   }
   read.set(entries, out);

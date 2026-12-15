@@ -19,13 +19,13 @@ import {
 } from "../git/index.js";
 import { SNAPSHOT_FAILED, snapshotFailed, snapshotOf } from "../git/snapshot.js";
 import { branchReviewNow, stateAtTip } from "../review/branch-review.js";
-import { readyToMerge } from "../review/checked.js";
 import { mergeReviews } from "../review/join.js";
 import { conflictRefusal } from "../review/merge.js";
+import { holdWord, readiness } from "../review/readiness.js";
 import { reviewedCodeRefusal } from "../review/reviewed-code.js";
 import { ReviewStore } from "../review/store.js";
-import { branchCommentsOwed, readiness, unansweredKinds } from "../review/thread.js";
-import type { ReviewFile } from "../review/types.js";
+import { branchCommentsOwed, unansweredKinds } from "../review/thread.js";
+import type { Readiness, ReviewFile } from "../review/types.js";
 import {
   branchHash,
   configPath,
@@ -46,6 +46,12 @@ import {
   type ReviewStatus,
 } from "./types.js";
 
+/** The review's own say: ready, or — everything accepted — the word of what holds it («not compared yet», «2 not checked»). */
+function outlookOf(r: Readiness): Pick<ReviewStatus, "ready" | "held"> {
+  const held = holdWord(r);
+  return held ? { ready: r.ready, held } : { ready: r.ready };
+}
+
 /**
  * What a merge of `branch` would answer, as a status says it: «ready to merge» only when the review
  * is (`ready`: every item accepted, the round checked) and its code is what a merge takes; else the word of the refusal
@@ -56,22 +62,23 @@ async function mergeOutlook(
   root: string,
   branch: string,
   review: ReviewFile,
-  ready: boolean,
 ): Promise<Pick<ReviewStatus, "ready" | "held">> {
+  const own = outlookOf(readiness(review));
+  const { ready } = own;
   const tip = await branchTip(root, branch).catch(() => undefined);
-  if (!tip) return { ready: false };
+  if (!tip) return { ...own, ready: false };
   const main = await mainRef(root).catch(() => undefined);
   if (!ready) {
     // Only a tip in main is worth the full answer here: merged, or set back to main (not «merged» then).
     const inMain = main !== undefined && (await isAncestor(root, tip, main).catch(() => false));
-    if (!inMain) return { ready: false };
+    if (!inMain) return own;
   }
   const pair = loadPairs(root).find((p) => p.branch === branch);
   const no =
     (await reviewedCodeRefusal(root, branch, review.rounds, tip, pair).catch(() => null)) ??
     // A ready review whose merge would conflict with main says so — the merge's own rule.
     (ready && main ? await conflictRefusal(root, main, tip, OWN_FILES) : null);
-  if (!no) return { ready };
+  if (!no) return own;
   const held = MERGE_HOLD[no.code];
   return held ? { ready: false, held } : { ready: false };
 }
@@ -162,7 +169,7 @@ export async function nothingToCompare(cwd: string, branch?: string): Promise<st
  * The counters of a review for a status line or `twinfork status`. The two numbers are the decisions' — what the
  * head of the panel, the sidebar and a refusal of a merge say; the comments and objections are the agent's debt, by item.
  * `outlook` — what a merge would answer (`mergeOutlook`: ready, or the word of its refusal); without it, the review's own
- * readiness (`readyToMerge`) alone. The words are status-text.ts's.
+ * readiness alone. The words are status-text.ts's.
  */
 export function reviewStatus(
   branch: string,
@@ -181,7 +188,7 @@ export function reviewStatus(
     comments,
     objections,
     recheck: r.decisions.recheck,
-    ...(outlook ?? { ready: readyToMerge(review, r) }),
+    ...(outlook ?? outlookOf(r)),
   };
 }
 
@@ -244,8 +251,7 @@ export function adapterContext(): AdapterContext {
       if (!review.rounds.length && !review.items.length) return null;
       // «ready to merge» only for a round compared and opened — what a merge asks too;
       // And only of the code a merge would take — else the word of its refusal.
-      const ready = readyToMerge(review, readiness(review));
-      return reviewStatus(branch, review, await mergeOutlook(info.mainRoot, branch, review, ready));
+      return reviewStatus(branch, review, await mergeOutlook(info.mainRoot, branch, review));
     },
 
     async root(cwd) {

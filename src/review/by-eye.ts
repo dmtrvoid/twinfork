@@ -13,11 +13,24 @@ import type { ReviewItem, SayInput } from "./types.js";
 /** The note on a file's accept given without looking («Accept without viewing»). */
 export const BLIND_ACCEPT_NOTE = "refactoring, nothing on screen";
 
+/**
+ * The note on a file's accept given by «I checked these N myself» of the merge dialog: places the screen cannot prove (touch,
+ * a phone, another browser, a timer) the person tried on their own — the review's record and `feedback.md` say it so.
+ */
+export const CHECKED_NOTE = "checked by the person";
+
+/** That accept as the merge sends it (review/service.ts `merge`, `checked`). */
+export const checkedAccept = () => ({ type: "accept", note: CHECKED_NOTE }) satisfies SayInput;
+
 /** An accept without viewing as every input sends it: a file's button, a group's «Accept all». */
-export const blindAccept = (): SayInput => ({ type: "accept", note: BLIND_ACCEPT_NOTE });
+export const blindAccept = () => ({ type: "accept", note: BLIND_ACCEPT_NOTE }) satisfies SayInput;
+
+/** The file's standing accept was given without viewing. */
+export const isBlind = (item: ReviewItem | undefined): boolean =>
+  !!item && verdictOf(item) === "accepted" && acceptOf(item)?.note === BLIND_ACCEPT_NOTE;
 
 export interface ByEye {
-  /** Repo-relative paths, the review's order. */
+  /** Repo-relative paths of files and addresses of new pages, the review's order. */
   paths: string[];
   /** Some of them are on a page that was compared, in part: «not compared» would say too little was done. */
   inPart: boolean;
@@ -26,18 +39,25 @@ export interface ByEye {
 /** How a file's standing accept was given — by a look or without viewing — with its path and wait; null — no such accept. */
 interface Accepted {
   how: "eye" | "blind";
+  /** A file's path in the repository, or a new page's address. */
   path: string;
-  wait: FileWait;
+  /** Why the file waits; absent — a page. */
+  wait?: FileWait;
 }
 
 function acceptedHow(item: ReviewItem, roots: ReturnType<typeof rootsOf>): Accepted | null {
   const s = item.subject;
+  // A page base does not have: there is nothing to compare it with, an accept of it is a look.
+  if (s.kind === "new-page")
+    return item.gone === undefined && verdictOf(item) === "accepted"
+      ? { how: "eye", path: s.page }
+      : null;
   if (s.kind !== "file" || item.gone !== undefined || verdictOf(item) !== "accepted") return null;
   const wait = fileWaitOf(s, s.path, roots.files, roots.same);
   if (!wait || wait === "refactoring") return null;
   // The writer side is one too: every input that accepts a file without a look sends `blindAccept()` (the file's button, the
   // group «Unlinked → Accept all»; A takes no file). An accept with no note is read as before: by eye.
-  const how = acceptOf(item)?.note === BLIND_ACCEPT_NOTE ? "blind" : "eye";
+  const how = isBlind(item) ? "blind" : "eye";
   return { how, path: s.path, wait };
 }
 

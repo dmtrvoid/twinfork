@@ -9,6 +9,7 @@ import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Kbd } from "@/components/ui/kbd";
 import { type KeyId, keyCaps } from "../../../compare/keytable.js";
 import { KEY_WORDS, type KeyGroup, type KeyWord } from "../../../text/key-words.js";
+import { ZOOM_KEYS } from "../../../text/zoom-words.js";
 import { useHelpKey } from "./fold-keys";
 import { shortcuts as store } from "./shortcuts-state";
 
@@ -17,11 +18,11 @@ const WORDS: Record<Exclude<KeyId, "help">, KeyWord> = KEY_WORDS;
 
 const IDS = Object.keys(WORDS) as Array<keyof typeof WORDS>;
 
-/** The caps of a key: «J or ↓», «Shift L». */
-function Caps({ id }: { id: KeyId }) {
+/** The caps of a key or a gesture, one list per way: «J or ↓», «Shift L». */
+function Caps({ ways }: { ways: readonly (readonly string[])[] }) {
   return (
     <span data-caps className="flex items-center gap-1.5 text-muted-foreground">
-      {keyCaps(id).map((way, i) => (
+      {ways.map((way, i) => (
         // biome-ignore lint/suspicious/noArrayIndexKey: the ways are fixed by the table
         <Fragment key={i}>
           {i > 0 && <span className="text-meta">or</span>}
@@ -51,13 +52,34 @@ function Group({ title }: { title: KeyGroup }) {
             data-key-row={id}
             className="grid grid-cols-[7rem_1fr] items-center gap-3 border-b py-1.5 text-ui last:border-b-0"
           >
-            <Caps id={id} />
+            <Caps ways={keyCaps(id)} />
             <span className="flex flex-wrap items-baseline gap-x-3">
               <span>{WORDS[id].label}</span>
               {WORDS[id].note && (
                 <span className="text-meta text-muted-foreground">{WORDS[id].note}</span>
               )}
             </span>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+/** The zoom's chords and gestures (src/text/zoom-words.ts): the caps as drawn, ⌘ standing for Ctrl off a Mac too. */
+function ZoomGroup() {
+  return (
+    <section data-key-group="Zoom">
+      <h3 className="mb-1 text-meta font-normal text-muted-foreground">Zoom</h3>
+      <ul className="m-0 list-none p-0">
+        {ZOOM_KEYS.map((row) => (
+          <li
+            key={row.label}
+            data-key-row={row.label}
+            className="grid grid-cols-[7rem_1fr] items-center gap-3 border-b py-1.5 text-ui last:border-b-0"
+          >
+            <Caps ways={row.caps} />
+            <span>{row.label}</span>
           </li>
         ))}
       </ul>
@@ -91,6 +113,7 @@ export function ShortcutsSheet() {
         <div className="mt-3 grid gap-x-10 gap-y-4 md:grid-cols-2">
           <div className="flex flex-col gap-4">
             <Group title="Versions and view" />
+            <ZoomGroup />
             <Group title="Scenarios" />
             <Group title="Panels" />
           </div>

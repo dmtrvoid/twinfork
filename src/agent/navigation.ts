@@ -22,6 +22,22 @@ export function namesFile(path: string): boolean {
  */
 export const hasFragment = (path: string): boolean => path.includes("#");
 
+/**
+ * The page is SvelteKit's: its router keeps its mark in the history's state. A popstate without that mark is not a move to
+ * it: it takes the address in — the title, the menu's current link — and leaves the old page under them. Half a move looks
+ * like a page drawn, so an address is loaded for real there.
+ */
+const isSvelteKit = (): boolean =>
+  Object.keys(history.state ?? {}).some((key) => key.startsWith("sveltekit:"));
+
+/**
+ * The page is Vue Router's (Nuxt's too): it keeps the address itself in the history's state and reads it back from there
+ * at the next move. A state that is not its own has no address in it, and every link of the app throws from then on; an
+ * entry with no state at all it takes for a move by hand and writes its own into.
+ */
+const isVueRouter = (): boolean =>
+  typeof history.state?.current === "string" && typeof history.state.position === "number";
+
 /** A real load of `path`; a fragment-only difference moves the browser inside the document, so it is reloaded after. */
 const loadFor = (path: string): void => {
   const here = new URL(location.href);
@@ -88,10 +104,15 @@ export class Navigation {
       return;
     }
     if (here() === path) return;
+    if (isSvelteKit()) {
+      this.load(path);
+      return;
+    }
     const before = this.page.lastChange;
     this.page.sentAway();
-    history.pushState({}, "", path);
-    dispatchEvent(new PopStateEvent("popstate", { state: {} }));
+    const state = isVueRouter() ? null : {};
+    history.pushState(state, "", path);
+    dispatchEvent(new PopStateEvent("popstate", { state }));
     // A router that ignored the synthetic popstate leaves the page alone: load for real.
     setTimeout(() => {
       if (this.page.lastChange === before) this.load(path);

@@ -1,6 +1,6 @@
 // The card at the top of the item list once nothing is left to decide before it the screen said nothing after the last click. Four states, one place:
 //   complete — everything accepted: «Merge into main…», «Back to chat» (when the agent has one), «Discard branch…»; with a
-//              file accepted without viewing — «Accepted, not all checked», the files named, nothing main;
+//              file accepted without viewing, a round not compared, a page being compared now — what holds it, nothing main;
 //   comments — everything looked at, some comments: «Send back to agent» is the main one, «Merge anyway…» the quiet one;
 //   sent     — all the comments went out: waiting for the agent's next commit, a new round opens by itself;
 //   merged   — the branch is in main: the review is closed, «Stop environments».
@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { lastRemark } from "../../../../review/thread.js";
 import { shellQuote } from "../../../../shell.js";
+import { HOLD_WORDS, unviewedList } from "../../../../text/hold-words.js";
 import { BRANCH_NOTES, DECISION, END, NOT_TAKEN } from "../../../../text/review-words.js";
 import { STATUS_WORD } from "../../../../text/shell-words.js";
 import { reviewedCommit } from "../../../../types.js";
@@ -19,11 +20,25 @@ import { decides } from "../fresh-press";
 import { canDecide, useCompare } from "../model";
 import { ChatButton } from "./ChatButton";
 import { endStateOf, isOver } from "./end-state";
+import { isHeld } from "./merge-standing";
 import { NoteWithdraw } from "./NoteWithdraw";
-import { notesOfBranch, toRework, useCount, useReviewView } from "./state";
+import { PathList } from "./PathList";
+import { type Count, notesOfBranch, toRework, useCount, useReviewView } from "./state";
 
 /** A button of the card: the width and size are the card's, the rest is the caller's. */
 const Btn = (p: ComponentProps<typeof Button>) => <Button className="w-full" size="24" {...p} />;
+
+/** The card of a review where everything is accepted: complete, or what holds the merge. */
+function completeCopy({ standing, accepted, total, blind }: Count) {
+  if (!isHeld(standing))
+    return { glyph: "✓", title: END.complete.title, text: END.complete.text(total) };
+  const { title, text } = HOLD_WORDS[standing].card;
+  return {
+    glyph: standing === "comparing" ? "…" : "!",
+    title,
+    text: text(accepted, total, blind.length),
+  };
+}
 
 export function EndCard() {
   const { state, actions } = useCompare();
@@ -42,7 +57,7 @@ export function EndCard() {
   const kind = endStateOf({
     liveness: known?.liveness,
     canDecide: canDecide(state),
-    ready: count.ready,
+    ready: count.decided,
     conflict: view?.conflict ?? 0,
     total: count.total,
     unseen: count.unseen,
@@ -62,16 +77,10 @@ export function EndCard() {
   const over = isOver(known?.liveness);
   // Reset to main: the commit the review looked at, and the command that puts the branch back on it.
   const reviewed = known ? reviewedCommit(known) : "";
-  // The merge is not held, but «complete» would pass the files nobody looked at for checked.
-  const unchecked = kind === "complete" && blind.length > 0;
+  // Everything accepted, but not «complete»: the merge is held (merge-standing.ts), and the card says by what.
+  const held = kind === "complete" && !count.ready;
   const copy = {
-    complete: unchecked
-      ? {
-          glyph: "!",
-          title: END.unchecked.title,
-          text: END.unchecked.text(count.accepted, count.total, blind.length),
-        }
-      : { glyph: "✓", title: END.complete.title, text: END.complete.text(count.total) },
+    complete: completeCopy(count),
     comments: { glyph: "✎", title: END.comments.title(comments), text: END.comments.text },
     // One word for one state — while nobody has taken it, «saved», as the dialog and the head say.
     sent: view.notTaken
@@ -88,7 +97,7 @@ export function EndCard() {
     <section
       data-testid="end-card"
       data-end={kind}
-      data-unchecked={unchecked || undefined}
+      data-unchecked={held ? count.standing : undefined}
       className="mx-2.5 mt-2 flex shrink-0 flex-col gap-2 rounded-lg border bg-card p-3 text-ui"
     >
       <h2 className="flex items-center gap-2 text-sm font-semibold">
@@ -96,7 +105,7 @@ export function EndCard() {
           aria-hidden
           className={cn(
             "grid size-4 shrink-0 place-items-center rounded-full text-[10px] font-semibold",
-            unchecked ? "border border-current" : "bg-foreground text-background",
+            held ? "border border-current" : "bg-foreground text-background",
           )}
         >
           {copy.glyph}
@@ -157,19 +166,13 @@ export function EndCard() {
           {BRANCH_NOTES.willTell(toTell)}
         </p>
       )}
-      {unchecked && (
+      {kind === "complete" && blind.length > 0 && (
         <div
           data-testid="end-blind"
           className="rounded-md bg-kind-changed-soft px-2 py-1.5 text-kind-changed-ink"
         >
-          <b className="font-semibold">{END.unchecked.list(blind.length)}</b>
-          <p className="max-h-30 overflow-y-auto font-mono text-caption wrap-anywhere">
-            {blind.map((path) => (
-              <span key={path} className="block">
-                {path}
-              </span>
-            ))}
-          </p>
+          <b className="font-semibold">{unviewedList(blind.length)}</b>
+          <PathList paths={blind} />
         </div>
       )}
       {kind === "complete" && byEye.paths.length > 0 && (
@@ -179,19 +182,13 @@ export function EndCard() {
         >
           <b className="font-semibold">{END.complete.byEye(byEye.paths.length, byEye.inPart)}</b>
           {/* Every file is named: a long list scrolls inside, nothing of it is folded away. */}
-          <p className="max-h-30 overflow-y-auto font-mono text-caption wrap-anywhere">
-            {byEye.paths.map((path) => (
-              <span key={path} className="block">
-                {path}
-              </span>
-            ))}
-          </p>
+          <PathList paths={byEye.paths} />
         </div>
       )}
       <div className="flex flex-col gap-1.5">
         {kind === "complete" && (
           <>
-            <Btn variant={unchecked ? "soft" : "pri"} {...decides("merge")} onClick={open("merge")}>
+            <Btn variant={held ? "soft" : "pri"} {...decides("merge")} onClick={open("merge")}>
               {DECISION.merge}
             </Btn>
             {/* «↩ Chat» : the second way on — the next task in the agent's chat. */}

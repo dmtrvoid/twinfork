@@ -39,6 +39,12 @@ export interface ReviewFile {
    */
   filledAt?: number;
   /**
+   * «Start over»: when the person took back every accept and comment of this review (`ReviewStore.startOver`). What a
+   * copy of the review (the branch's file of an earlier return, the agent's answer to a cleared remark) says
+   * from then or before is not read back in (`mergeReviews`). Absent — never.
+   */
+  startedOverAt?: string;
+  /**
    * Version 2: items that turned out to be one change in the code with another and were joined into it —
    * their id → the id they live on as (review/join.ts). A copy that still has such an item (the branch's file of an
    * earlier return, the agent's reply to its old id) is read into the item it joined. Absent — none.
@@ -146,6 +152,11 @@ export interface Unshown {
   reads?: StillRead;
   /** What the review's screen cannot prove of these lines (branchmap/beyond.ts); absent — nothing known. */
   beyond?: Beyond;
+  /**
+   * A stylesheet's line an item's colour or font came from, that changes more than that (`lookRest`, branchmap/unshown.ts): the
+   * properties no item says — `["border-radius"]`. Absent — no item shows anything of these lines.
+   */
+  partly?: string[];
 }
 
 /**
@@ -448,9 +459,34 @@ export interface DecisionCount {
   earlier: number;
 }
 
-/** Every open item and whether the branch is ready to merge (all accepted). */
+/** A file of `Readiness.unproven`: its item and its runs the screen cannot prove (each with its `beyond`). */
+export interface UnprovenFile {
+  /** The review item of the file (`file␟<path>`). */
+  id: string;
+  path: string;
+  rows: Unshown[];
+}
+
+/**
+ * What holds a merge without --force, in the order a refusal says it: the going round was not compared on screen; something
+ * is not decided (an item, an objection, one to recheck, a comment on the whole branch); places the screen cannot prove that
+ * the person has not said they checked (`Readiness.unproven`); files accepted without viewing.
+ */
+export type MergeHold = "not-compared" | "undecided" | "unproven" | "unviewed";
+
+/** Every open item and whether the branch is ready to merge (review/readiness.ts). */
 export interface Readiness {
+  /** Nothing holds it (`holds` is empty): the one «ready to merge» — a merge without --force goes exactly then. */
   ready: boolean;
+  holds: MergeHold[];
+  /**
+   * The files not decided with runs the screen cannot prove (branchmap/beyond.ts: «Not provable here», «Not seen by eye»),
+   * cut to those runs (review/unshown-rows.ts `openBeyond`). Each holds the merge until the person says they checked it
+   * themselves — an accept with `CHECKED_NOTE` (review/by-eye.ts); [] — none.
+   */
+  unproven: UnprovenFile[];
+  /** The files accepted without viewing (review/by-eye.ts), repo-relative paths. */
+  unviewed: string[];
   accepted: number;
   total: number;
   /** Items that keep it from being ready, list order. */
@@ -586,6 +622,8 @@ export const MERGE_REFUSALS = [
   "new-commit",
   /** The going round was not compared on screen — «Merge anyway» goes past it. */
   "not-compared",
+  /** Places the screen cannot prove, not checked by the person — the command line's --force goes past them. */
+  "unproven",
   /** Items not accepted — «Merge anyway» goes past them. */
   "not-ready",
   /** The checkout of the branch is in the middle of a merge or a rebase: nothing is written into it. */

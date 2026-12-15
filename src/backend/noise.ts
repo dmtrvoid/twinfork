@@ -98,10 +98,17 @@ export class NoiseBook {
  */
 export function noisePlaces(
   value: ReadonlyMap<string, Seen> | undefined,
-  marked: readonly string[],
+  marked: ReadonlyArray<{ field: string; compare?: true }>,
 ): NoisePlace[] {
   const out = new Map<string, NoisePlace>();
   for (const [place, seen] of value ?? []) out.set(place, seen ? { place, seen } : { place });
-  for (const place of marked) out.set(place, { ...out.get(place), place, marked: true });
+  // «Compare it» is no noise: the place goes along so the data check does not call it made anew (src/data/server-made.ts).
+  for (const { field: place, compare } of marked) {
+    out.set(place, {
+      ...out.get(place),
+      place,
+      ...(compare ? { compare: true } : { marked: true }),
+    });
+  }
   return [...out.values()];
 }

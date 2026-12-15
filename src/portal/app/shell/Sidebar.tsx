@@ -11,6 +11,7 @@ import { cn } from "@/lib/utils";
 import { capOf } from "../../../compare/keytable.js";
 import { KEY_HINT } from "../../../text/key-words.js";
 import { SIDEBAR } from "../../../text/shell-words.js";
+import { UPDATE } from "../../../text/update-words.js";
 import { ReviewsList } from "../branches/ReviewsList";
 import { usePairs } from "../pairs/store";
 import { useReviewRows } from "../pairs/use-review-rows";
@@ -113,6 +114,15 @@ export function Sidebar() {
       <div className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto">
         <ReviewsList selected={selected} onOpen={(row) => open(row.hash)} />
       </div>
+      {meta.update && (
+        <div
+          data-testid="update"
+          className="shrink-0 border-t px-2 py-1.5 text-meta text-muted-foreground"
+        >
+          <div>{UPDATE.portal(meta.update)}</div>
+          <code className="font-mono">{UPDATE.portalCommand}</code>
+        </div>
+      )}
       <div className="flex shrink-0 items-center gap-0.5 border-t px-0.5 py-1.5">
         <ShortcutsFoot />
         <ThemeButton className={cn(FOOT_BUTTON, "ml-auto")} />

@@ -39,7 +39,7 @@ export const LIST_WORDS = { newAbove: "↑ New items above — show" } as const;
 
 export const SECTION_WORDS = {
   data: "Data",
-  behaviour: "Behaviour",
+  behaviour: "Server and actions",
   tests: "Tests",
   elements: "Elements",
   layout: "Layout",

@@ -45,7 +45,7 @@ import {
 } from "../text/rules.js";
 import { ERROR_ANSWER, emptied, multiplied } from "./answers.js";
 import { prefixSetCookie, unprefixCookies } from "./cookies.js";
-import { blocksAgentScript, metaPolicies } from "./csp.js";
+import { blocksAgentScript, metaPolicies, scriptNonce } from "./csp.js";
 import { AgentInjection, injectIntoHtml } from "./inject.js";
 import { type Copied, canDecode, copyJson, copyText, decodersFor, NO_SHAPE } from "./json-copy.js";
 import { ServerSources } from "./server-source.js";
@@ -56,6 +56,7 @@ import {
   type SideProxy,
   type SideProxyOptions,
 } from "./types.js";
+import { PAGES_PAST_WORKER, WORKER_SCRIPT_PATH, WorkerInjection } from "./worker.js";
 
 /** Hop-by-hop headers belong to one connection; Node writes its own framing. */
 const HOP_BY_HOP = new Set([
@@ -107,11 +108,14 @@ function injection(
   status: number,
   { asked, doc }: DocumentStart,
   posted = false,
+  nonce: string | null = null,
 ): string {
   const config = safeJson({ ...opts.agent, status, doc, asked, ...(posted ? { posted } : {}) })
     .replace(/&/g, "&amp;")
     .replace(/"/g, "&quot;");
-  return `<script src="${AGENT_SCRIPT_PATH}" ${AGENT_CONFIG_ATTRIBUTE}="${config}"></script>`;
+  // The page's own nonce (a strict CSP, csp.ts `scriptNonce`): its policy lets our tag run as it is.
+  const own = nonce ? ` nonce="${nonce}"` : "";
+  return `<script${own} src="${AGENT_SCRIPT_PATH}" ${AGENT_CONFIG_ATTRIBUTE}="${config}"></script>`;
 }
 
 // --- headers -----------------------------------------------------------------------------
@@ -255,6 +259,10 @@ function postsDocument(req: IncomingMessage): boolean {
   const dest = req.headers["sec-fetch-dest"];
   return req.method === "POST" && (dest === "document" || dest === "iframe" || dest === "frame");
 }
+
+/** The browser asks for the script of the app's Service Worker. */
+const wantsWorker = (req: IncomingMessage): boolean =>
+  req.method === "GET" && req.headers["sec-fetch-dest"] === "serviceworker";
 
 /** `text/html; charset=utf-8` → `text/html`. */
 const mediaType = (contentType: string) => contentType.split(";")[0]?.trim().toLowerCase() ?? "";
@@ -438,9 +446,7 @@ export async function startSideProxy(opts: SideProxyOptions): Promise<SideProxy>
     const headers = outgoingHeaders(proxyRes.headers, fromBrowser(req.headers));
     // The first page of the app on a port new to its version — or the script of a service worker that
     // another version registered here — clears what the browser kept for this origin.
-    const clears =
-      (wantsDocument(req) || req.headers["sec-fetch-dest"] === "serviceworker") &&
-      opts.clearSite?.() === true;
+    const clears = (wantsDocument(req) || wantsWorker(req)) && opts.clearSite?.() === true;
     if (clears) headers["clear-site-data"] = CLEAR_SITE_DATA;
     const encodings = encodingsOf(proxyRes);
     // A form's redirect is no page: the GET after it is, as it always was.
@@ -483,12 +489,22 @@ export async function startSideProxy(opts: SideProxyOptions): Promise<SideProxy>
       if (flight) flight.answer = copyJson(proxyRes, encodings, opts.agent.own);
     }
 
+    if (wantsWorker(req) && status === 200 && canDecode(encodings)) {
+      for (const h of ["content-encoding", "content-length", "etag", "last-modified"])
+        delete headers[h];
+      res.writeHead(status, proxyRes.statusMessage, headers);
+      await pipeline([proxyRes, ...decodersFor(encodings), new WorkerInjection(), res]);
+      return;
+    }
+
     const answer = {
       status,
       type: mediaType(String(proxyRes.headers["content-type"] ?? "")),
       injected: rewrite,
     };
-    const headerBlocks = blocksAgentScript(proxyRes.headers["content-security-policy"]);
+    const headerPolicy = proxyRes.headers["content-security-policy"];
+    const headerNonce = scriptNonce(headerPolicy);
+    const headerBlocks = blocksAgentScript(headerPolicy, headerNonce);
     if (wantsDocument(req) || posted)
       noteDocument(req, { ...answer, cspBlocksAgent: headerBlocks });
 
@@ -509,10 +525,12 @@ export async function startSideProxy(opts: SideProxyOptions): Promise<SideProxy>
         doc = start.doc;
         // A policy in a <meta> before the agent stops it as a header does — said again,
         // now that the page is read (the record of this document is replaced).
-        if (!headerBlocks && blocksAgentScript(metaPolicies(before))) {
+        const meta = metaPolicies(before);
+        const nonce = headerNonce ?? scriptNonce(meta);
+        if (!headerBlocks && blocksAgentScript(meta, nonce)) {
           noteDocument(req, { ...answer, cspBlocksAgent: true });
         }
-        return injection(opts, status, start, posted);
+        return injection(opts, status, start, posted, nonce);
       },
       open: (length) => {
         for (const h of [
@@ -867,6 +885,11 @@ export async function startSideProxy(opts: SideProxyOptions): Promise<SideProxy>
       void serveAgent(res, opts.agentScript);
       return;
     }
+    if (pathname === WORKER_SCRIPT_PATH && req.method === "GET") {
+      res.writeHead(200, { "content-type": "text/javascript", "cache-control": "no-store" });
+      res.end(PAGES_PAST_WORKER);
+      return;
+    }
     if (pathname === AGENT_ANSWERS_PATH) {
       refuseAnswers(req, res);
       return;
@@ -903,7 +926,7 @@ export async function startSideProxy(opts: SideProxyOptions): Promise<SideProxy>
       return;
     }
     if (fromBrowser(req.headers)) applyCookie(req.headers, opts.agent.cookiePrefix);
-    if (wantsDocument(req) || postsDocument(req)) {
+    if (wantsDocument(req) || postsDocument(req) || wantsWorker(req)) {
       // We rewrite the body: it must arrive whole and uncompressed, never as a 304.
       req.headers["accept-encoding"] = "identity";
       delete req.headers["if-none-match"];

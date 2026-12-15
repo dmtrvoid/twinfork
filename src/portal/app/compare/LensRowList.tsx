@@ -4,7 +4,6 @@
 // what base had | what the branch has (`columns`), or «was → now» on one line in the narrow sheet (`inline`); J / K
 // stand on a row (lit), a long list scrolls inside its box. Each row's mark stands in the slot the card's list has too
 // (`MarkSlot`); a click on the mark is the mark's, it does not pick the row.
-import { Check } from "lucide-react";
 import { type ReactNode, useEffect, useRef } from "react";
 import { Button } from "@/components/ui/button";
 import {
@@ -13,14 +12,17 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { VersionTag } from "@/components/work";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { ItemMark, VersionTag } from "@/components/work";
 import { cn } from "@/lib/utils";
 import type { ElementEntry } from "../../../compare/list.js";
 import { LENS_WORDS } from "../../../text/lens-words.js";
+import { MARK_WORD } from "../../../text/review-words.js";
 import { PAUSED_ACCEPT_HINT } from "../../../text/unavailable-words.js";
 import { useAutoLens } from "./auto-lens";
 import { MarkSlot } from "./ChangeList";
 import { ItemTile } from "./ItemTile";
+import { LookText } from "./LookText";
 import { commentAtRow, type LensRow, markAtRow, rowAccepted, rowActs } from "./lens-rows";
 import { useLensView } from "./lens-view";
 import { useCanAccept, useCanDecide, useCompare } from "./model";
@@ -54,7 +56,7 @@ const Words = ({ side, text }: { side: "base" | "branch"; text: string }) => (
     className={cn("min-w-0 flex-1 truncate", !text && "text-muted-foreground")}
     title={text || undefined}
   >
-    {text || LENS_WORDS.none}
+    {text ? <LookText text={text} /> : LENS_WORDS.none}
   </span>
 );
 
@@ -67,8 +69,8 @@ const afterMenu = (f: () => void) => setTimeout(f, 0);
 /**
  * «The element whole, a change alone in «⋯»».
  * The element in the lens is decided whole — its own Accept / Comment /
- * Question under the rows (`ItemActions`, A and C). A row says only whether its change was accepted on its own (a quiet ✓)
- * and keeps a menu «⋯»: accept only this change (or undo that), comment or ask on this change — the composer's chip is the
+ * Question under the rows (`ItemActions`, A and C). A row has its circle — a press accepts its change alone, again takes that back —
+ * and a menu «⋯»: accept only this change (or undo that), comment or ask on this change — the composer's chip is the
  * row. A change inside is a mark on the element's item (`part`); the API row is its data item's own. A refusal is said
  * under the row it came from (`refusal`).
  */
@@ -86,15 +88,31 @@ export function useRowReview(entry: ElementEntry | undefined, rows: readonly Len
     const words = r.change?.label ?? r.after;
     return (
       <span className="flex items-center gap-0.5">
-        {on && (
-          <span
-            data-testid={`row-accepted:${r.id}`}
-            title={LENS_WORDS.acceptedAlone}
-            className="text-state-done"
-          >
-            <Check aria-label={LENS_WORDS.acceptedAlone} className="size-3.5" />
-          </span>
-        )}
+        {/* The circle accepts the change alone, as an item's circle does — it is in the crops already. */}
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <ItemMark
+              state={on ? "accepted" : "unseen"}
+              label={`${words}: ${on ? LENS_WORDS.acceptedAlone : MARK_WORD.unseen}`}
+              hint={can && !on && accepts}
+              onClick={
+                can && (on || accepts) ? () => void markAtRow(at, view, actions, on) : undefined
+              }
+              data-testid={on ? `row-accepted:${r.id}` : `row-mark:${r.id}`}
+            />
+          </TooltipTrigger>
+          <TooltipContent side="left">
+            {!can
+              ? on
+                ? LENS_WORDS.acceptedAlone
+                : MARK_WORD.unseen
+              : on
+                ? LENS_WORDS.undoOnly
+                : accepts
+                  ? LENS_WORDS.acceptOnly
+                  : PAUSED_ACCEPT_HINT}
+          </TooltipContent>
+        </Tooltip>
         {can && (
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
@@ -222,10 +240,13 @@ export function LensRowList({
                   <span className="min-w-0 flex-1">
                     {r.before && r.after ? (
                       <>
-                        <s className="text-muted-foreground">{r.before}</s> → {r.after}
+                        <s className="text-muted-foreground">
+                          <LookText text={r.before} />
+                        </s>{" "}
+                        → <LookText text={r.after} />
                       </>
                     ) : (
-                      r.after || r.before
+                      <LookText text={r.after || r.before} />
                     )}
                   </span>
                   {slot}

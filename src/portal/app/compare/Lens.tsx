@@ -18,6 +18,7 @@ import {
   type ReactNode,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type WheelEvent,
@@ -49,10 +50,12 @@ import {
   LENS_ZOOMS,
   type LensTarget,
   type LensZoom,
+  lensAxis,
   lensBandTop,
   lensColumns,
   lensCropHeight,
   lensKidBox,
+  lensPlace,
   lensRevealScroll,
   lensRoomTop,
   lensScrollMax,
@@ -66,6 +69,7 @@ import { WasNow, wasNowText } from "./headline";
 import { useIsWide } from "./hooks";
 import { ItemTile } from "./ItemTile";
 import { LensRowList, useRowReview } from "./LensRowList";
+import { chosenWords, LensStates } from "./LensStates";
 import { type LensDims, lensDims } from "./lens-dims";
 import {
   absentWord,
@@ -73,6 +77,7 @@ import {
   insideMember,
   type LensRow,
   type LensShape,
+  lackWord,
   lensEntry,
   lensRows,
   lensShape,
@@ -86,6 +91,7 @@ import { Composer } from "./review/Composer";
 import { ItemActions } from "./review/ItemActions";
 import { partsIn, useReviewView } from "./review/state";
 import { useSplitAxis } from "./split-axis";
+import { useViewLayout } from "./view-zoom";
 
 /** A crop with nothing to show yet, and the most of the band a crop may take. */
 const EMPTY_CROP = 90;
@@ -97,6 +103,10 @@ const EMPTY_CROP = 90;
 const spanOf = (state: Pick<CompareState, "lensRects" | "lensSelf">): number =>
   lensSpan(state.lensRects, state.lensSelf);
 const CROP_SHARE = 0.5;
+/** The same for each of two crops one over the other. */
+const STACKED_CROP = 0.3;
+/** A page drawn larger than this under the crops is no place to read the crop by: the room stays plain. */
+const PAGE_NEAR = 1.1;
 
 /** The lens's shape on screen now: the band (wide window), the sheet (narrow) or none — for the stage and the lens. */
 export function useLensShape(): LensShape {
@@ -230,15 +240,19 @@ function Head({
           {wide && <Kbd variant="quiet">{LENS_WORDS.esc}</Kbd>}
         </span>
       </div>
-      {said && (
-        <div
-          data-testid="lens-explain"
-          title={said}
-          className="truncate text-meta text-muted-foreground"
-        >
-          {own?.node ?? said}
-        </div>
-      )}
+      {/* The element's states, top left under the title, and the change in words beside it. */}
+      <div className="flex min-w-0 items-center gap-2">
+        <LensStates />
+        {said && (
+          <div
+            data-testid="lens-explain"
+            title={said}
+            className="min-w-0 truncate text-meta text-muted-foreground"
+          >
+            {own?.node ?? said}
+          </div>
+        )}
+      </div>
     </div>
   );
 }
@@ -273,7 +287,7 @@ function Segments<T extends string>({
   );
 }
 
-const zoomWord = (z: LensZoom) => `${Math.round(z * 100)}%`;
+const zoomWord = (z: LensZoom) => (z === "fit" ? LENS_WORDS.fit : `${z}×`);
 const ZOOMS = LENS_ZOOMS.map((z) => [String(z), zoomWord(z)] as const);
 
 /** A version's crop: the slot the stage puts the iframe over; no rect — the words say the element is not there. */
@@ -284,6 +298,7 @@ function Crop({
   absent,
   kids = [],
   holes = [],
+  lack = null,
   rings = [],
   words = [],
   dims,
@@ -291,6 +306,7 @@ function Crop({
   max = 0,
   onWheel,
   layered = false,
+  stateTag = null,
 }: {
   side: Side;
   height: number;
@@ -304,6 +320,8 @@ function Crop({
    * element (each box here) is not. None — nothing dimmed.
    */
   holes?: Box[];
+  /** The version does not have the element: the hole is the place it has in the other one, and this says so over it. */
+  lack?: string | null;
   /** The members the selected row of a group's pattern says — ringed, no number. */
   rings?: Box[];
   /**
@@ -323,10 +341,12 @@ function Crop({
    * over the crop where it is on the screen; the band has no layer of its own — the marks stay in the crop.
    */
   layered?: boolean;
+  /** A state the crop shows its element in, in words: the crop says it in its corner. */
+  stateTag?: string | null;
 }) {
   const own = useRef<HTMLDivElement | null>(null);
   const [at, setAt] = useState<Box | null>(null);
-  const marked = kids.length > 0 || holes.length > 0 || words.length > 0 || max > 0;
+  const marked = kids.length > 0 || holes.length > 0 || words.length > 0 || max > 0 || !!stateTag;
   const picked = kids.some((k) => k.on);
   useLayoutEffect(() => {
     if (!layered || !marked) return;
@@ -349,7 +369,35 @@ function Crop({
           : { zIndex: OVER_FRAMES }
       }
     >
-      {holes.length > 0 && <Dim side={side} height={height} holes={holes} />}
+      {/* The other version's place is not the element: dimmed whole, its outline only says where. */}
+      {(holes.length > 0 || lack !== null) && (
+        <Dim side={side} height={height} holes={lack === null ? holes : []} />
+      )}
+      {lack !== null &&
+        holes.map((box) => (
+          <span
+            key={`${box.x},${box.y}`}
+            data-testid={`lens-place:${side}`}
+            className="absolute rounded-sm border-2 border-dashed border-white outline-1 outline-black/60"
+            style={boxStyle(box)}
+          />
+        ))}
+      {stateTag && lack === null && (
+        <span
+          data-testid={`lens-state:${side}`}
+          className="absolute top-1 left-1 rounded-md bg-foreground/85 px-1.5 py-0.5 text-meta font-medium text-background"
+        >
+          {LENS_WORDS.states.crop(side, stateTag)}
+        </span>
+      )}
+      {lack !== null && (
+        <span
+          data-testid={`lens-lack:${side}`}
+          className="absolute top-1.5 left-1.5 rounded-md bg-pane px-2 py-0.5 text-ui font-medium text-foreground shadow-lift"
+        >
+          {lack}
+        </span>
+      )}
       {rings.map((box) => (
         <span
           key={`${box.x},${box.y}`}
@@ -619,11 +667,12 @@ function cropMarks(
   slot: {
     w: number;
     h: number;
-    zoom: number;
+    zoom: LensZoom;
     scroll: number;
     scrollX: number;
     room: number;
     side: number;
+    page?: { w: number; h: number };
   },
   dims?: LensDims,
 ): { kids: LitKid[]; holes: Box[]; words: Box[]; dims?: DimPlan } {
@@ -637,6 +686,7 @@ function cropMarks(
     room: slot.room,
     span: spanOf(state),
     side: slot.side,
+    page: slot.page,
   };
   const el = lensKidBox(t, r, { x: 0, y: 0, w: r.w, h: r.h });
   if (!state.highlight) return { kids: [], holes: [el], words: [] };
@@ -802,7 +852,7 @@ function useLensScroll(
       return r ? lensScrollMax(r, slotOf(side)) : 0;
     }),
   );
-  // Across: an element wider than its crop at 130 / 160 % — its right part is reached this way.
+  // Across: an element wider than its crop when zoomed in — its right part is reached this way.
   const maxX = Math.max(
     0,
     ...SIDES.map((side) => {
@@ -842,10 +892,11 @@ function useLensScroll(
   return { max, maxX, onWheel };
 }
 
-/** The band under the element, over the canvas: the stage draws it while the lens's shape is the band. */
+/** The band over the element's place on the canvas: the stage draws it while the lens's shape is the band. */
 export function LensBand() {
   const { state, undrawn, actions, entry, rows, numbered, inside, close, dims, room, sideRoom } =
     useLens();
+  const stateTag = chosenWords(state.lensStates, state.lensState);
   // A group's lens — its exemplar large with the strip of all members, or a member the person went into.
   const group = state.lensGroup;
   const view = useLensView();
@@ -857,60 +908,78 @@ export function LensBand() {
   const { mark, detail } = useRowDetail(entry, rows);
 
   // Cut like the canvas: side by side, or stacked — then each crop across the canvas, as tall as its own element.
-  const axis = useSplitAxis();
+  // A lone element too wide for its half — one version over the other (`lensAxis`); a group's lens keeps the canvas's cut.
+  const span = spanOf(state);
+  const split = useSplitAxis();
+  const axis = group
+    ? split
+    : lensAxis(size, split, state.lensRects, { room, span, side: sideRoom });
+  // Where the versions are drawn on the canvas (the view's zoom, a device): the band stands under the element there.
+  const layout = useViewLayout();
   const stacked = axis === "stacked";
   // The versions whose page shows over the band, under the dim (`overBand`): side by side both, stacked only the upper
   // crop's (`stackedLead`) — the other's would draw over it.
   const [over, alsoOver] = overBand(state.lensRects, axis);
   // The band's head (its top to the slot of the version over it — with base absent stacked, the branch's crop is the
-  // lower one) and the slots' width, measured on screen: the «fill» ceiling raises the band until the page above the
-  // element fills the room over it. Until measured — right under the element.
-  const [measure, setMeasure] = useState<{ head: number; width: number } | null>(null);
+  // lower one), the slots' width and the band's own height, measured on screen: they say where the band stands.
+  const [measure, setMeasure] = useState<{
+    head: number;
+    width: number;
+    high: number;
+    crop: number;
+  } | null>(null);
   useLayoutEffect(() => {
     const b = band.current?.getBoundingClientRect();
     const s = screenBox(slots.current[swipe ? "swipe" : (over ?? "base")]);
     if (!b || !s) return;
-    const next = { head: s.y - b.top, width: s.w };
-    setMeasure((m) =>
-      m && Math.abs(m.head - next.head) < 0.5 && Math.abs(m.width - next.width) < 0.5 ? m : next,
-    );
+    const next = { head: s.y - b.top, width: s.w, high: b.height, crop: s.h };
+    const same = (x: typeof next) =>
+      (["head", "width", "high", "crop"] as const).every((k) => Math.abs(x[k] - next[k]) < 0.5);
+    setMeasure((m) => (m && same(m) ? m : next));
   });
-  const span = spanOf(state);
-  const own = lensBandTop(
-    size,
-    { mode: state.mode, scale: state.scale, top: state.top, axis },
-    state.lensRects,
-    measure ? { ...measure, zoom: view.zoom, room, span, side: sideRoom } : undefined,
-  );
-  // The person's own height (the handle on the band's top edge), kept between the room's top and the least band.
-  const top =
+  const roomTop = lensRoomTop(state);
+  // The person's own height (the handle on the band's top edge): the band stands at the canvas's foot then, between the
+  // room's top and the least band. Else it is as tall as what it holds.
+  const hand =
     view.band === null
-      ? own
-      : Math.min(
-          size.h - Math.min(size.h, LENS_MIN_BAND),
-          Math.max(lensRoomTop(state), size.h - view.band),
-        );
+      ? null
+      : Math.min(size.h - Math.min(size.h, LENS_MIN_BAND), Math.max(roomTop, size.h - view.band));
   const [column] = lensColumns(size, axis);
   const width = column?.width ?? 0;
+  const crops = { zoom: view.zoom, width, room, span, side: sideRoom };
+  const cropRoom =
+    hand === null
+      ? size.h * (stacked ? STACKED_CROP : CROP_SHARE)
+      : ((size.h - hand) * CROP_SHARE) / (stacked ? 2 : 1);
   const crop = (rects: (typeof state.lensRects)[Side][]) =>
-    lensCropHeight(
-      rects,
-      { zoom: view.zoom, width, room, span, side: sideRoom },
-      ((size.h - top) * CROP_SHARE) / (stacked ? 2 : 1),
-      EMPTY_CROP,
-    );
-  const both = crop([state.lensRects.base, state.lensRects.branch]);
+    lensCropHeight(rects, crops, cropRoom, EMPTY_CROP);
+  const fit = crop([state.lensRects.base, state.lensRects.branch]);
+  const page = { w: layout.width, h: layout.height };
+  // The crops fit the element, whatever its size: the band stands at the element's place, the page
+  // round it shows on the canvas — a small one's crop no longer takes the rest of the canvas.
+  const both = fit;
   const cropOf = (side: Side) => (stacked ? crop([state.lensRects[side]]) : both);
+  const cut = { mode: state.mode, top: state.top, axis: split, layout };
+  const pageOf = useMemo(() => ({ w: page.w, h: page.h }), [page.w, page.h]);
+  const top =
+    hand ??
+    lensBandTop(
+      size,
+      cut,
+      state.lensRects,
+      measure ? { ...crops, ...measure, crop: swipe ? both : cropOf(over ?? "base") } : undefined,
+    );
   const slotWidth = measure?.width ?? width;
   const scrolling = useLensScroll(state, view, slotWidth, cropOf, room, sideRoom);
   // Where each version goes: its slot (the swipe — its share of the one frame); the page above the element too, for
   // the versions over the band — from the room's top (in split view, under the labels).
-  const roomTop = lensRoomTop(state);
+  const frameH = page.h;
+  const { lensRects } = state;
   useEffect(() => {
     setLensTargets((side) => {
       const v = lensView.get();
       const stage = screenBox(band.current?.parentElement);
-      const bandTop = band.current?.getBoundingClientRect().top;
+      const own = band.current?.getBoundingClientRect();
       if (v.wide === "swipe") {
         const frame = screenBox(slots.current.swipe);
         return frame
@@ -923,28 +992,40 @@ export function LensBand() {
               room,
               span,
               side: sideRoom,
+              page: pageOf,
             }
           : null;
       }
       const slot = screenBox(slots.current[side]);
       if (!slot) return null;
-      const above =
-        stage && bandTop !== undefined && (side === over || side === alsoOver)
-          ? { from: stage.y + roomTop, to: bandTop }
-          : undefined;
-      return {
+      const target = {
         slot,
         zoom: v.zoom,
         scroll: v.scroll,
         scrollX: v.scrollX,
-        above,
         room,
         span,
         side: sideRoom,
+        page: pageOf,
+      };
+      const r = lensRects[side];
+      if (!stage || !own || !r) return target;
+      // The page goes on over the band and under it only where it fills that room: an iframe shows its window alone, and
+      // a piece of a page hanging in the empty canvas reads as a breakage.
+      const p = lensPlace(target, r);
+      const foot = stage.y + stage.h;
+      const from = stage.y + roomTop;
+      const up = (side === over || side === alsoOver) && p.top <= from + 0.5;
+      const down =
+        stacked && side !== over && p.k <= PAGE_NEAR && p.top + frameH * p.k >= foot - 0.5;
+      return {
+        ...target,
+        ...(up ? { above: { from, to: own.top } } : {}),
+        ...(down ? { below: { from: own.bottom, to: foot } } : {}),
       };
     });
     return () => setLensTargets(null);
-  }, [roomTop, over, alsoOver, slots, room, span, sideRoom]);
+  }, [pageOf, roomTop, over, alsoOver, stacked, frameH, lensRects, slots, room, span, sideRoom]);
 
   if (!entry) return null;
   const segments = (
@@ -963,7 +1044,9 @@ export function LensBand() {
         label={LENS_WORDS.zoom}
         value={String(view.zoom)}
         options={ZOOMS}
-        onChange={(z) => lensView.set({ zoom: Number(z) as LensZoom, scroll: 0, scrollX: 0 })}
+        onChange={(z) =>
+          lensView.set({ zoom: z === "fit" ? "fit" : Number(z), scroll: 0, scrollX: 0 })
+        }
       />
     </>
   );
@@ -975,6 +1058,7 @@ export function LensBand() {
     scrollX: view.scrollX,
     room,
     side: sideRoom,
+    page: pageOf,
   });
   const marksOf = (side: Side) => cropMarks(state, side, numbered, view.row, slotOf(side), dims);
   return (
@@ -984,6 +1068,13 @@ export function LensBand() {
         className="pointer-events-none absolute inset-x-0 top-0 bg-scrim"
         style={{ height: top, zIndex: OVER_FRAMES }}
       />
+      {hand === null && (
+        <div
+          aria-hidden
+          className="pointer-events-none absolute inset-x-0 bottom-0 bg-scrim"
+          style={{ top: top + (measure?.high ?? 0), zIndex: OVER_FRAMES }}
+        />
+      )}
       <section
         ref={band}
         data-testid="lens:band"
@@ -995,13 +1086,13 @@ export function LensBand() {
           top,
           left: GAP / 2,
           right: GAP / 2,
-          bottom: GAP / 2,
-          padding: `${GAP + 2}px ${GAP / 2}px ${GAP / 2}px`,
+          ...(hand === null ? { maxHeight: size.h - roomTop - GAP / 2 } : { bottom: GAP / 2 }),
+          padding: `${GAP + 2}px ${GAP / 2}px ${hand === null ? GAP + 2 : GAP / 2}px`,
         }}
       >
         <BandHandle
           stage={band.current?.parentElement}
-          height={size.h - top}
+          height={hand === null ? (measure?.high ?? 0) : size.h - hand}
           onSet={(band) => lensView.set({ band })}
         />
         <div className="px-1">
@@ -1036,6 +1127,8 @@ export function LensBand() {
                 height={cropOf(side)}
                 slot={at(side)}
                 absent={absentWord(entry, side, state.lensRects[side], undrawn[side])}
+                lack={state.lensPlace[side] ? lackWord(entry, side, false, true) : null}
+                stateTag={stateTag}
                 {...marksOf(side)}
                 scroll={view.scroll}
                 max={scrolling.max}
@@ -1098,6 +1191,7 @@ function useWidth(el: HTMLElement | null): number {
 export function Lens() {
   const { state, undrawn, actions, entry, rows, numbered, inside, close, dims, room, sideRoom } =
     useLens();
+  const stateTag = chosenWords(state.lensStates, state.lensState);
   const view = useLensView();
   // A group's lens as a sheet — its exemplar (or the member gone into) large and the strip, its frames (C).
   const group = state.lensGroup;
@@ -1120,7 +1214,7 @@ export function Lens() {
         return frame
           ? {
               slot: frame,
-              zoom: 1,
+              zoom: "fit",
               scroll: v.scroll,
               scrollX: v.scrollX,
               clipX: curtainShare(frame, side, v.at),
@@ -1132,7 +1226,7 @@ export function Lens() {
       }
       const slot = screenBox(slots.current[side]);
       return slot
-        ? { slot, zoom: 1, scroll: v.scroll, scrollX: v.scrollX, room, span, side: sideRoom }
+        ? { slot, zoom: "fit", scroll: v.scroll, scrollX: v.scrollX, room, span, side: sideRoom }
         : null;
     });
     return () => setLensTargets(null);
@@ -1143,7 +1237,7 @@ export function Lens() {
   const crop = (rects: (typeof state.lensRects)[Side][]) =>
     lensCropHeight(
       rects,
-      { zoom: 1, width: cropWidth, room, span, side: sideRoom },
+      { zoom: "fit", width: cropWidth, room, span, side: sideRoom },
       220,
       EMPTY_CROP,
     );
@@ -1151,7 +1245,14 @@ export function Lens() {
     narrow === "stacked"
       ? crop([state.lensRects[side]])
       : crop([state.lensRects.base, state.lensRects.branch]);
-  const scrolling = useLensScroll(state, { ...view, zoom: 1 }, cropWidth, cropOf, room, sideRoom);
+  const scrolling = useLensScroll(
+    state,
+    { ...view, zoom: "fit" as const },
+    cropWidth,
+    cropOf,
+    room,
+    sideRoom,
+  );
   if (!open || !(entry || frames)) return null;
   // The marks of a crop: the changes numbered — the element's, or the pattern's lines on a group's exemplar.
   const marksOf = (side: Side, h: number) =>
@@ -1163,7 +1264,7 @@ export function Lens() {
       {
         w: cropWidth,
         h,
-        zoom: 1,
+        zoom: "fit",
         scroll: view.scroll,
         scrollX: view.scrollX,
         room,
@@ -1225,6 +1326,8 @@ export function Lens() {
                       height={crop([state.lensRects.base, state.lensRects.branch])}
                       slot={at(side)}
                       absent={absentWord(entry, side, state.lensRects[side], undrawn[side])}
+                      lack={state.lensPlace[side] ? lackWord(entry, side, false, true) : null}
+                      stateTag={stateTag}
                       {...marksOf(side, crop([state.lensRects.base, state.lensRects.branch]))}
                       scroll={view.scroll}
                       max={scrolling.max}
@@ -1244,6 +1347,8 @@ export function Lens() {
                       height={crop([state.lensRects[side]])}
                       slot={at(side)}
                       absent={absentWord(entry, side, state.lensRects[side], undrawn[side])}
+                      lack={state.lensPlace[side] ? lackWord(entry, side, false, true) : null}
+                      stateTag={stateTag}
                       {...marksOf(side, crop([state.lensRects[side]]))}
                       scroll={view.scroll}
                       max={scrolling.max}

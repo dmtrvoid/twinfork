@@ -103,6 +103,33 @@ export const GEOMETRY_SIZE_MIN_PX = 16;
 export const GEOMETRY_SIZE_MIN_SHARE = 0.25;
 
 /**
+ * A small element — both its versions' sides at most this many px (a bar, a dot, an icon, a badge) — changes its size by its own,
+ * finer rule: 5 px of a 9 px bar is a third of it, a decision; 16 px would never be reached («Nothing differs» over a
+ * progress bar 9 → 14 px wide).
+ */
+export const GEOMETRY_SMALL_MAX_PX = 32;
+/** … from this many px: under it a small element's size is a pixel rounding of its font or its border … */
+export const GEOMETRY_SMALL_MIN_PX = 4;
+/** … and this share of the larger side: an icon 24 → 20 px (a sixth) or a line 16 → 20 px tall (a quarter) is a rounding. */
+export const GEOMETRY_SMALL_MIN_SHARE = 0.3;
+
+/** An svg's colours (capture.ts `svgColours`): at most this many of its shapes are read — a chart may draw thousands … */
+export const SVG_COLOUR_SHAPES = 200;
+/** … and at most this many colours kept: more is a picture, its colours one change. */
+export const SVG_COLOURS = 12;
+
+/**
+ * An ordinary element's look (capture.ts `ownLook`): the attribute that holds its own colours — text, background, border —
+ * and the one that holds its own font. Not attributes the page sets: the browser computes them, the snapshot keeps them beside the
+ * attributes so the diff reads them as it reads an svg's colours (`colours` too).
+ */
+export const LOOK_COLOURS = "colours";
+/** … and the one that holds its own font: size, weight, style, first family — «20px 700 italic Inter». */
+export const LOOK_FONT = "font";
+/** A look caught in motion — a transition or an animation of it ran as the snapshot was taken: unknown, compared with nothing. */
+export const LOOK_MOVING = "?";
+
+/**
  * Inside a reworked element, a size that moved by this many px is a line of its card («↔ «Mon»
  * narrower: 46 → 40 px»), as context — no item. Finer than an element's own change (GEOMETRY_SIZE_MIN_PX): it is what
  * the person sees beside the element's other changes, a rounding is not (the start; a prototype refines it).
@@ -210,6 +237,9 @@ export const ID_SHAPES: readonly RegExp[] = [
   /^[0-9A-HJKMNP-TV-Z]{26}$/, // ulid (Crockford's alphabet)
   // a long hex id: a mongo ObjectId is 24, hashes 32+; shorter runs are words (deadbeef, facade)
   /^[0-9a-f]{16,}$/i,
+  // a JWT: three base64url parts, the header a JSON object (`{"` → `eyJ`) — a session's token, new on every sign-in
+  // and refresh (Vikunja's `/user/token/refresh`, deep walk 2026-12-13)
+  /^eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}$/,
 ];
 
 /**
@@ -457,7 +487,16 @@ export const PLACE_POLL_MS = 50;
 /** The page agent: the network is quiet (none in flight, none started or ended) for this long — an action's window ends. */
 export const NETWORK_QUIET_MS = 300;
 
-/** The page agent: waiting for that quiet gives up after this long (a long poll never goes quiet). */
+/**
+ * The page agent: a request answered no sooner than this and asked again within LONG_POLL_AGAIN_MS of its answer is a long
+ * poll (agent/polls.ts): nothing waits for it. A slow API is asked again by the person, not by its own answer.
+ */
+export const LONG_POLL_MS = 3000;
+
+/** The page agent: how soon after its answer a long poll is asked again — by the answer's own handler, no person's hand. */
+export const LONG_POLL_AGAIN_MS = 1000;
+
+/** The page agent: waiting for that quiet gives up after this long (a poll not known yet never goes quiet). */
 export const NETWORK_QUIET_MAX_MS = 5000;
 
 /** The page agent: the DOM is quiet for this long — a page settled, or drawn once its network is quiet too. */

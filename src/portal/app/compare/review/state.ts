@@ -11,10 +11,10 @@ import type {
   SeenBy,
   ServedBy,
 } from "../../../../branchmap/types.js";
+import { neitherAnswers } from "../../../../compare/answering.js";
 import { decisionsOf, groupsOf, type Standing } from "../../../../compare/groups.js";
 import {
   type Entry,
-  isChecking,
   isEarlier,
   isElement,
   isLive,
@@ -22,6 +22,7 @@ import {
   isStateLine,
   pagesOf,
 } from "../../../../compare/list.js";
+import { playsSteps, type QueueView } from "../../../../compare/replay.js";
 import { screenEntries } from "../../../../compare/rows.js";
 import { stepCauses } from "../../../../compare/step-cause.js";
 import { acceptsOf, type ByEye } from "../../../../review/by-eye.js";
@@ -71,7 +72,14 @@ import { OFF_PAGE_NOTE } from "../../../../text/review-words.js";
 import type { Side } from "../../../../types.js";
 import type { CompareState } from "../model";
 import { canDecide, useCompare } from "../model";
+import { comparingNow } from "../screenSays";
 import { type MergeBlock, mergeBlockOf } from "./merge-block";
+import {
+  isDecided,
+  type MergeStanding,
+  mergeStandingOf,
+  type StandingKnowledge,
+} from "./merge-standing";
 
 export interface Mark {
   verdict: Verdict;
@@ -426,8 +434,12 @@ export interface Count {
   recheck: number;
   /** Open objections to Effects: each holds the branch. */
   objections: number;
-  /** Everything accepted and nothing objected to or left to recheck: the branch can be merged. */
+  /** Where the merge stands (merge-standing.ts): the head, the card, the dialog and the buttons read this alone. */
+  standing: MergeStanding;
+  /** `standing` is «ready»: the one «ready to merge» of the screen. */
   ready: boolean;
+  /** Everything is accepted and the merge is the person's to take: ready, or held by what «Merge anyway» goes past. */
+  decided: boolean;
   /** The chips (`listCounts`): nobody has decided on it now; a comment or an open objection. */
   unseen: number;
   remarks: number;
@@ -441,14 +453,25 @@ export interface Count {
   blind: string[];
   /** Of `left`, the items under «Earlier states» nobody has said a word on (`Readiness.earlier`). */
   earlier: number;
-  /** The files of a conflict with main the screen knows of, with everything accepted — absent otherwise. */
-  conflict?: number;
   /** The «Round N» tab — its round and what it lists (gone ones are told, not counted); absent — round 1. */
   round?: { n: number; count: number };
 }
 
+/** What the screen knows of the merge besides the review (`mergeStandingOf`). */
+type ScreenKnowledge = Omit<StandingKnowledge, "readiness">;
+const NOTHING_ELSE: ScreenKnowledge = {
+  over: false,
+  block: null,
+  paused: false,
+  comparing: false,
+};
+
 /** `Count` of the review (the keeper's readiness) — or, before it, of the list's entries. */
-export function countOf(view: ReviewView | null, entries: Entry[]): Count {
+export function countOf(
+  view: ReviewView | null,
+  entries: Entry[],
+  screen: ScreenKnowledge = NOTHING_ELSE,
+): Count {
   const chips = listCounts(entries, view);
   if (!view) {
     const total = chips.all;
@@ -459,7 +482,9 @@ export function countOf(view: ReviewView | null, entries: Entry[]): Count {
       left: total,
       recheck: 0,
       objections: 0,
+      standing: "undecided",
       ready: false,
+      decided: false,
       unseen,
       remarks,
       notes: 0,
@@ -469,7 +494,8 @@ export function countOf(view: ReviewView | null, entries: Entry[]): Count {
       earlier: entries.filter(isEarlier).length,
     };
   }
-  const { objections, ready } = view.readiness;
+  const { objections } = view.readiness;
+  const standing = mergeStandingOf({ ...screen, readiness: view.readiness });
   // Decisions, not items: a group is one, a step under its element goes with it. The keeper counts them from the
   // review's own subjects, so the sidebar, the CLI and the merge say the same two numbers.
   const { total, accepted, recheck, earlier } = view.readiness.decisions;
@@ -479,7 +505,9 @@ export function countOf(view: ReviewView | null, entries: Entry[]): Count {
     left: total - accepted,
     recheck,
     objections,
-    ready,
+    standing,
+    ready: standing === "ready",
+    decided: isDecided(standing),
     unseen: chips.unseen,
     // «Comments 0» at «To the whole branch 2»: this round's notes to the branch are comments too.
     remarks: chips.remarks + notesOfBranch(view).now.length,
@@ -509,15 +537,14 @@ function useSettled(): boolean {
 export function useCount(): Count {
   const { state } = useCompare();
   const view = useReviewView();
-  const settled = useSettled();
+  const over = useSettled();
   const block = useMergeBlock();
-  return useMemo(() => {
-    const count = countOf(view, state.entries);
-    // A conflict with main the screen knows of — «conflict with main» in place of «ready to merge».
-    const conflict =
-      block?.kind === "conflict" && count.ready ? { conflict: block.files.length } : {};
-    return settled || "conflict" in conflict ? { ...count, ...conflict, ready: false } : count;
-  }, [view, state.entries, settled, block]);
+  const paused = neitherAnswers(state.unavailable);
+  const comparing = comparingNow(state);
+  return useMemo(
+    () => countOf(view, state.entries, { over, block, paused, comparing }),
+    [view, state.entries, over, block, paused, comparing],
+  );
 }
 
 /** Why a merge now would fail, as far as the screen knows (`mergeBlockOf`); null — nothing known. */
@@ -580,6 +607,9 @@ type OpeningView = Pick<
   "entries" | "review" | "selection" | "path" | "status" | "diff" | "requests" | "held"
 >;
 
+/** The page the screen opens on, and what plays in the versions meanwhile. */
+type OpeningScreen = OpeningView & { scenarios: Pick<QueueView, "active" | "current"> };
+
 /**
  * The page in front is compared and its list stands: the review and the page are there and — on a page with React
  * facts — its requests read (until then an element may still go under a data root; what
@@ -588,13 +618,7 @@ type OpeningView = Pick<
  * A page a version did not draw (`not-drawn`) is not compared: the screen stays on it and tells the keeper nothing.
  */
 export const pageCompared = (s: OpeningView): boolean =>
-  !!s.review &&
-  s.status === "ready" &&
-  s.diff.state !== "loading" &&
-  s.diff.state !== "not-drawn" &&
-  s.requests !== "reading" &&
-  !s.held &&
-  !s.entries.some(isChecking);
+  !!s.review && s.status === "ready" && s.diff.state !== "not-drawn" && !comparingNow(s);
 
 /**
  * The screen opening on its first item nobody has looked at, once per screen (openingStep): it
@@ -616,7 +640,10 @@ export class Opening {
     | null = { phase: "wait" };
 
   /** What to do now; null — nothing yet, or nothing any more. */
-  next(s: OpeningView): { select: string } | { open: string } | null {
+  next(s: OpeningScreen): { select: string } | { open: string } | null {
+    // A scenario plays — the agent's, walked on opening (scenarios/autoplay.ts), or the person's: its last step is where
+    // the screen stands, the opening is over. The screen's own way to the first item's page is no scenario (`playsSteps`).
+    if (playsSteps(s.scenarios)) this.at = null;
     if (this.at?.phase === "chosen") this.follow(this.at.uid, s);
     const at = this.at;
     if (!at || at.phase === "chosen") return null;
@@ -885,7 +912,7 @@ export const openFiles = (files: MapFile[], view: ReviewView | null): number =>
  */
 export function decisionOf(view: ReviewView, map: MapFile[], configured: readonly string[] = []) {
   // The review's one count (`countOf`): `recheck` — accepted earlier, not seen since.
-  const { accepted, total, ready, left, objections, recheck } = countOf(view, []);
+  const { accepted, total, left, objections, recheck } = countOf(view, []);
   const waiting = unseenFiles(map, view);
   const files = waiting.length;
   // Those with no block of their own that says what to do: the note at the head of «Off the page» speaks of them.
@@ -908,7 +935,6 @@ export function decisionOf(view: ReviewView, map: MapFile[], configured: readonl
   return {
     accepted,
     total,
-    ready,
     left,
     objections,
     recheck,
@@ -962,12 +988,11 @@ export function notesOfBranch(view: ReviewView | null): {
 export function useDecision() {
   const { state } = useCompare();
   const view = useReviewView();
-  const settled = useSettled();
+  const { ready } = useCount();
   const configured = useUnviewedRoutes();
   const d = view && decisionOf(view, state.branchmap?.files ?? [], configured);
   if (!d) return d;
-  // A branch in main or set back to it (`useSettled`): the merge is no main button.
-  const live = settled ? { ...d, ready: false } : d;
+  const live = { ...d, ready };
   // On an older commit nothing goes back to the agent — the review is the latest commit's.
   return canDecide(state) ? live : { ...live, canReturn: false };
 }

@@ -22,7 +22,7 @@ import { fileFound } from "../data/file-root.js";
 import { Locator, type PageApp } from "../data/locate.js";
 import { movedAmongNeighbours, orderOfNetwork } from "../data/order-noise.js";
 import { RequestReading } from "../data/reading.js";
-import type { RequestFact } from "../data/types.js";
+import type { NoisyField, RequestFact } from "../data/types.js";
 import { versionDocument } from "../document.js";
 import { isSafeMethod } from "../http-shape/pairing.js";
 import {
@@ -35,6 +35,7 @@ import {
 import type { ObjectionState, ReviewItem, SeenUpdate } from "../review/types.js";
 import { type RoundKind, roundLook } from "../round/slice.js";
 import { isOwnPath, ownAddress, pathname } from "../text/address.js";
+import { HIDDEN } from "../text/hidden-words.js";
 import { CHECKING_MAX_MS, PAGE_LOAD_MAX_MS } from "../text/rules.js";
 import { otherSide as other, SIDES, type Side } from "../types.js";
 import { anchorKey, anchorName, effectKey, resolveAnchor } from "./anchor.js";
@@ -95,6 +96,7 @@ import {
   type Snapshot,
 } from "./protocol.js";
 import { IDLE_QUEUE, type PlayItem, type QueueView, Replay, type RunView } from "./replay.js";
+import { revealPath, revealSteps, revealWords } from "./reveal.js";
 import { ReviewSync } from "./review-sync.js";
 import { explainDetail } from "./rework-words.js";
 import {
@@ -112,13 +114,16 @@ import { Screen, withItems } from "./screen.js";
 import { type LookFrame, type PageNoise, SecondLook } from "./second-look.js";
 import { SelfChange } from "./self-change.js";
 import { signInPage } from "./sign-in.js";
+import { type LensStateOption, lensStatesOf, stateOf, stateRequestOf } from "./state-variants.js";
 import {
   describeStep,
   gotoStep,
+  isInput,
   type Route,
   STEP_KINDS,
   type Step,
   stepSubject,
+  type TrailStep,
   targetOf,
 } from "./steps.js";
 import { type LiveEntry, TaskBinder, type TaskView } from "./tasks.js";
@@ -134,6 +139,14 @@ export interface SessionState {
   autoHidden: boolean;
   /** Diff of the current state: what is on screen now. */
   diff: PageDiff;
+  /**
+   * The page `diff` compares, when it compares one: both versions' snapshots of one path, neither still drawing its
+   * document, the diff not waiting for one of them. Null — it compares no one page (a version's snapshot missing, the
+   * frames on two addresses or still on their way). A verdict on the page in front («Nothing differs», the canvas's
+   * «Nothing changed on this page») stands only where this is `path` (the address changed, the frames still showed
+   * the page before).
+   */
+  compared: string | null;
   /** Everything found in every visited state, current or not (src/compare/list.ts). */
   entries: Entry[];
   /** Path of the top version. */
@@ -157,10 +170,16 @@ export interface SessionState {
   /** "rewritten" page: the person asked to see the list anyway. */
   showAll: boolean;
   login: Record<Side, LoginState>;
+  /** The colour of each version's status bar on a device (the agent's `tint`); null — not heard yet. */
+  tint: Record<Side, { color: string; dark: boolean } | null>;
   /** Both versions show a sign-in page now (`signInPage` of their snapshots); the screen says so when the config has no login. */
   signIn: boolean;
+  /** A version's page is laid out for a desktop's width too (`Snapshot.wide`): no hint that this is a phone's app. */
+  wide: boolean;
   /** Where the agents put the lens element, in each frame's viewport. */
   lensRects: Record<Side, Rect | null>;
+  /** The versions that do not have the lens's element: their rect is the place it has in the other one (`Screen.placeOf`). */
+  lensPlace: Record<Side, boolean>;
   /**
    * Where each change inside the lens's element is
    * in it, in each version — a change's id (`DiffItem.id`, the lens's row) → its rect less the element's top left, both
@@ -291,6 +310,23 @@ export interface SessionState {
    */
   expected: ExpectedView | null;
   /**
+   * Items on screen whose element is hidden in both versions, uid → the clicks that open it in
+   * words; "" — nothing known opens it. Picking such an item plays those clicks (`select`).
+   */
+  hidden: Record<string, string>;
+  /**
+   * Items on screen whose change only another state of the element shows, uid → that state in
+   * words («as when enabled»). Picking such an item opens the lens on that state (the portal).
+   */
+  inState: Record<string, string>;
+  /**
+   * What the lens's switch shows: the key of a state (`LensStateOption.key`) the element is shown in,
+   * in both versions; null — «Now», as it is. The page itself is never repainted.
+   */
+  lensState: string | null;
+  /** The states the lens's element can be shown in: «Now», its own, «All states» (`lensStatesOf`). None — no lens. */
+  lensStates: LensStateOption[];
+  /**
    * What steps of a different outcome hold back — undecided or sent back —
    * by step. A step decided «✓ Intended» holds nothing: its consequences are `entries`, `afterStep` it.
    */
@@ -299,19 +335,65 @@ export interface SessionState {
   look: LookFrame | null;
   /** What of the page on screen base says differently on another open: no item, shown as it is. */
   pageNoise: PageNoise[];
+  /** Values of the page on screen the server made anew (src/data/server-made.ts): no item, shown as they are. */
+  serverMade: ServerMade[];
 }
+
+/** A value the server made anew, as the quiet block says it: the request, the field, the two values, its elements. */
+export interface ServerMade {
+  /** The root's key (`DataRoot.key`). */
+  key: string;
+  request: string;
+  field: string;
+  base: string;
+  branch: string;
+  nodes: { base?: number; branch?: number };
+}
+
+/** The quiet block's rows of the roots found: the values the server made anew. */
+const serverMadeOf = (found: readonly Found[]): ServerMade[] =>
+  found.flatMap(({ root, at }) => {
+    const n = root.noise;
+    if (!n?.minted) return [];
+    const [v] = root.values;
+    return [
+      {
+        key: root.key,
+        request: n.request,
+        field: n.field,
+        base: v?.base ?? "",
+        branch: v?.branch ?? "",
+        nodes: {
+          ...(at?.base !== undefined ? { base: at.base } : {}),
+          ...(at?.branch !== undefined ? { branch: at.branch } : {}),
+        },
+      },
+    ];
+  });
 
 const NO_RECTS: Record<Side, Rect | null> = { base: null, branch: null };
 const NO_KIDS: Record<Side, Record<string, Rect>> = { base: {}, branch: {} };
 const NO_WORDS: Record<Side, Rect[]> = { base: [], branch: [] };
 
 /** What the agents measured of the lens's element, as none: a lens closed or holding something else. */
+const NO_PLACES: Record<Side, boolean> = { base: false, branch: false };
 const LENS_CLEARED = {
   lensRects: NO_RECTS,
+  lensPlace: NO_PLACES,
   lensKids: NO_KIDS,
   lensWords: NO_WORDS,
   lensSelf: null,
+  lensState: null,
+  lensStates: [] as LensStateOption[],
 } as const;
+
+/** `now`, or `was` when it says the same (a store keeps the object, a screen does not redraw). */
+function kept(was: Record<string, string>, now: Record<string, string>): Record<string, string> {
+  const same =
+    Object.keys(now).length === Object.keys(was).length &&
+    Object.entries(now).every(([k, v]) => was[k] === v);
+  return same ? was : now;
+}
 
 /** A changed text's words for the lens to ring (`textMarks`): of the item's own text change only; none — no such change. */
 function textMarksOf(item: DiffItem): TextMarks | null {
@@ -341,12 +423,16 @@ const fragmentOf = (href: string | undefined): string => {
   return href === undefined || at < 0 ? "" : href.slice(at);
 };
 
+/** A colour as the agent normalizes it (a canvas's `fillStyle`): `#rrggbb` or `rgba(…)` of numbers. */
+const PLAIN_COLOR = /^(#[0-9a-f]{6}|rgba?\([\d.,\s]+\))$/i;
+
 export function initialSessionState(path = "/"): SessionState {
   return {
     top: "branch",
     highlight: true,
     autoHidden: false,
     diff: emptyDiff(),
+    compared: null,
     entries: [],
     path,
     hash: "",
@@ -356,7 +442,9 @@ export function initialSessionState(path = "/"): SessionState {
     lensSubject: null,
     showAll: false,
     login: { base: "none", branch: "none" },
+    tint: { base: null, branch: null },
     signIn: false,
+    wide: false,
     ...LENS_CLEARED,
     mirror: true,
     run: null,
@@ -384,9 +472,12 @@ export function initialSessionState(path = "/"): SessionState {
     mirrorQueue: { waiting: 0, at: null },
     diverged: null,
     expected: null,
+    hidden: {},
+    inState: {},
     consequences: [],
     look: null,
     pageNoise: [],
+    serverMade: [],
   };
 }
 
@@ -507,6 +598,8 @@ export class CompareSession {
    * Since when the numbers of the page on screen wait for their data item
    * (`syncWaiting`); null — none waits. Past CHECKING_MAX_MS they wait no more (`waitedOut`) until the next page.
    */
+  /** The version the person had on top before `lendTop` put the other one there; null — nothing is lent. */
+  private lentFrom: Side | null = null;
   private waitingSince: number | null = null;
   private waitedOut = false;
   /** The actions whose database work was not measured (SessionState.unmeasured counts them). */
@@ -1021,6 +1114,13 @@ export class CompareSession {
         this.observation.login(side, m.state, this.now());
         this.patch({ login: { ...this.state.login, [side]: m.state } });
         return [];
+      case "tint":
+        // The page's code can post anything: only a plain colour is painted (no `url()`, nothing the portal would load).
+        if (typeof m.color !== "string" || !PLAIN_COLOR.test(m.color)) return [];
+        this.patch({
+          tint: { ...this.state.tint, [side]: { color: m.color, dark: m.dark === true } },
+        });
+        return [];
       case "focused":
         if (showsLive(this.list.lens) && this.lensAsked[side] === m.i)
           this.patch({
@@ -1222,6 +1322,8 @@ export class CompareSession {
     this.sayProven(this.noEffect.release());
     this.itself.step();
     const cmds = this.mirroring.step(side, m, this.mirrors(side));
+    // The list before the step: what a parting at it knows, however late it is said.
+    this.diverged.mark(m.t0, this.list.entries);
     // The screen before the step, for a click of no effect in one version or one not repeated there (src/compare/no-effect.ts).
     if (cmds.length || (this.mirrors(side) && m.step.type === "click"))
       this.noEffect.step(m.t0, this.screenMark(m.step));
@@ -1257,8 +1359,12 @@ export class CompareSession {
       if (!mirror && !STEP_KINDS[m.step.type].soft)
         this.observation.alone(side, m.t0, describeStep(m.step), ++this.act);
     }
-    // The person's own click in the idle version did something: the versions are taken as aligned.
-    if (this.diverged.aligning === side && !m.inspection && m.step.type === "click")
+    // The person's own click or input in the idle version did something: the versions are taken as aligned.
+    if (
+      this.diverged.aligning === side &&
+      !m.inspection &&
+      (m.step.type === "click" || isInput(m.step))
+    )
       this.endDiverged();
     if (m.navTo) {
       // The click led away: what the document starts from the click on is the next page's. Its «nav»
@@ -1290,6 +1396,8 @@ export class CompareSession {
   /** «Align: click in …» on (or off): the person's next click in the idle version is not repeated. */
   alignDiverged(on = true): Command[] {
     this.diverged.align(on);
+    // The click is in the version that did not follow: it is the one to see.
+    this.lendTop(on ? this.diverged.aligning : null);
     this.syncList();
     return [];
   }
@@ -1300,7 +1408,10 @@ export class CompareSession {
    */
   private endDiverged() {
     if (!this.diverged.active && !this.diverged.expectation) return;
+    if (this.diverged.aligning) this.lendTop(null);
+    const back = this.diverged.readBack(this.list.entries);
     this.list.drop(this.diverged.end(this.list.entries, this.reviewRound));
+    this.list.readBack(back);
     this.settleConsequences();
   }
 
@@ -1401,10 +1512,13 @@ export class CompareSession {
     // The idle version's browser stopped the form on a field whose check is an item — the parting is
     // that item's: no item «did nothing» of the step either.
     const check = r.diverged ? checkOf(r.diverged, this.list.entries) : null;
+    const parted = !!r.diverged && !r.diverged.expected;
     const changed = r.said
       .filter((x) => !(check && x.kind === "step" && x.noEffect))
       // The person's own sign-in — the password is not recorded, the other version cannot repeat it — is no item.
       .filter((x) => !(x.kind === "step" && isSecretStep(x.step.step)))
+      // Input the other version did not take parts them: the line over the site says it, no item of the branch (N4, P6).
+      .filter((x) => !(parted && x.kind === "step" && isInput(x.step.step)))
       .map((x) => (x.kind === "step" && !x.noEffect ? { ...x, within: this.within(x) } : x))
       .filter((x) => this.list.report(x, this.state.path));
     // What the list finds from here on compares two different states.
@@ -1433,6 +1547,7 @@ export class CompareSession {
         this.list.entries,
         item && this.list.get(item) ? item : null,
         check ?? undefined,
+        said?.t0,
       );
     }
     if (changed.length || r.diverged) this.syncList();
@@ -1766,11 +1881,14 @@ export class CompareSession {
     const was = this.list.selected;
     this.patch({
       diff: this.screen.diff,
+      compared: this.comparedPage(),
       pageNoise: this.screen.noisy,
       signIn: signInPage(this.screen.get("base")) && signInPage(this.screen.get("branch")),
+      // Once seen wide, the app stays wide: a page with no styles of its own (an error) says nothing of the app.
+      wide: this.state.wide || !!(this.screen.get("base")?.wide || this.screen.get("branch")?.wide),
     });
     // The block left under the pointer: no leave is heard of a block that is gone.
-    if (!this.screen.noisy.length) this.noisePointed = false;
+    if (!this.screen.noisy.length && !this.state.serverMade.length) this.noisePointed = false;
     this.syncLinks();
     this.noteVisited();
     this.refreshList();
@@ -1993,6 +2111,9 @@ export class CompareSession {
     // Snapshots of the page the person has just left say nothing about the page they are on.
     if (put && r.path === this.state.path) {
       this.analyzedHere = true;
+      const made = serverMadeOf(found);
+      if (JSON.stringify(made) !== JSON.stringify(this.state.serverMade))
+        this.patch({ serverMade: made });
       if (!this.state.checked.includes(r.path))
         this.patch({ checked: [...this.state.checked, r.path] });
     }
@@ -2026,6 +2147,8 @@ export class CompareSession {
       lens: liveElement(subject),
       diverged: this.diverged.view(held),
       expected: this.diverged.expectation,
+      hidden: this.hiddenNow(entries),
+      inState: this.inStateNow(entries),
     });
     // The steps' trees change with a step's finds or a decision, not with every word of the agents.
     const consequences = this.diverged.views(this.list.entries, this.reviewRound);
@@ -2195,7 +2318,9 @@ export class CompareSession {
       : null;
     if (marks && this.noisePointed) {
       for (const side of SIDES) {
-        const framed = this.state.pageNoise.flatMap((n) => n.nodes[side] ?? []);
+        const framed = [...this.state.pageNoise, ...this.state.serverMade].flatMap((n) =>
+          n.nodes[side] !== undefined ? [n.nodes[side]] : [],
+        );
         for (const i of framed)
           marks[side].marks.push({ i, kind: "changed", style: "outline", data: "noise" });
       }
@@ -2348,20 +2473,33 @@ export class CompareSession {
   private focus(uid: string | null, as: "selection" | "lens"): Command[] {
     const lens = as === "lens";
     const item = this.list.liveItem(uid);
+    if (item && !lens) {
+      const has = SIDES.filter((side) => this.screen.nodeOf(item, side)?.exact);
+      this.lendTop(has.length === 1 ? (has[0] as Side) : null);
+    }
     // A data item's card is its row — the page only dims round the root's element;
     // an element's card there would name the element's diff, not the root.
     const entry = this.list.entries.find((e) => e.uid === uid);
     const card = entry?.kind !== "data";
     // A text item's lens rings the changed words in each version.
     const words = lens && item ? textMarksOf(item) : null;
+    // The lens's state: each version shows the element as in it; the selection leaves the page as it is.
+    const own = item ? stateOf(item.changes) : null;
+    const chosen = lens ? this.state.lensState : null;
+    const classes: Record<Side, string[] | null> = { base: null, branch: null };
     const out: Command[] = [];
     for (const side of SIDES) {
       const s = this.screen.get(side);
       // The selection focuses an added element's nearest matched neighbour on base (and a removed one's in the branch); the
-      // lens does not: a version without the element shows an empty crop that says so.
+      // lens — the place the element has in the other version: what stands there instead of it.
       const near = item ? this.screen.nodeOf(item, side) : null;
-      const at = lens && !near?.exact ? null : near;
-      if (lens) this.lensAsked[side] = s && item && at ? at.i : null;
+      const place = lens && item && !near?.exact ? this.screen.placeOf(item, side) : null;
+      const at = place ? { i: place.i, exact: false } : lens && !near?.exact ? null : near;
+      if (lens) {
+        this.lensAsked[side] = s && item && at ? at.i : null;
+        if (this.state.lensPlace[side] !== !!place)
+          this.patch({ lensPlace: { ...this.state.lensPlace, [side]: !!place } });
+      }
       if (!s || !item || !at) {
         out.push({ side, msg: { type: "blur" } });
         if (lens)
@@ -2386,9 +2524,10 @@ export class CompareSession {
               : {},
           },
         });
+      if (at.exact) classes[side] = s.nodes[at.i]?.classes ?? [];
       const dressed = !lens && at.exact;
       const order = screenEntries(this.shown(), this.state.tasks, this.app);
-      const place = order.findIndex((e) => e.uid === uid) + 1;
+      const n = order.findIndex((e) => e.uid === uid) + 1;
       out.push({
         side,
         msg: {
@@ -2397,11 +2536,19 @@ export class CompareSession {
           i: at.i,
           align: "center",
           ...(lens && at.exact && words ? { text: words[side] } : {}),
+          ...(place ? { place: place.place } : {}),
+          ...(chosen && at.exact ? { state: stateRequestOf(classes[side] ?? [], chosen) } : {}),
           decor: {
             kind: "entry",
             spotlight: dressed,
+            ...(!lens && !at.exact ? { dim: true as const } : {}),
             // The lens shows the element itself; a callout would only cover the crop.
-            callout: card && dressed ? (this.callout(item, side) ?? item.label) : null,
+            callout:
+              card && dressed
+                ? uid !== null && this.state.hidden[uid] === ""
+                  ? HIDDEN.none
+                  : (this.callout(item, side) ?? item.label)
+                : null,
             decide: card && dressed,
             ...(card
               ? {
@@ -2409,7 +2556,7 @@ export class CompareSession {
                     kind: item.kind,
                     // Of the screen's numbered rows (rows.ts): not an entry under a data root, nor one of a
                     // state the person left.
-                    ...(place ? { n: place } : {}),
+                    ...(n ? { n } : {}),
                     of: order.length,
                     more: item.repeat ? item.repeat.count - 1 : 0,
                   },
@@ -2426,14 +2573,31 @@ export class CompareSession {
         item && isGeometryKind(item.kind) && base && branch
           ? selfBoxes(item, base, branch, new Map(this.state.diff.pairs))
           : null;
-      this.patch({ lensSelf: self });
+      // What the switch offers for this element (a version without it has none of its states).
+      const states = item ? lensStatesOf(classes.base, classes.branch, own) : [];
+      const same = JSON.stringify(states) === JSON.stringify(this.state.lensStates);
+      this.patch({ lensSelf: self, ...(same ? {} : { lensStates: states }) });
     }
     return out;
+  }
+
+  /**
+   * The lens's switch: show its element as in the state `key` (`LensStateOption.key`), in both
+   * versions; null — «Now», as it is. No live lens — nothing.
+   */
+  chooseLensState(key: string | null): Command[] {
+    const uid = liveElement(this.list.lens);
+    if (!showsLive(this.list.lens) || key === this.state.lensState) return [];
+    // On an item only a state shows «Now» is the page (variant B): the lens closes.
+    if (key === null && uid !== null && this.state.inState[uid]) return this.openLens(null);
+    this.patch({ lensState: key });
+    return this.lensFocus();
   }
 
   // ---------- the person ----------
 
   setTop(top: Side): Command[] {
+    this.lentFrom = null;
     if (top === this.state.top) return [];
     this.patch({ top, autoHidden: true });
     return this.paint();
@@ -2441,6 +2605,18 @@ export class CompareSession {
 
   toggleTop(): Command[] {
     return this.setTop(other(this.state.top));
+  }
+
+  /**
+   * One version on top (the split view shows both), and what the person is to look at is in `side` only: it comes to the
+   * top. Null — in both, or in neither: the version the person had on top is back. Their own switch ends the loan.
+   */
+  private lendTop(side: Side | null): void {
+    if (this.state.mode === "split") return;
+    const top = side ?? this.lentFrom ?? this.state.top;
+    if (side === null) this.lentFrom = null;
+    else if (side !== this.state.top) this.lentFrom ??= this.state.top;
+    if (top !== this.state.top) this.patch({ top });
   }
 
   /** The controller's timer, AUTO_HIDE_MS after a switch. */
@@ -2492,11 +2668,74 @@ export class CompareSession {
       painted = this.paint();
     }
     const e = this.list.get(uid);
+    // On screen but hidden in both versions (a closed tab, a popover): its way is the clicks that open it.
+    const opens = e && onScreen(e) ? this.hiddenWay(e.uid) : null;
+    if (e && opens?.length) {
+      const blur = SIDES.map((side): Command => ({ side, msg: { type: "blur" } }));
+      return [
+        ...painted,
+        ...blur,
+        ...this.afterReplay(this.replay.toEntry(e.uid, { steps: opens })),
+      ];
+    }
     if (!e || onScreen(e) || !e.route) {
       return [...painted, ...this.focus(uid, liveElement(this.list.lens) ? "lens" : "selection")];
     }
     const blur = SIDES.map((side): Command => ({ side, msg: { type: "blur" } }));
     return [...painted, ...blur, ...this.afterReplay(this.replay.toEntry(e.uid, e.route))];
+  }
+
+  /**
+   * The way to an item on screen whose element is hidden in every version that has it: the clicks on
+   * what opens it, in the leading version's snapshot (src/compare/reveal.ts), and those clicks in words. Null — it is
+   * visible somewhere (nothing to open), or not an element on screen; no steps — hidden, and nothing known opens it.
+   */
+  private hiddenOf(uid: string): { steps: TrailStep[]; words: string } | null {
+    const item = this.list.liveItem(uid);
+    if (!item) return null;
+    let hidden = false;
+    for (const side of SIDES) {
+      const at = this.screen.nodeOf(item, side);
+      const n = at?.exact ? this.screen.get(side)?.nodes[at.i] : undefined;
+      if (n?.visible) return null;
+      if (n) hidden = true;
+    }
+    if (!hidden) return null;
+    const lead = this.leader();
+    const side = this.screen.nodeOf(item, lead)?.exact ? lead : other(lead);
+    const nodes = this.screen.get(side)?.nodes;
+    const at = this.screen.nodeOf(item, side);
+    if (!nodes || !at) return null;
+    const path = revealPath(nodes, at.i) ?? [];
+    return { steps: revealSteps(nodes, path), words: revealWords(nodes, path) };
+  }
+
+  /** The items of `entries` on screen and hidden in both versions, each with its way in words (`SessionState.hidden`). */
+  private hiddenNow(entries: readonly Entry[]): Record<string, string> {
+    const out: Record<string, string> = {};
+    for (const e of entries) {
+      if (!onScreen(e)) continue;
+      const h = this.hiddenOf(e.uid);
+      if (h) out[e.uid] = h.words;
+    }
+    return kept(this.state.hidden, out);
+  }
+
+  /** The items of `entries` on screen whose change only a state shows, each with the state in words (`SessionState.inState`). */
+  private inStateNow(entries: readonly Entry[]): Record<string, string> {
+    const out: Record<string, string> = {};
+    for (const e of entries) {
+      if (!onScreen(e)) continue;
+      const item = this.list.liveItem(e.uid);
+      const st = item ? stateOf(item.changes) : null;
+      if (st) out[e.uid] = st.words;
+    }
+    return kept(this.state.inState, out);
+  }
+
+  /** `hiddenOf`'s steps: what selecting the item plays. */
+  hiddenWay(uid: string): TrailStep[] | null {
+    return this.hiddenOf(uid)?.steps ?? null;
   }
 
   /**
@@ -2552,6 +2791,21 @@ export class CompareSession {
     return this.paint();
   }
 
+  /** Fields marked «always differs»: the requests' items they explain whole go, those found in another state too. */
+  dropMarked(marked: readonly NoisyField[]): Command[] {
+    const is = (f: NoisyField) =>
+      marked.some((m) => m.request === f.request && m.field === f.field);
+    const uids = this.list.entries.flatMap((e) =>
+      e.kind === "data" && !this.list.keep.has(e.uid) && e.root.markable?.fields.every(is)
+        ? [e.uid]
+        : [],
+    );
+    if (!uids.length) return [];
+    this.list.drop(new Set(uids));
+    this.syncList();
+    return this.paint();
+  }
+
   /** «Stay here»: forget the stopped route's message, the versions stay where they are. */
   dismissRoute(uid: string): Command[] {
     this.replay.dismiss(uid);
@@ -2588,6 +2842,15 @@ export class CompareSession {
   private redirected(from: string, to: string) {
     if (from === to || this.state.redirects.some((r) => r.from === from && r.to === to)) return;
     this.patch({ redirects: [...this.state.redirects, { from, to }] });
+  }
+
+  /** The one page the diff on screen compares (`SessionState.compared`); null — none. */
+  private comparedPage(): string | null {
+    const base = this.screen.get("base");
+    const branch = this.screen.get("branch");
+    if (!base || !branch || base.path !== branch.path || !this.screen.compared) return null;
+    if (this.screen.diff.state === "loading" || base.loading || branch.loading) return null;
+    return branch.path;
   }
 
   /** The page both versions' snapshots are of now is a page looked at (`SessionState.visited`). */
@@ -2638,8 +2901,8 @@ export class CompareSession {
   // ---------- scenarios (the file layer is src/scenarios) ----------
 
   /** Play scenarios one after another; the summary comes in state.scenarios at the end. */
-  playScenarios(items: PlayItem[], mode: "all" | "step"): Command[] {
-    return this.afterReplay(this.replay.playScenarios(items, mode));
+  playScenarios(items: PlayItem[], mode: "all" | "step", auto = false): Command[] {
+    return this.afterReplay(this.replay.playScenarios(items, mode, auto));
   }
 
   /** Step mode: the next step; `rest` — run the remaining ones without pausing. */
@@ -2652,9 +2915,12 @@ export class CompareSession {
     return this.afterReplay(this.replay.nextUntil(target));
   }
 
-  startRecording() {
+  /** Start recording the person's way. A run still going stops first: what is recorded is the person's, not the run's. */
+  startRecording(): Command[] {
+    const stopped = this.replay.active ? this.stopRun() : [];
     this.recorded = { start: this.journal.address(), since: this.now(), mark: this.journal.mark() };
     this.patch({ recording: { since: this.recorded.since, steps: 0 } });
+    return stopped;
   }
 
   /** The recorded steps from where recording began; null if nothing was recording. */
@@ -2721,6 +2987,10 @@ export class CompareSession {
   /** The lens opened, closed or changed what it holds: its rects anew, the marks, the agents' focus. */
   private lensOpened(): Command[] {
     this.patch(LENS_CLEARED);
+    // An item a state shows opens the lens on that state.
+    const item = this.list.liveItem(liveElement(this.list.lens));
+    const own = item ? stateOf(item.changes) : null;
+    if (own) this.patch({ lensState: own.variants.join("+") });
     this.syncList();
     return [...this.paint(), ...this.lensFocus()];
   }
@@ -2757,6 +3027,16 @@ export class CompareSession {
   }
 
   /**
+   * «Start over»: the session as on the first opening — on `path`, no page looked at, nothing found, the review as the
+   * keeper has it now.
+   */
+  startOver(path: string, app: string | null) {
+    this.seenBy.clear();
+    this.reset(path, app);
+    this.patch({ visited: [], redirects: [] });
+  }
+
+  /**
    * Another app of the pair (or the same one anew): new frames, nothing carried over. `app` — the
    * web app they show.
    */
@@ -2787,6 +3067,7 @@ export class CompareSession {
       tooLarge: [],
       shapesCompared: [],
       diff: emptyDiff(),
+      compared: null,
       entries: [],
       selection: null,
       lens: null,
@@ -2805,9 +3086,11 @@ export class CompareSession {
       waiting: null,
       diverged: null,
       expected: null,
+      hidden: {},
       consequences: [],
       look: null,
       pageNoise: [],
+      serverMade: [],
     });
     // A cleared list is no removal: the sync forgets, the review's entries
     // are back at once, not live, as after a load.

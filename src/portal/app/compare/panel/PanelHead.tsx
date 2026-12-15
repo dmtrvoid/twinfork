@@ -6,12 +6,15 @@
 // (Notes.tsx `PartLines`); the chips «Decide · Comments · All». P2
 // draws the same parts on one line (`Bottom`, Panel.tsx).
 
+import { Loader2 } from "lucide-react";
 import { useState } from "react";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { StateIcon } from "@/components/work";
 import { cn } from "@/lib/utils";
 import { notCheckedOf } from "../../../../review/counting.js";
 import { toAccept } from "../../../../review/refactoring.js";
+import { AGENT_WAY } from "../../../../text/agent-way-words.js";
+import { HOLD_WORDS } from "../../../../text/hold-words.js";
 import { plural } from "../../../../text/labels.js";
 import {
   BRANCH_NOTES,
@@ -27,8 +30,16 @@ import { UNSHOWN } from "../../../../text/unshown-words.js";
 import { usePairs } from "../../pairs/store";
 import { useCompare } from "../model";
 import { useBranchCommits } from "../older";
-import { type ItemFilter, useCount, useReviewView, useUnviewedRoutes } from "../review/state";
+import { isHeld } from "../review/merge-standing";
+import {
+  type Count,
+  type ItemFilter,
+  useCount,
+  useReviewView,
+  useUnviewedRoutes,
+} from "../review/state";
 import { useUnshownOpen } from "../review/unshown-view";
+import { useWalking } from "../scenarios/useAgentAutoplay";
 import { TestsNote } from "./BaseTests";
 import { filterOptions } from "./filter-options";
 import { useRefactoring } from "./Refactoring";
@@ -109,6 +120,12 @@ export const countData = (r: { accepted: number; total: number } | undefined) =>
   "data-testid": "accepted",
 });
 
+/** What the head says in place of «ready to merge» once everything is accepted; undefined — nothing holds it. */
+function standingWord({ standing, blind }: Pick<Count, "standing" | "blind">): string | undefined {
+  if (standing === "conflict") return DECISION.conflictWithMain;
+  return isHeld(standing) ? HOLD_WORDS[standing].head(blind.length) : undefined;
+}
+
 /**
  * «1 of 3 accepted · 2 left» (long), «1 / 3 2 left» (`short`: the collapsed bar). `cut` — the long one gives way on a
  * tight line (the P2 head): cut with «…», the whole count on hover.
@@ -140,20 +157,15 @@ export function Progress({
   }
   // «4 of 5 accepted · 2 to recheck · 1 left».
   const { accepted, total, left, objections, recheck, earlier, notes } = count;
-  // A conflict with main the screen knows of — the head says it where it
-  // said «ready to merge» (everything is accepted; the merge would not pass).
-  const conflicted = (count.conflict ?? 0) > 0;
-  const done = count.ready || conflicted;
+  // Everything is accepted: what is said after the count — «ready to merge» only as the count says it (`Count.standing`),
+  // else the one thing that holds the merge.
+  const done = count.decided || count.standing === "conflict";
   // What of the green nothing but a person's look stands behind.
   const eyes = done && count.byEye.paths.length > 0 && QUIET.byEye(count.byEye.paths.length);
-  // Files accepted without viewing —
-  // «1 of 1 accepted · 1 not checked» in place of «ready to merge». The merge is not held.
-  const blind = done && count.blind.length > 0 && QUIET.notCheckedShort(count.blind.length);
+  const blind = count.standing === "unviewed";
   const unviewedWord =
     unviewed > 0 && (short ? QUIET.toLookShort(unviewed) : QUIET.pagesToLook(unviewed));
-  const readyWord = conflicted
-    ? DECISION.conflictWithMain
-    : blind || unviewedWord || DECISION.readyToMerge;
+  const readyWord = standingWord(count) ?? (unviewedWord || DECISION.readyToMerge);
   const byEye = eyes && (
     <>
       {" · "}
@@ -227,6 +239,7 @@ export function Progress({
         className={cn(
           "text-meta tabular-nums",
           short ? "whitespace-nowrap" : "block text-muted-foreground",
+          short && cut && "min-w-0 truncate",
           className,
         )}
         {...data}
@@ -248,8 +261,22 @@ export function Progress({
     );
   }
   if (short) {
+    const whole = [
+      `${accepted} / ${total} ${left} left`,
+      recheck > 0 && RECHECK.count(recheck),
+      held,
+      objections > 0 && `${OBJECTION.count(objections)} — ${OBJECTION.notReady}`,
+    ];
     return (
-      <span className={cn("text-meta whitespace-nowrap tabular-nums", className)} {...data}>
+      <span
+        className={cn(
+          "text-meta whitespace-nowrap tabular-nums",
+          cut && "min-w-0 truncate",
+          className,
+        )}
+        title={cut ? whole.filter(Boolean).join(" · ") : undefined}
+        {...data}
+      >
         <span className="font-medium">
           {accepted} / {total}
         </span>{" "}
@@ -348,6 +375,9 @@ export function Filter({
   // The head's own count: tasks of every app, files by their group, no line of state.
   const c = useCount();
   const options = filterOptions(c, short);
+  // The agent's scenario walked on opening: items are still being found — the count beside «Decide» is not final yet
+  // (decided 2026-12-14: the number found so far and a spinner, no «+»).
+  const finding = useWalking();
   return (
     <ToggleGroup
       type="single"
@@ -365,6 +395,13 @@ export function Filter({
           <span>
             {label} <span className="text-muted-foreground tabular-nums">{n}</span>
           </span>
+          {finding && key === "unseen" && (
+            <Loader2
+              aria-label={AGENT_WAY.finding}
+              data-testid="decide-finding"
+              className="size-3 animate-spin text-muted-foreground"
+            />
+          )}
         </ToggleGroupItem>
       ))}
     </ToggleGroup>

@@ -7,7 +7,9 @@
 import type { Entry } from "../compare/list.js";
 import { isElement } from "../compare/one-change.js";
 import type { Beyond } from "../review/types.js";
+import { coloursIn } from "../text/css-colour.js";
 import { servedFile } from "../text/folders.js";
+import { lookValues } from "../text/look-words.js";
 import { wholeWordRe } from "../text/regex.js";
 import { MAX_TEXT } from "./edit-touches.js";
 import { inComponent, textsOf } from "./link.js";
@@ -98,6 +100,20 @@ export function unshownOf(
     const [from, to] = facts.bodyOf(code.line, code.name) ?? [code.line, code.line];
     for (const line of all) if (line >= from && line <= to) shown.add(line);
   }
+  // A stylesheet's line that recoloured an element is that element's look item's — if all it changes
+  // is what the comparison reads of a look: `.cta{background:#e60;border-radius:6px}` rounds a corner no item says, it waits.
+  const look = lookOf(credited);
+  const partly = new Map<number, string[]>();
+  if (look.colours.size || look.fonts.length) {
+    const vars = varsOf([...added.values(), ...removed.values()].flat());
+    const stylesheet = STYLESHEET.test(f.path);
+    for (const line of all) {
+      if (shown.has(line)) continue;
+      const rest = lookRest(added.get(line) ?? [], removed.get(line) ?? [], look, vars, stylesheet);
+      if (rest?.length === 0) shown.add(line);
+      else if (rest) partly.set(line, rest);
+    }
+  }
   // A component file a production build gives no line for: its item is named at this file, and the build's missing map is what
   // leaves the lines unlinked — «no item shows» would say what is not known. A module of functions stays judged by lines.
   if (lineless && (noLine === "file" || drawsComponent(f))) return [];
@@ -106,7 +122,7 @@ export function unshownOf(
     if (noLine === "hunk" && lines.some((l) => shown.has(l))) continue;
     let run: number[] = [];
     const flush = () => {
-      if (run.length) out.push(unshownRun(run, added, removed, facts));
+      if (run.length) out.push(unshownRun(run, added, removed, facts, partly));
       run = [];
     };
     for (const line of lines) {
@@ -116,6 +132,107 @@ export function unshownOf(
     flush();
   }
   return out;
+}
+
+/** The CSS properties the comparison reads of a look (`ownLook`, `svgColours`): colours and the font. */
+const LOOK_PROPERTY =
+  /^(?:color|background(?:-color)?|border(?:-(?:top|right|bottom|left))?(?:-color)?|font(?:-(?:size|weight|style|family))?|fill|stroke)$/;
+
+/** What the credited items' look changes paint and set: their colours as `#rrggbb`, their fonts' sizes and families. */
+interface Look {
+  colours: Set<string>;
+  fonts: RegExp[];
+}
+
+function lookOf(credited: readonly Entry[]): Look {
+  const colours = new Set<string>();
+  const fonts = new Set<string>();
+  for (const e of credited) {
+    if (!isElement(e)) continue;
+    for (const it of [e.item, ...(e.item.children ?? [])])
+      for (const c of it.changes)
+        if (c.field === "attr")
+          for (const v of [c.before, c.after])
+            for (const k of lookValues(c.name, v))
+              (k.startsWith("#") ? colours : fonts).add(k.toLowerCase());
+  }
+  return { colours, fonts: [...fonts].map(wholeWordRe) };
+}
+
+/** The variables a change defines, either side: `--link-dark: #0b3d91` → link-dark: [#0b3d91]. */
+function varsOf(texts: readonly string[]): Map<string, string[]> {
+  const out = new Map<string, string[]>();
+  for (const t of texts)
+    for (const m of t.matchAll(/--([\w-]+)\s*:\s*([^;{}]+)/g))
+      out.set(m[1] ?? "", [...(out.get(m[1] ?? "") ?? []), (m[2] ?? "").trim()]);
+  return out;
+}
+
+/** A text with each `var(--x)` followed by what the change defines `--x` as. */
+const withVars = (t: string, vars: ReadonlyMap<string, string[]>) =>
+  t.replace(
+    /var\(\s*--([\w-]+)[^)]*\)/g,
+    (m, name: string) => `${m} ${(vars.get(name) ?? []).join(" ")}`,
+  );
+
+/** A stylesheet, read as declarations; another file (a component, a list of classes, markup) — by the words of its lines. */
+const STYLESHEET = /\.(?:css|scss|sass|less|styl|pcss)$/;
+
+/** The declarations of a line, «property:value» — `.cta{background:#e60;color:#fff}` → background:#e60, color:#fff. */
+const declarations = (texts: readonly string[]) =>
+  new Set(
+    texts.flatMap((t) =>
+      [...t.toLowerCase().matchAll(/([a-z-]+)\s*:\s*([^;{}]+)/g)].map(
+        (m) => `${m[1]}:${(m[2] ?? "").trim()}`,
+      ),
+    ),
+  );
+
+/** The words of a line outside a stylesheet: classes, values, attributes — `"text-blue-800 hover:underline",`. */
+const words = (texts: readonly string[]) =>
+  new Set(texts.flatMap((t) => t.split(/[\s"'`,;{}()=<>]+/).filter(Boolean)));
+
+/** A Tailwind class of the font: its size, weight, family, slant. */
+const FONT_CLASS =
+  /^(?:[\w-]+:)*(?:text-(?:xs|sm|base|lg|[2-9]?xl)|font-(?:thin|extralight|light|normal|medium|semibold|bold|extrabold|black|sans|serif|mono)|italic|not-italic)$/;
+
+/** Both sides' differences of two sets. */
+const changedOf = (a: ReadonlySet<string>, b: ReadonlySet<string>) =>
+  [...a].filter((d) => !b.has(d)).concat([...b].filter((d) => !a.has(d)));
+
+/**
+ * What of a line a look item does not show: null — the line holds none of the item's values (no item of this kind shows it);
+ * `[]` — all it changed is a look, the item shows it all; else what it changed besides (`border-radius`, `rounded-md`). A
+ * colour is the item's however it is written (css-colour.ts), a variable through what the change defines it as.
+ */
+function lookRest(
+  plus: readonly string[],
+  minus: readonly string[],
+  look: Look,
+  vars: ReadonlyMap<string, string[]>,
+  stylesheet: boolean,
+): string[] | null {
+  const text = withVars([...plus, ...minus].join("\n"), vars);
+  const lower = text.toLowerCase();
+  if (
+    ![...coloursIn(text)].some((c) => look.colours.has(c)) &&
+    !look.fonts.some((re) => re.test(lower))
+  )
+    return null;
+  if (stylesheet) {
+    const changed = changedOf(declarations(plus), declarations(minus));
+    if (!changed.length) return null;
+    const props = new Map(
+      changed.map((d) => [d.slice(0, d.indexOf(":")), d.slice(d.indexOf(":") + 1)]),
+    );
+    // A variable is a look when it holds a colour (`--brand: #0b3d91`); the line that uses it says which.
+    return [...props]
+      .filter(([p, v]) => !LOOK_PROPERTY.test(p) && !(p.startsWith("--") && coloursIn(v).size))
+      .map(([p]) => p);
+  }
+  const changed = changedOf(words(plus), words(minus));
+  if (!changed.length) return null;
+  return changed.filter((w) => !coloursIn(w).size && !FONT_CLASS.test(w));
 }
 
 /**
@@ -207,13 +324,19 @@ function unshownRun(
   added: Map<number, string[]>,
   removed: Map<number, string[]>,
   facts: LineFacts,
+  partly: ReadonlyMap<number, string[]> = new Map(),
 ): Unshown {
   const param = facts.paramOf(run);
   const beyond = facts.beyondOf?.(run) ?? null;
+  // Every line of the run gave an item its look and changed something more: what more.
+  const rest = run.every((l) => partly.has(l))
+    ? [...new Set(run.flatMap((l) => partly.get(l) ?? []))]
+    : [];
   return {
     ...runOf(run, added, removed),
     ...(param ? { param } : {}),
     ...(beyond ? { beyond } : {}),
+    ...(rest.length ? { partly: rest } : {}),
   };
 }
 

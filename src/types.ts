@@ -70,10 +70,11 @@ export interface SideState {
   html?: Record<string, boolean>;
   /**
    * Service name → what its health path still answered when the `health` step of this start stopped waiting: an HTTP 5xx
-   * (`status`) — the server runs, its page fails — and the line of its log that names why (`cause`, "" — none). The
+   * (`status`) — the server runs, its page fails: the health path, or the first of the config's `routes` (404 or 5xx) —
+   * the line of its log that names why (`cause`, "" — none) and the log's last lines (`tail`). The
    * version is up all the same: the review opens with the page as it is, and the pair's screen and the CLI say whose page fails.
    */
-  failing?: Record<string, { status: number; path: string; cause: string }>;
+  failing?: Record<string, { status: number; path: string; cause: string; tail?: string[] }>;
   steps: Step[];
   /** Seed ran on this database; a reused pair keeps its data and skips it. */
   seeded: boolean;
@@ -232,6 +233,10 @@ export interface DbPoint {
 /** The points both versions hold a copy of: the ones the pair can be reset to. */
 export const wholePoints = (pair: Pick<Pair, "points">): DbPoint[] =>
   (pair.points ?? []).filter((p) => SIDES.every((side) => p.sides[side]));
+
+/** The point of the databases as they were seeded, for «Start over»; undefined — no database, or no such point. */
+export const seededPoint = (pair: Pick<Pair, "points"> | null): DbPoint | undefined =>
+  pair ? wholePoints(pair).find((p) => p.auto) : undefined;
 
 /**
  * The life of the pair's databases: when they last got their data anew — made and seeded, seeded

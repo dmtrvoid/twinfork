@@ -153,6 +153,17 @@ export class Performer {
   }
 
   /**
+   * The repeated focus that came onto `el` (or into it, or onto what holds it) just before its click — the click's own
+   * focus, moved in the leader by the press — taken once.
+   */
+  private focusedFirst(el: Element): { at: number; hash: string } | null {
+    const f = this.host.page.focusRepeated;
+    this.host.page.focusRepeated = null;
+    if (!f || performance.now() - f.at > CLICK_SETTLE_MS) return null;
+    return f.el === el || f.el.contains(el) || el.contains(f.el) ? f : null;
+  }
+
+  /**
    * The element a step is done on: its target, once there and visible; without a target — what
    * the kind of step means then (STEP_KINDS: the focus for a key; nothing for the page top or a pause).
    */
@@ -233,9 +244,14 @@ export class Performer {
       this.open = mine;
       const starts = net.starts;
       const began = this.began;
-      // What the comparison sees of the page before the click: a click «did something» only if that changed.
-      const content0 = step.type === "click" ? this.host.page.fresh().hash : "";
+      // What the comparison sees of the page before the click or the keys: they «did something» only if that changed. The
+      // focus the click moved in the leader came here first, onto this element: what it set off is the click's.
+      const focused = step.type === "click" && el ? this.focusedFirst(el) : null;
+      const content0 = STEP_KINDS[step.type].judged
+        ? (focused?.hash ?? this.host.page.fresh().hash)
+        : "";
       const since = performance.now();
+      const from = focused?.at ?? since;
       let typed: Typed | null = null;
       // The last mark before the event is dispatched (a click: after the scroll).
       let sent = Date.now();
@@ -269,7 +285,7 @@ export class Performer {
           if (!el) await sleep(step.ms ?? 0);
           break;
         case "key":
-          if (el) pressKey(el, step.key, !!step.shift);
+          if (el) pressKey(el, step.key, !!step.shift, step);
           break;
         case "drag": {
           if (!el) break;
@@ -302,7 +318,7 @@ export class Performer {
       const answered = () =>
         here() !== before ||
         net.starts !== starts ||
-        this.host.page.contentChangedSince(since, content0);
+        this.host.page.contentChangedSince(from, content0);
       let done = step.type !== "click" || answered();
       if (step.type === "click")
         while (!done && performance.now() < since + CLICK_SETTLE_MS && this.began === began) {
@@ -317,7 +333,10 @@ export class Performer {
       // A click that did nothing here either — as ActionWindow tells an inspection
       // (its window here always runs its course; a ticking clock is no change, Page.lastChange): the page's content is
       // what it was before the click (markup redrawn the same is no change).
-      const inspection = step.type === "click" && !done;
+      // Keys likewise: the leader's keys changed its page, these changed nothing here — the versions part (a field the keys
+      // never reached, an editor that ignored them).
+      const inspection =
+        step.type === "click" ? !done : STEP_KINDS[step.type].judged && !answered();
       // The page after the step goes first, even unchanged — the portal compares the
       // versions only once this one has a snapshot from after the step.
       this.host.page.capture(true);

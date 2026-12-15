@@ -20,6 +20,7 @@ import { isLeft } from "./counting.js";
 import { joinInto, lift, mergeReviews } from "./join.js";
 import { sayTo } from "./say.js";
 import { signatureOf } from "./signature.js";
+import { startedOver, startedOverNow } from "./start-over.js";
 import { isEntry, isSessionAction, isTask } from "./subject.js";
 import {
   type Message,
@@ -285,7 +286,7 @@ export class ReviewStore {
           subject: fresh,
           files: [],
           seenIn: round,
-          firstIn: round,
+          ...(startedOverNow(this.review) ? {} : { firstIn: round }),
           // A finding of the screen: when it was found (a file of the branch is none).
           ...(isEntry(fresh) ? { foundAt: this.now().getTime() } : {}),
           thread: [],
@@ -370,6 +371,22 @@ export class ReviewStore {
     this.lost = false;
     this.commit();
     return said.message;
+  }
+
+  /**
+   * «Start over»: every accept and every remark the person made is taken back, on the items and on the whole branch — the
+   * review reads as if nothing was marked — and everything the screen found goes: what the pages show as they open is found
+   * again, what the person's clicks led to is not (`startedOver`). The rounds, the changed files and the tasks stay.
+   * The time is kept (`startedOverAt`): a copy of the review that still has the old words — the branch's file of an
+   * earlier return — does not bring them back (`mergeReviews`). Like a first word, it is the person's own: the banners
+   * about a draft that was not used are done with.
+   */
+  startOver(): void {
+    this.review = startedOver(this.review, this.now().toISOString());
+    this.loadError = undefined;
+    this.draftUnreadable = false;
+    this.lost = false;
+    this.commit();
   }
 
   /** Join the branch's file (the agent's replies, an earlier return) into this review. */

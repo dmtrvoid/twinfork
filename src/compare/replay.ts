@@ -59,6 +59,8 @@ export interface Played {
 /** The scenarios of the current or last queue: their verdicts so far and the summary. */
 export interface QueueView {
   active: boolean;
+  /** The screen started it on opening — the agent's scenarios walked by themselves, not the person. */
+  auto: boolean;
   /** The scenario playing now and how: step by step or whole. */
   current: PlayItem | null;
   /** The scenario playing now, or the last one played — kept after the queue ends (`current` is not). */
@@ -70,6 +72,13 @@ export interface QueueView {
   verdicts: Record<string, ResultLine>;
   summary: RunSummary | null;
 }
+
+/**
+ * A scenario's steps are being played — the agent's walk, the person's ▶. An address opened is no such thing, though the
+ * session plays it as a scenario of a start path and no steps (`Replay.opening`): the queue is `active` then too.
+ */
+export const playsSteps = (q: Pick<QueueView, "active" | "current">): boolean =>
+  q.active && !!q.current?.steps.length;
 
 /** The steps a route runs: the jump and what memory needs, or the whole chain. */
 function plan(route: Route): { steps: TrailStep[]; via: "jump" | "steps" } {
@@ -83,6 +92,7 @@ function plan(route: Route): { steps: TrailStep[]; via: "jump" | "steps" } {
 /** Nothing queued, nothing played yet. */
 export const IDLE_QUEUE: QueueView = {
   active: false,
+  auto: false,
   current: null,
   last: null,
   mode: "all",
@@ -116,6 +126,8 @@ export interface ReplayHost extends RunnerHost {
 
 interface Queue {
   id: number;
+  /** Started by the screen, not the person (`QueueView.auto`). */
+  auto: boolean;
   items: PlayItem[];
   index: number;
   mode: "all" | "step";
@@ -197,6 +209,7 @@ export class Replay {
     const q = this.queue;
     this.shown ??= {
       active: !!q,
+      auto: !!q?.auto,
       current: q?.items[q.index] ?? null,
       last: this.last,
       mode: q?.mode ?? "all",
@@ -250,8 +263,8 @@ export class Replay {
     return [...lifted, ...cmds, ...this.update()];
   }
 
-  /** Play scenarios one after another; a single one may go step by step. */
-  playScenarios(items: PlayItem[], mode: "all" | "step"): Command[] {
+  /** Play scenarios one after another; a single one may go step by step. `auto` — the screen started them (`QueueView.auto`). */
+  playScenarios(items: PlayItem[], mode: "all" | "step", auto = false): Command[] {
     const lifted = this.stop();
     if (!items.length) return lifted;
     const names = new Set(items.map((i) => i.name));
@@ -264,6 +277,7 @@ export class Replay {
     this.shown = null;
     this.queue = {
       id: ++this.queues,
+      auto,
       items,
       index: 0,
       mode: items.length > 1 ? "all" : mode,

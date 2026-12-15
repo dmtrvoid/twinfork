@@ -19,9 +19,17 @@ export const UNSHOWN = {
    * What the card says of its lines; with the address parameter they read, the second sentence. Lines of
    * a server file that took a field out of an answer the web code still reads say that instead (`stillRead`).
    */
-  why: (lines: number, param?: string, reads?: StillReadWords): string => {
+  why: (
+    lines: number,
+    param?: string,
+    reads?: StillReadWords,
+    partly?: readonly string[],
+  ): string => {
     if (reads) return UNSHOWN.stillRead(reads);
     const one = lines === 1;
+    // A stylesheet's line an item's colour came from that changes more: what no item says (branchmap/unshown.ts `lookRest`).
+    if (partly?.length)
+      return `An item above shows the colour or the font ${one ? "this line" : "these lines"} set; no item shows ${partly.join(", ")}.`;
     const first = `No item on the open pages comes from ${one ? "this line" : "these lines"}.`;
     return param
       ? `${first} ${one ? "It reads" : "They read"} ${param} from the address — a value past the last page was not tried.`
@@ -56,6 +64,25 @@ export const UNSHOWN = {
       : device
         ? "Try it on a phone or that browser, or send it back and ask the agent for a test."
         : "Send it back and ask the agent for a test.",
+  /**
+   * The merge dialog's tick under them: «I checked these 3 myself», and under it how and where it goes (`how` — `checkedHow`).
+   * «Merge anyway» stays grey until it is ticked.
+   */
+  checked: (n: number): string =>
+    n === 1 ? "I checked this myself" : `I checked these ${n} myself`,
+  checkedNote: (how: string): string =>
+    `${how} — goes to the review log as «checked by the person»`,
+  /** One place in the dialog's list and the command line's refusal: the file, where in it. */
+  place: (path: string, line: number, end: number): string => `${path} · ${linesWord(line, end)}`,
+  /**
+   * The merge refused while such places wait (`twinfork merge` without --force); `where` — the review's compare screen, null —
+   * asked from it. The places follow, one a line.
+   */
+  refusal: (n: number, where: string | null): string =>
+    `Not merged: ${counted(n, "thing", "things")} here the screen cannot prove — try ${n === 1 ? "it" : "them"} on a phone or in that browser, or send the branch back and ask the agent for a test` +
+    (where === null
+      ? ". “I checked these myself” in the merge dialog merges it."
+      : ` (the review: ${where}), or merge as it is: twinfork merge --force`),
   /** The rest of the open decisions under them, folded: «Also 9 decisions not made». */
   beyondRest: (n: number): string => `Also ${counted(n, "decision", "decisions")} not made`,
   /** The way to try it: the address with the parameter, in both versions; the person writes the value. */
@@ -75,6 +102,30 @@ export const UNSHOWN = {
   stillRead: (r: StillReadWords): string =>
     `Field ${r.field} removed from ${r.at}, and ${r.file}:${r.line} still reads it: another client of this endpoint would break.`,
 } as const;
+
+/**
+ * How the person checks the places, from their reasons, in the order they are said: «on a device, in Safari, the timer» —
+ * the touch, a phone, its keyboard and a native app are «on a device»; a browser is «in» it; a top-level window is «in its own
+ * tab»; a timer is «the timer».
+ */
+export function checkedHow(reasons: readonly BeyondWords[]): string {
+  const out: string[] = [];
+  const add = (w: string) => {
+    if (!out.includes(w)) out.push(w);
+  };
+  for (const b of reasons) {
+    if (b.kind === "timer") continue;
+    for (const on of b.on) {
+      if (BROWSERS.includes(on)) add(`in ${on}`);
+      else if (on === TOP_LEVEL) add("in its own tab");
+      else add("on a device");
+    }
+  }
+  if (reasons.some((b) => b.kind === "timer")) add("the timer");
+  return out.join(", ");
+}
+
+const BROWSERS: readonly string[] = ["Safari", "Firefox"];
 
 /** The environment word of the APIs only a top-level window may use (Document Picture-in-Picture, fullscreen, `window.open`). */
 export const TOP_LEVEL = "a top-level window";

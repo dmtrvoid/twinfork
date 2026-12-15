@@ -5,12 +5,14 @@
 // not touched: this runs in the message of the ghost, and a step's own message waits for nothing of it.
 import type { AgentMessage } from "../compare/protocol.js";
 import { focusedElement, focusMove, pointerMove } from "./dom.js";
-import { hold, standing } from "./stand-in.js";
+import { heldFocus, hold, standing } from "./stand-in.js";
 
 export interface RepeatHost {
   post(msg: AgentMessage): void;
   /** The pointer or the focus moved here: `done` is to come once the page has had its moment. */
   touched(): void;
+  /** The focus is about to be repeated onto `to`: the page as it is before that (`Page.noteFocusRepeat`). */
+  focusing?(to: Element): void;
 }
 
 export class Repeat {
@@ -34,8 +36,16 @@ export class Repeat {
     if (to === this.focused) return;
     const from = this.focused?.isConnected ? this.focused : null;
     this.focused = to;
+    if (to) this.host.focusing?.(to);
     // The real focus is in the other version: the page holds this one, so what it asks of the focus says the same.
     if (standing()) {
+      // Only the focus the repeat gave is taken back. One the page gave itself since — a menu closing hands it back to its
+      // button, here as in the leading version — stays: the leader's focus «left» on the way there (the item it was on is
+      // gone), and a blur here closed the button's tooltip that the leader shows (Linkwarden, 2026-12-13).
+      if (to === null && heldFocus() !== from) {
+        this.moved();
+        return;
+      }
       hold(to);
       this.moved();
       return;

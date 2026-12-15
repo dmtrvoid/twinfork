@@ -36,32 +36,57 @@ const LOOPBACK = new Set(["localhost", "127.0.0.1", "[::1]"]);
  */
 export async function answersHtml(port: number): Promise<boolean | null> {
   try {
-    const signal = AbortSignal.timeout(5000);
-    let url = new URL(`http://localhost:${port}/`);
-    const seen = new Set<string>();
-    let first: boolean | null = null; // what «/» itself said
-    for (let hop = 0; hop <= MAX_HOPS; hop++) {
-      seen.add(url.href);
-      const res = await fetch(url, {
-        headers: { accept: "text/html" },
-        redirect: "manual",
-        signal,
-      });
-      await res.body?.cancel();
-      const isHtml = (res.headers.get("content-type") ?? "").includes("text/html");
-      first ??= isHtml;
-      const where = res.status >= 300 && res.status < 400 ? res.headers.get("location") : null;
-      if (where === null) return isHtml;
-      const next = URL.parse(where, url.href);
-      const own =
-        next !== null &&
-        next.protocol === "http:" &&
-        LOOPBACK.has(next.hostname) &&
-        next.port === String(port);
-      if (!next || !own || seen.has(next.href)) return first;
-      url = next;
-    }
-    return first;
+    const { first, last } = await followOwn(port, "/", AbortSignal.timeout(5000));
+    const res = last ?? first;
+    return (res.headers.get("content-type") ?? "").includes("text/html");
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * GET `path` and the redirects that stay within the service (the same port on a loopback name). `first` — what `path`
+ * itself said; `last` — where the way ended, null when it could not be followed to an end. Throws when nothing answers.
+ */
+async function followOwn(
+  port: number,
+  path: string,
+  signal: AbortSignal,
+): Promise<{ first: Response; last: Response | null }> {
+  let url = new URL(path, `http://localhost:${port}/`);
+  const seen = new Set<string>();
+  let first: Response | undefined;
+  for (let hop = 0; hop <= MAX_HOPS; hop++) {
+    seen.add(url.href);
+    const res = await fetch(url, { headers: { accept: "text/html" }, redirect: "manual", signal });
+    await res.body?.cancel();
+    first ??= res;
+    const where = res.status >= 300 && res.status < 400 ? res.headers.get("location") : null;
+    if (where === null) return { first, last: res };
+    const next = URL.parse(where, url.href);
+    const own =
+      next?.protocol === "http:" && LOOPBACK.has(next.hostname) && next.port === String(port);
+    if (!next || !own || seen.has(next.href)) break;
+    url = next;
+  }
+  return { first: first as Response, last: null };
+}
+
+/** How long one page may take to answer: a dev server compiles its first page on request. */
+const PAGE_WAIT_MS = 15_000;
+
+/**
+ * The HTTP status the page at `path` ends on, its own redirects followed; null — it did not answer, or the way leaves the
+ * service: nothing is known about the page then.
+ */
+export async function pageStatus(
+  port: number,
+  path: string,
+  stop: AbortSignal,
+): Promise<number | null> {
+  try {
+    const signal = AbortSignal.any([stop, AbortSignal.timeout(PAGE_WAIT_MS)]);
+    return (await followOwn(port, path, signal)).last?.status ?? null;
   } catch {
     return null;
   }

@@ -2,7 +2,7 @@
 // («Amount»), any other element by its kind and class («Text .money»); each row by its own words —
 // a heading in it, else its first text that is not the changed element («Figma seats», «Website»).
 // Pure, over the snapshot's nodes and their children (diff.ts gives its tree).
-import { noun } from "./labels.js";
+import { nameClass, noun } from "./labels.js";
 import type { SnapNode } from "./protocol.js";
 
 /** The nodes of a snapshot and the children of each, in page order. */
@@ -51,7 +51,7 @@ export function headsOf(t: Nodes, row: number, memo: Map<number, string[]>): str
 const headRow = (t: Nodes, table: number): SnapNode | undefined =>
   first(t, table, (r) => (t.kids[r.i] ?? []).some((k) => t.n[k]?.role === "columnheader"));
 
-const wordsUnder = (t: Nodes, i: number): string =>
+export const wordsUnder = (t: Nodes, i: number): string =>
   [t.n[i]?.text ?? "", ...(t.kids[i] ?? []).map((k) => wordsUnder(t, k))]
     .filter((w) => w !== "")
     .join(" ");
@@ -75,7 +75,8 @@ export function fieldOf(t: Nodes, i: number): { field: string; column: boolean }
   const column = columnOf(t, i);
   if (column) return { field: column, column: true };
   const x = t.n[i] as SnapNode;
-  return { field: `${noun(x)}${x.classes[0] ? ` .${x.classes[0]}` : ""}`, column: false };
+  const cls = nameClass(x.classes);
+  return { field: `${noun(x)}${cls ? ` .${cls}` : ""}`, column: false };
 }
 
 /**

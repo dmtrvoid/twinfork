@@ -6,7 +6,15 @@
 // What the engine cannot carry over (drag, the app's own context menu) is said as «unrepeated» instead of vanishing.
 import type { Anchor, AnchorFit } from "../compare/anchor.js";
 import type { AgentConfig, AgentMessage } from "../compare/protocol.js";
-import { EDIT_KEYS, type EnterDid, STEP_KEYS, type Step, type TypedKey } from "../compare/steps.js";
+import {
+  EDIT_KEYS,
+  type EnterDid,
+  isPageKey,
+  isStepKey,
+  type Modifiers,
+  type Step,
+  type TypedKey,
+} from "../compare/steps.js";
 import { ENTER_CLICK_MS, SAY_MS, SCROLL_BY_HAND_MS, TYPING_MS } from "../text/rules.js";
 import { type ActionWindow, type Aim, type Press, placeIn } from "./action-window.js";
 import { OVERLAY_ID } from "./capture.js";
@@ -21,6 +29,7 @@ import {
   isField,
   isToggle,
   offsetIn,
+  opensList,
   pickedOf,
   submitsOnEnter,
 } from "./dom.js";
@@ -35,6 +44,50 @@ import {
   unstableClick,
   unstableInput,
 } from "./step-rules.js";
+
+/** Ctrl or ⌘ held with one character: a shortcut, not text. */
+const isChord = (e: KeyboardEvent): boolean => (e.ctrlKey || e.metaKey) && [...e.key].length === 1;
+
+/** Copy and paste: paste comes as the text it put there, copy changes nothing — no chord of their own. */
+const CLIPBOARD = new Set(["c", "v"]);
+
+/**
+ * Chords on a field that edit its value — select all, cut, take back, bring back — are carried by the value it ends with
+ * (the `input` step), not as keys: carried twice, the other version would take back twice.
+ */
+const VALUE_CHORDS = new Set(["a", "c", "v", "x", "z", "y"]);
+
+const heldOf = (e: KeyboardEvent): Modifiers => ({
+  ...(e.ctrlKey ? { ctrl: true as const } : {}),
+  ...(e.metaKey ? { meta: true as const } : {}),
+  ...(e.altKey ? { alt: true as const } : {}),
+});
+
+const shiftOf = (e: KeyboardEvent) => (e.shiftKey ? { shift: true as const } : {});
+
+/**
+ * The key a `key` step carries, or null — none. Escape, Tab and the arrows as ever (an arrow in a field or an editable
+ * block moves its caret: the value is carried). A key of the page's own (`isPageKey`: a letter, Enter, Delete…) where it
+ * types nothing — off a field and an editable block, or held with Ctrl/⌘ in a field (Ctrl+Enter sends) — so a page's
+ * shortcut reaches both versions. Space is a scroll or a button's click, both carried their own way; Enter on a button or
+ * a link is its click.
+ */
+function pageKey(e: KeyboardEvent, el: Element | null): string | null {
+  const editable = !!el && (isField(el) || (el as HTMLElement).isContentEditable);
+  if (isStepKey(e.key) && !e.ctrlKey && !e.metaKey && !e.altKey)
+    return e.key.startsWith("Arrow") && editable ? null : e.key;
+  if (!isPageKey(e)) return null;
+  if (editable) {
+    const held = e.ctrlKey || e.metaKey;
+    const chord = isChord(e) && !VALUE_CHORDS.has(e.key.toLowerCase());
+    return held && (chord || e.key === "Enter") ? e.key : null;
+  }
+  if (e.key === "Enter" && el && closestOf(el, "button, a[href], [role=button], [role=link]"))
+    return null;
+  // Alt+` is the portal's own (src/compare/keytable.ts): kept from the page.
+  if (e.altKey && e.code === "Backquote") return null;
+  return e.key;
+}
 
 /** What a key, a paste or a drop puts into an editable element as text. */
 const TEXT_INPUTS = new Set([
@@ -136,7 +189,7 @@ export class Recorder {
    * Keys typed into an element whose text the page draws itself, not reported yet: they settle into one `keys` step, as
    * typing into a field settles into its value.
    */
-  private keyed: { el: Element; keys: TypedKey[]; timer: number } | null = null;
+  private keyed: { el: Element; keys: TypedKey[]; timer: number; press: Press } | null = null;
   /** The person's press (pointerdown) whose click has not come: its target as it was then, where and when. */
   private pressed: Pressed | null = null;
   /** When a drag step was made: the browser's click that may follow it is part of it. */
@@ -157,7 +210,10 @@ export class Recorder {
     if (!this.keyed) {
       // The first key is the person's next action: the click before it is judged by what it did until now.
       this.host.actionWindow.cut();
-      this.keyed = { el, keys: [], timer: 0 };
+      // The page before the first key: what the keys did is told from it, as a click's from its press (the other
+      // version's keys that change nothing there part the versions).
+      const press = { since: performance.now(), content: this.host.page.fresh().hash };
+      this.keyed = { el, keys: [], timer: 0, press };
     }
     const now = this.keyed;
     const last = now.keys.at(-1);
@@ -179,6 +235,9 @@ export class Recorder {
       { type: "keys", target: t.anchor, keys: k.keys },
       t,
       unstableClick(t.fit),
+      null,
+      false,
+      k.press,
     );
   }
 
@@ -198,8 +257,8 @@ export class Recorder {
     const i = now.meaningfulNodeOf(el);
     if (i === undefined) return null;
     const target = now.refs[i] as Element;
-    const anchor = now.anchors.anchorOf(i);
-    const fit: AnchorFit = anchor.nth !== undefined ? "path" : "key";
+    const anchor = now.anchors.targetOf(i);
+    const fit: AnchorFit = anchor.nth !== undefined && !anchor.data ? "path" : "key";
     return { anchor, fit, el: target, at: placeIn(page, target, false) };
   }
 
@@ -216,9 +275,10 @@ export class Recorder {
     pressed?: Press,
     count?: number,
   ) {
-    // Fields record their value, not the click that focused or toggled them; an input that is a button is clicked.
+    // Fields record their value, not the click that focused or toggled them; an input that is a button is clicked, and so
+    // is a field whose click opens its list (`opensList`).
     if (
-      (isField(t.el) && !isButtonInput(t.el)) ||
+      (isField(t.el) && !isButtonInput(t.el) && !opensList(t.el)) ||
       (t.el instanceof HTMLLabelElement && t.el.control && isToggle(t.el.control))
     )
       return;
@@ -394,8 +454,8 @@ export class Recorder {
         this.pressed = null;
         const el = eventElement(e);
         if (skip(e) || !el || e.button !== 0 || !e.isPrimary) return;
-        // A field records its value, not its press: no target to take for it.
-        if (isField(el) && !isButtonInput(el)) return;
+        // A field records its value, not its press: no target to take for it — unless its press opens its list.
+        if (isField(el) && !isButtonInput(el) && !opensList(el)) return;
         const t = this.targetOf(el);
         if (t) {
           const since = performance.now();
@@ -580,10 +640,17 @@ export class Recorder {
             this.keyInto(drawn, { key: edit, ...(selects ? { shift: true as const } : {}) });
             return;
           }
+          // Ctrl/⌘ with a character: the editor's shortcut (Ctrl/⌘+Z takes back) — one of its keys. Paste comes as the text
+          // it put there (beforeinput), copy changes nothing.
+          if (isChord(e) && !CLIPBOARD.has(e.key.toLowerCase())) {
+            this.keyInto(drawn, { chord: e.key, ...shiftOf(e), ...heldOf(e) });
+            return;
+          }
           if (e.key !== "Escape") return;
         }
         this.flushKeys();
-        if (e.key === "Enter") {
+        // Ctrl/⌘+Enter in a field (a chat's «send») is the page's key, not the browser's Enter: told below.
+        if (e.key === "Enter" && !(el && isField(el) && (e.ctrlKey || e.metaKey))) {
           // Enter in a field is one step, in a form or not — the other version presses it
           // there and does the implicit submission itself. With Control, Meta or Alt the browser submits nothing; on a
           // button or a picker Enter is its click, recorded as one.
@@ -607,20 +674,19 @@ export class Recorder {
           }
           return;
         }
-        const key = STEP_KEYS.find((k) => k === e.key);
-        if (!key || e.ctrlKey || e.metaKey || e.altKey) return;
-        // In a field arrows move the caret or change the value — the value is what is carried.
-        if (key.startsWith("Arrow") && el && (isField(el) || (el as HTMLElement).isContentEditable))
-          return;
+        const key = pageKey(e, el);
+        if (!key) return;
         // Typed text goes first: the key may close the form it was typed in.
         if (el && isField(el) && this.typing.has(el)) commit(el);
         const t = el && !recordedUntargeted("key", tagOf(el)) ? this.targetOf(el) : null;
+        const plain = isStepKey(key) && !isChord(e) && !e.altKey;
         this.host.actionWindow.emit(
           {
             type: "key",
             key,
             ...(t ? { target: t.anchor } : {}),
-            ...(key === "Tab" && e.shiftKey ? { shift: true as const } : {}),
+            ...((key === "Tab" || !plain) && e.shiftKey ? { shift: true as const } : {}),
+            ...heldOf(e),
           },
           t,
           t ? unstableClick(t.fit) : null,

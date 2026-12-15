@@ -21,7 +21,7 @@ import {
 } from "../../../compare/answering.js";
 import type { Command } from "../../../compare/engine.js";
 import type { PointedGroup } from "../../../compare/highlight.js";
-import { frameIntent, isLastWord } from "../../../compare/inbound.js";
+import { type FrameIntent, frameIntent, isLastWord } from "../../../compare/inbound.js";
 import { MIRROR_TIMING_GLOBAL, type MirrorTimingGlobal } from "../../../compare/mirror-timing.js";
 import type { Effect } from "../../../compare/observation.js";
 import {
@@ -44,9 +44,10 @@ import type { NoisyField } from "../../../data/types.js";
 import type { SayInput, SeenUpdate } from "../../../review/types.js";
 import type { RoundKind } from "../../../round/slice.js";
 import { READ_ONLY_HINT } from "../../../text/older-words.js";
+import type { PanelPlace } from "../../../text/review-words.js";
 import { AUTO_HIDE_MS } from "../../../text/rules.js";
 import { PAUSED_ACCEPT_HINT } from "../../../text/unavailable-words.js";
-import { type Pair, reviewedCommit, SIDES, type Side } from "../../../types.js";
+import { type Pair, reviewedCommit, SIDES, type Side, seededPoint } from "../../../types.js";
 import { type KeeperClient, keeper, type ReviewState } from "../../keeper.js";
 import { modalLayerOpen } from "../shell/layers";
 import { DataProbe } from "./data-probe";
@@ -62,7 +63,6 @@ import {
   type LoadPart,
   openFileAction,
   pointAt,
-  type Scale,
   type Sheet,
   simpleStore,
 } from "./model";
@@ -91,15 +91,30 @@ const frames: Record<Side, HTMLIFrameElement | null> = { base: null, branch: nul
 const loadListeners = new Set<(side: Side) => void>();
 const hooked = new WeakSet<HTMLIFrameElement>();
 /** The scale each frame is drawn at (1 — as it is). */
-const zooms: Record<Side, { k: number }> = { base: { k: 1 }, branch: { k: 1 } };
+const zooms: Record<Side, { k: number; pan?: true }> = { base: { k: 1 }, branch: { k: 1 } };
+/** Where the item panel is (`setPanelPlace`). */
+let panelPlace: PanelPlace = "right";
 /** Posts a frame its scale; the live controller sets it. */
 let sendZoom: ((side: Side) => void) | null = null;
 /** The stage draws a frame at scale `k`: its page keeps the overlay at the same size on screen. */
-export function setFrameZoom(side: Side, k: number) {
-  const next = { k: Math.round(k * 1000) / 1000 };
+/** The scale a version's page is drawn at now (the view's, or its crop's in the lens). */
+export const frameZoomOf = (side: Side): number => zooms[side].k;
+export function setFrameZoom(side: Side, k: number, pan = false) {
+  const next = { k: Math.round(k * 1000) / 1000, ...(pan ? { pan: true as const } : {}) };
   if (JSON.stringify(zooms[side]) === JSON.stringify(next)) return;
   zooms[side] = next;
   sendZoom?.(side);
+}
+/** Who moves the view when a frame asks (ZoomParts.tsx registers it while the stage is drawn). */
+let frameView: ((side: Side, ask: Extract<FrameIntent, { kind: "view" }>) => void) | null = null;
+export function onFrameView(fn: typeof frameView) {
+  frameView = fn;
+}
+/** The item panel stands here: the callout in the pages points to it. */
+export function setPanelPlace(at: PanelPlace) {
+  if (at === panelPlace) return;
+  panelPlace = at;
+  for (const side of SIDES) sendZoom?.(side);
 }
 /** Base's page opened once more out of sight (`SessionState.look`): the one frame `look` is heard from. */
 let lookFrame: HTMLIFrameElement | null = null;
@@ -164,8 +179,9 @@ export function createCompareController(
      * The list starts anew on `path` in `app` (another app, another login mode): the schema items
      * stay — `/schema` is read once per view.
      */
-    const resetList = (path: string, service: string | null) => {
-      session.reset(path, service);
+    const resetList = (path: string, service: string | null, anew = false) => {
+      if (anew) session.startOver(path, service);
+      else session.reset(path, service);
       if (schema) session.setSchema(schema);
       if (baseTests) session.setBaseTests(baseTests);
       opening.unfollow();
@@ -482,8 +498,11 @@ export function createCompareController(
     };
 
     const setReview = (review: ReviewState) => {
+      const was = get().review;
       set({ review });
       run(session.setReview(review.review.items, review.review.rounds.at(-1)?.n ?? 0));
+      // «Start over», in this tab or another: the list and both pages begin again, as the review does.
+      if (was && was.review.startedOverAt !== review.review.startedOverAt) beginAgain();
       loaded("review", true);
     };
     const setBranchMap = (branchmap: BranchMap) => {
@@ -494,6 +513,13 @@ export function createCompareController(
       // Where a root's place in the code is looked up.
       run(session.setBranchMap(branchmap));
       loaded("branchmap", true);
+    };
+    const beginAgain = () => {
+      const path = get().view?.routes[0] ?? "/";
+      resetList(path, get().app, true);
+      run([]);
+      set({ dataBand: null, frameLoads: get().frameLoads + 1 });
+      framesAnew();
     };
     const loadReview = async () => {
       try {
@@ -648,6 +674,7 @@ export function createCompareController(
       openGroupLens: (key: string | null) => run(session.openGroupLens(key)),
       pickInGroupLens: (uid: string) => run(session.pickInGroupLens(uid)),
       measureLens: () => run(session.measureLens()),
+      chooseLensState: (key: string | null) => run(session.chooseLensState(key)),
       setApp: (service: string, path?: string) => {
         if (service === get().app) return;
         wanted = null;
@@ -673,7 +700,6 @@ export function createCompareController(
       alignDiverged: (on: boolean) => run(session.alignDiverged(on)),
       setMode: (mode: "overlay" | "split") => run(session.setMode(mode)),
       toggleMode: () => run(session.toggleMode()),
-      setScale: (scale: Scale) => set({ scale }),
       dismissRoute: (uid: string) => run(session.dismissRoute(uid)),
       dropLeft: (uids: readonly string[]) => run(session.dropLeft(uids)),
       pointNoise: (on: boolean) => run(session.pointNoise(on)),
@@ -684,12 +710,9 @@ export function createCompareController(
       stopRun: () => run(session.stopRun()),
       nextStep: (rest?: boolean) => run(session.nextStep(rest)),
       stepTo: (target: number) => run(session.stepTo(target)),
-      playScenarios: (items: PlayItem[], mode: "all" | "step") =>
-        run(session.playScenarios(items, mode)),
-      startRecording: () => {
-        session.startRecording();
-        run([]);
-      },
+      playScenarios: (items: PlayItem[], mode: "all" | "step", auto?: boolean) =>
+        run(session.playScenarios(items, mode, auto)),
+      startRecording: () => run(session.startRecording()),
       stopRecording: () => {
         const r = session.stopRecording();
         run([]);
@@ -704,6 +727,15 @@ export function createCompareController(
         // A step done in one version stands under its element — accepted (or taken back) with it.
         for (const c of sayAlong(item, input, get().entries))
           await keeperClient.review.say(hash, c.uid, c.input);
+      },
+      startOver: async () => {
+        decides();
+        set({ decisionPoint: null });
+        // The apps' own data first: should the databases not reset, the review is as it was.
+        run(SIDES.map((side) => ({ side, msg: { type: "forget" as const } })));
+        const seeded = seededPoint(get().pair);
+        if (seeded) await keeperClient.pairs.resetTo(hash, seeded.id);
+        await keeperClient.review.startOver(hash);
       },
       accept: async (item: string) => {
         await actions.say(item, { type: "accept" });
@@ -721,13 +753,14 @@ export function createCompareController(
       },
       codeOf: async (paths: readonly string[]) =>
         (await keeperClient.review.code(hash, paths)).files,
-      merge: async (force: boolean) => {
+      merge: async (force: boolean, checked?: readonly string[]) => {
         decides();
         const sheet = get().sheet;
         return keeperClient.review.merge(
           hash,
           force,
           sheet?.kind === "merge" ? sheet.seen : undefined,
+          checked,
         );
       },
       discard: () => keeperClient.review.discard(hash),
@@ -799,6 +832,7 @@ export function createCompareController(
       markNoise: async (field: NoisyField, on: boolean) => {
         const { marked } = await keeperClient.markNoise(hash, field, on);
         set({ noise: { marked, found: get().noise?.found ?? [] } });
+        if (on) run(session.dropMarked(marked));
         // The marks travel with the answers: the page's answers come again whole — the item goes (or comes back) at once.
         const windows = session.requestWindows(true);
         await keeperClient.requests(hash, windows).then(
@@ -839,7 +873,9 @@ export function createCompareController(
       // A key counts only from the frame the portal's focus is in (inbound.ts). What the portal
       // knows itself is where its focus is. (A page can still draw the focus into its frame by script and speak for the
       // person there: a known limit.)
-      const holdsFocus = e.data.type === "hotkey" && document.activeElement === frames[side];
+      const holdsFocus =
+        (e.data.type === "hotkey" || e.data.type === "view") &&
+        document.activeElement === frames[side];
       // While a dialog, a sheet or a menu is open the person's keys are its own, from a frame too.
       const intent = frameIntent(e.data, { holdsFocus, layerOpen: modalLayerOpen() });
       switch (intent?.kind) {
@@ -867,6 +903,10 @@ export function createCompareController(
         // The proxy's 502 page (no agent there) says the version's server did not answer.
         case "down":
           answered({ type: "down", side, status: intent.status, error: intent.error });
+          return;
+        // The view's zoom asked in the site: the stage's gestures do it (ZoomParts.tsx).
+        case "view":
+          frameView?.(side, intent);
           return;
         // The panel's keys pressed while the focus is in the site.
         case "navigate":
@@ -980,7 +1020,10 @@ export function createCompareController(
       const a = view?.apps.find((x) => x.service === app);
       const w = frames[side]?.contentWindow;
       if (w && a)
-        w.postMessage({ twinfork: 1, pair: hash, side, type: "zoom", ...zooms[side] }, a[side]);
+        w.postMessage(
+          { twinfork: 1, pair: hash, side, type: "zoom", ...zooms[side], panel: panelPlace },
+          a[side],
+        );
     };
     unsubscribe = listen();
     // The pair was not ready when the screen went away (or before it came), or no web app had

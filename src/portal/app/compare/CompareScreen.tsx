@@ -11,7 +11,7 @@ import { useWorkspace } from "../shell/layout";
 import { useAutoLensFollow } from "./auto-lens";
 import { CanvasChrome } from "./CanvasChrome";
 import { CodePanel } from "./CodePanel";
-import { createCompareController } from "./controller";
+import { createCompareController, setPanelPlace } from "./controller";
 import { DataBand } from "./DataBand";
 import { FileStrip } from "./FileStrip";
 import { watchFreshPresses } from "./fresh-press";
@@ -32,6 +32,7 @@ import { ReviewSheets } from "./review/ReviewSheets";
 import { Site } from "./Site";
 import { useRecordHotkey, useRecordingGuard } from "./scenarios/RecordButton";
 import { toggleRecording } from "./scenarios/runs";
+import { useAgentAutoplay } from "./scenarios/useAgentAutoplay";
 import { useReplayFromCli } from "./scenarios/useReplayFromCli";
 import { statusInCanvas } from "./status-in-canvas";
 import { CanvasStatus, Unavailable } from "./Unavailable";
@@ -116,6 +117,16 @@ function CompareView({ hash, strip }: { hash: string; strip: ReactNode }) {
   useEffect(() => {
     if (!wide) actions.setPanelOpen(false);
   }, []);
+  // The callout in the pages points where the panel is.
+  const place = !wide ? "bar" : layout.side === "right" ? "right" : "below";
+  useEffect(() => setPanelPlace(place), [place]);
+  // On a narrow window the list lies over half of the site: an item picked in it gives the site its room back — its place is
+  // lit there, its card stays under it.
+  const picked = state.selection?.uid ?? null;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: as an item is picked, not while the list is open with one
+  useEffect(() => {
+    if (!wide && picked) actions.setPanelOpen(false);
+  }, [picked]);
   // The keys read the state as it is when pressed, not as it was when the listener was added.
   const now = useRef(state);
   now.current = state;
@@ -136,6 +147,8 @@ function CompareView({ hash, strip }: { hash: string; strip: ReactNode }) {
   useRecordingGuard();
   // Scenario runs started from the terminal (`twinfork replay`) play here.
   useReplayFromCli(hash);
+  // The agent's scenario walked by the screen itself on opening.
+  useAgentAutoplay(hash);
 
   useEffect(() => {
     document.title = state.view ? `${state.view.branch} · compare · Twinfork` : "Twinfork";

@@ -1,10 +1,11 @@
 // What the pair's screen and the CLI say when a version is up but its page fails: the `health` step stopped waiting on an
-// HTTP 5xx (`SideState.failing`) — the server runs, the page it serves on its health path does not. The version counts as
+// HTTP 5xx, or the first page of the config's `routes` answers 404 or 5xx (`SideState.failing`) — the server runs, the page
+// does not. The version counts as
 // up and the review opens with the page as it is; these words say whose page fails, so «Both versions respond» is never
 // the whole story. A leaf: the shape of `failing` and the sides are restated here.
 
 type Side = "base" | "branch";
-type Failing = Record<string, { status: number; path: string; cause: string }>;
+type Failing = Record<string, { status: number; path: string; cause: string; tail?: string[] }>;
 export type FailingSides = Partial<Record<Side, Failing>>;
 
 const failed = (f: FailingSides, s: Side) => Object.keys(f[s] ?? {}).length > 0;

@@ -14,18 +14,48 @@ export const LENS_WORDS = {
   swipe: "Swipe",
   stacked: "Stacked",
   zoom: "Lens zoom",
+  /** The zoom that fits the element to its crop; the others are the site's pixels × 2 / 4 / 8. */
+  fit: "Fit",
   /** The band's top edge: drag, ↑ ↓ or a double click (back to its own height). */
   resize: "Resize the lens: drag, ↑ ↓; double click — reset",
   /** The thumb of a crop whose element is taller than it. */
   scrolled: "Scroll the crop",
   /** The curtain's handle of the swipe; ← → move it. */
   curtain: "Curtain: ← → move it",
+  /**
+   * The switch of the element's states: «Now» — as it is; the item's own state; «All states» — every
+   * kind, the element's own rules marked as the versions differ in them or not.
+   */
+  states: {
+    label: "Element state",
+    now: "Now",
+    all: "All states",
+    differs: "differs",
+    same: "same in both",
+    none: "no rule here",
+    /** Under the switch's list: what can be chosen. */
+    hint: "The states this element has rules for in either version can be shown; the page itself stays as it is.",
+    /**
+     * Beside the switch and on each crop while a state is shown: the crops are that state, not the page as it is now
+     * (the level-2 rerun, 2026-12-15: «the lens does not say the crop is a state put on, not the present one»).
+     */
+    shown: (words: string) => `shown ${words} — not as the page has it now`,
+    crop: (side: string, words: string) => `${side} · ${words}`,
+  },
   /** A crop of a version that has no rect of the element. */
   absent: "element not in this version",
   /**
    * The crop of the version an added element is not in (base) or a removed one is gone from (the branch): empty, saying so.
    */
   notIn: { base: "element not in base", branch: "element not in branch" },
+  /**
+   * Over the place an element has in the other version, all of it dimmed: what stands there is not the element (a
+   * neighbour that moved up was read as the element's pair, 2026-12-11).
+   */
+  placeOf: {
+    base: "not in base · dimmed: what base has here",
+    branch: "not in branch · dimmed: what stands here now",
+  },
   /**
    * The crop of a version whose page has the element but draws no box for it (`display: none` at this width, a container
    * query): empty, saying so — the change is real, the screen shows none of it here.

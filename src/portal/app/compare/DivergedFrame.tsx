@@ -71,10 +71,10 @@ export function DivergedFrame({ cell }: { cell?: Cell }) {
         <span
           data-testid="diverged-pointing"
           data-side={diverged.idle}
-          className="absolute z-20 inline-flex items-center gap-2 rounded-full bg-primary pr-1 pl-3 font-semibold text-meta text-primary-foreground shadow-md"
+          className="absolute z-20 inline-flex items-center gap-2 rounded-full bg-primary pr-1 pl-3 font-semibold text-meta whitespace-nowrap text-primary-foreground shadow-md"
           style={tag}
         >
-          {DIVERGED.clickSameHere(thingOf(diverged.step))}
+          {DIVERGED.clickSameHere(thingOf(diverged.step), diverged.typing)}
           <button
             type="button"
             className="rounded-full px-2 font-normal text-primary-foreground/80 hover:bg-primary-foreground/15 hover:text-primary-foreground"
@@ -95,11 +95,11 @@ export function DivergedFrame({ cell }: { cell?: Cell }) {
         data-side={diverged.idle}
         className="pointer-events-none absolute inset-x-0 bottom-2 z-20 flex justify-center"
       >
-        <div className="pointer-events-auto flex items-center gap-3 rounded-xl border bg-background px-3 py-2 shadow-lg">
+        <div className="pointer-events-auto flex max-w-full flex-wrap items-center gap-x-3 gap-y-1.5 rounded-xl border bg-background px-3 py-2 shadow-lg">
           <span className="text-ui">
             <span className="font-semibold text-foreground">{DIVERGED.lagTitle(idle)}</span>
             <span className="ml-2 text-muted-foreground">
-              {DIVERGED.lagReason(idle, diverged.missing, diverged.unrepeated)}
+              {DIVERGED.lagReason(idle, diverged.missing, diverged.unrepeated, diverged.typing)}
             </span>
           </span>
           <Button variant="pri" size="24" onClick={() => actions.alignDiverged(true)}>
@@ -120,7 +120,7 @@ export function DivergedFrame({ cell }: { cell?: Cell }) {
       <div className="w-72 max-w-[90%] rounded-xl border bg-background p-5 text-center shadow-lg">
         <div className="font-semibold text-base text-foreground">{DIVERGED.lagTitle(idle)}</div>
         <p className="mt-1 mb-4 text-muted-foreground text-ui">
-          {DIVERGED.lagReason(idle, diverged.missing, diverged.unrepeated)}
+          {DIVERGED.lagReason(idle, diverged.missing, diverged.unrepeated, diverged.typing)}
         </p>
         <Button
           variant="pri"
@@ -130,7 +130,7 @@ export function DivergedFrame({ cell }: { cell?: Cell }) {
           {DIVERGED.align(idle)}
         </Button>
         <p data-testid="diverged-hint" className="mt-2 text-muted-foreground text-meta">
-          {DIVERGED.lagHint(idle, thingOf(diverged.step))}
+          {DIVERGED.lagHint(idle, thingOf(diverged.step), diverged.typing)}
         </p>
         <div className="mt-1">
           <ReloadLink />

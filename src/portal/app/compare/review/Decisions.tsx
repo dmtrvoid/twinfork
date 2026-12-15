@@ -9,6 +9,7 @@ import type { WakeState } from "../../../../adapters/types.js";
 import { neitherAnswers } from "../../../../compare/answering.js";
 import { acceptedWords } from "../../../../review/commit-words.js";
 import { CHANGED_WORD } from "../../../../review/signature.js";
+import { acceptedIn, commentsIn } from "../../../../review/start-over.js";
 import { isEntry } from "../../../../review/subject.js";
 import { isQuestion, owed, verdictOf } from "../../../../review/thread.js";
 import {
@@ -18,14 +19,10 @@ import {
   type ReviewItem,
 } from "../../../../review/types.js";
 import { BRANCH_UID } from "../../../../review/uid.js";
-import {
-  beyondFilesOf,
-  openBeyond,
-  rowsIn,
-  unshownFilesOf,
-} from "../../../../review/unshown-rows.js";
+import { rowsIn, unshownFilesOf } from "../../../../review/unshown-rows.js";
 import { shellQuote } from "../../../../shell.js";
 import { updateAsked } from "../../../../text/behind-words.js";
+import { HOLD_WORDS } from "../../../../text/hold-words.js";
 import { counted } from "../../../../text/labels.js";
 import {
   AGENT_WORD,
@@ -40,14 +37,16 @@ import {
   OBJECTION,
   RECHECK,
   RETURN_LIST,
+  START_OVER,
   UNSAVED_SEND,
   WAKE,
 } from "../../../../text/review-words.js";
 import { PAUSED_MERGE_TITLE, pausedMergeReason } from "../../../../text/unavailable-words.js";
-import { TOP_LEVEL, UNSHOWN } from "../../../../text/unshown-words.js";
-import type { AgentStart, Pair } from "../../../../types.js";
+import { UNSHOWN } from "../../../../text/unshown-words.js";
+import { type AgentStart, type Pair, seededPoint } from "../../../../types.js";
 import { usePairs } from "../../pairs/store";
 import { navigate } from "../../router";
+import { WakeText } from "../../WakeText";
 import { decides } from "../fresh-press";
 import { headline } from "../headline";
 import { ItemTile } from "../ItemTile";
@@ -60,8 +59,11 @@ import { commentOn } from "./comment-on";
 import { hereOf } from "./comment-subject";
 import { DecisionActions, DecisionTitle } from "./DecisionShell";
 import { isFix, remarkInput, unsavedOf, useDraft } from "./draft";
+import { CheckedTick, UnprovenPlaces } from "./MergeUnproven";
 import { type MergeLine, mergeLines } from "./merge-lines";
+import { isHeld } from "./merge-standing";
 import { mergeTitle, readyLine } from "./merge-words";
+import { PathList } from "./PathList";
 import {
   heldBy,
   notesOfBranch,
@@ -373,13 +375,9 @@ function Folded({ summary, children }: { summary: string; children: React.ReactN
 
 /** The line above the button of «Send back to agent»: who picks the comments up (someone waits, or nobody). */
 function WakeLine({ state }: { state: WakeState }) {
-  const w = WAKE[state];
   return (
     <p className="rounded-lg bg-sunk px-2.5 py-2" data-wake={state} data-testid="wake">
-      <span className="font-semibold">{w.lead}</span>
-      {w.rest}
-      {state === "none" && <span className="font-mono"> {WAKE.none.command}</span>}
-      {state === "none" && "."}
+      <WakeText state={state} />
     </p>
   );
 }
@@ -757,7 +755,8 @@ export function MergeBody() {
   const d = useDecision();
   const block = useMergeBlock();
   // The lines no item shows are named where they are open, and what a look accepted is said.
-  const eyes = useCount().byEye.paths.length;
+  const count = useCount();
+  const eyes = count.byEye.paths.length;
   const unshown = useMemo(
     () =>
       new Map(
@@ -771,25 +770,23 @@ export function MergeBody() {
     const { open, recheck } = view.readiness;
     return mergeLines(open, recheck, [...view.byId.values()], heldBy(view));
   }, [view]);
-  // Files with lines the screen cannot prove come first, named by why; the other open
-  // decisions fold under them.
-  const placed = useMemo(
-    () => (view ? beyondFilesOf([...view.byId.values()], view.round) : []),
-    [view],
-  );
-  const beyond = useMemo(() => openBeyond([...unshown.values(), ...placed]), [unshown, placed]);
+  // Places the screen cannot prove come first, named by why; the other open decisions fold under them. «Merge anyway» waits
+  // for «I checked these N myself»: the readiness holds the branch on them (`Readiness.unproven`).
+  const beyond = view?.readiness.unproven ?? [];
   const beyondRuns = rowsIn(beyond);
-  // Neither version answers — nothing was compared since; the merge is asked about, «Merge anyway» takes it.
-  const paused = neitherAnswers(state.unavailable);
+  const [ticked, setTicked] = useState(false);
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<MergeResult | null>(null);
   if (!view) return null;
-  const { ready: readyNow } = view.readiness;
-  const ready = readyNow && !paused;
-  const run = async (force = !ready) => {
+  // Where the merge stands, as the head and the card say it. `over` — the branch's code is not what the review looked at:
+  // nothing to force, the merge is asked for and its refusal says why.
+  const { standing } = count;
+  const ready = standing === "ready" || standing === "over";
+  const decided = standing !== "undecided";
+  const run = async (force = !ready, checked?: readonly string[]) => {
     setBusy(true);
     try {
-      setResult(await actions.merge(force));
+      setResult(await actions.merge(force, checked));
     } catch (e) {
       // A refusal of the keeper (a 409) carries its code: the dialog decides by it, not by the words.
       const code = mergeRefusalOf((e as { code?: unknown }).code);
@@ -869,6 +866,13 @@ export function MergeBody() {
     );
   }
   if (block) return <MergeBlocked block={block} />;
+  // Neither version answers — nothing was compared since, whatever is left to decide: said over the list too.
+  const paused = standing === "paused" || (!decided && neitherAnswers(state.unavailable));
+  // Places the screen cannot prove say themselves before any other hold: what stands between them and main is the person's
+  // own check, not the count (an accept without viewing does not free them either — review/readiness.ts).
+  const unproven = !paused && beyond.length > 0;
+  const held = !paused && !unproven && isHeld(standing) ? HOLD_WORDS[standing].dialog : null;
+  const { unviewed } = view.readiness;
   const beyondIds = new Set(beyond.map((f) => f.id));
   const rest = lines.open.filter((l) => !beyondIds.has(l.ids[0] ?? ""));
   const restCount = rest.length + lines.recheck.length;
@@ -906,54 +910,27 @@ export function MergeBody() {
       <DecisionTitle>
         {paused
           ? PAUSED_MERGE_TITLE
-          : !readyNow && beyondRuns > 0
+          : unproven
             ? UNSHOWN.beyondTitle(beyondRuns)
-            : mergeTitle(view.readiness, view.branch, view.round)}
+            : held
+              ? held.title(unviewed.length)
+              : mergeTitle(view.readiness, view.branch, view.round)}
       </DecisionTitle>
-      {paused && (
+      {(paused || held) && (
         <div
-          data-testid="merge-paused"
+          data-testid={paused ? "merge-paused" : "merge-held"}
           className="rounded-lg border border-kind-changed/35 bg-kind-changed-soft px-2.5 py-2 text-ui font-semibold text-kind-changed-ink"
         >
-          {pausedMergeReason(pausedSubject(state.unavailable) ?? "")}
+          {paused
+            ? pausedMergeReason(pausedSubject(state.unavailable) ?? "")
+            : held?.box(unviewed.length)}
+          {standing === "unviewed" && <PathList paths={unviewed} />}
         </div>
       )}
       <div className="text-ui">
-        {readyNow ? (
-          <div className="rounded-lg bg-sunk px-2.5 py-2">
-            <b className="font-semibold text-foreground">
-              {paused ? acceptedWords(view.readiness.decisions) : readyLine(view.readiness)}
-              {eyes > 0 && ` · ${UNSHOWN.byEye(eyes)}`}
-            </b>
-            <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-border">
-              <div className="h-full w-full bg-state-done" />
-            </div>
-          </div>
-        ) : beyond.length ? (
+        {held ? null : unproven ? (
           <>
-            <div
-              data-testid="merge-beyond"
-              className="max-h-[38dvh] overflow-y-auto rounded-lg border border-kind-changed/45 bg-kind-changed-soft px-2.5 py-2"
-            >
-              <div className="font-semibold text-kind-changed-ink">{UNSHOWN.beyondBlock}</div>
-              <ul className="m-0 list-none p-0 text-left">
-                {beyond.map((f) => (
-                  <MergeUnshown key={f.id} file={f} />
-                ))}
-              </ul>
-              <p className="mt-1.5 text-ui text-kind-changed-ink">
-                {UNSHOWN.beyondDo(
-                  beyond.some((f) => f.rows.some((r) => r.beyond?.kind === "device")),
-                  beyond.every((f) =>
-                    f.rows.every(
-                      (r) =>
-                        r.beyond?.kind !== "device" ||
-                        (r.beyond.on.length === 1 && r.beyond.on[0] === TOP_LEVEL),
-                    ),
-                  ),
-                )}
-              </p>
-            </div>
+            <UnprovenPlaces files={beyond} />
             {restCount > 0 && (
               <details className="text-ui" data-testid="merge-rest">
                 <summary className="cursor-pointer text-muted-foreground">
@@ -963,30 +940,73 @@ export function MergeBody() {
               </details>
             )}
           </>
+        ) : decided ? (
+          // The full bar is the sign of «all done»: never under what holds the merge.
+          <div className="rounded-lg bg-sunk px-2.5 py-2">
+            <b className="font-semibold text-foreground">
+              {standing === "ready"
+                ? readyLine(view.readiness)
+                : acceptedWords(view.readiness.decisions)}
+              {eyes > 0 && ` · ${UNSHOWN.byEye(eyes)}`}
+            </b>
+            <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-border">
+              <div className="h-full w-full bg-state-done" />
+            </div>
+          </div>
         ) : (
           list
         )}
       </div>
-      <p className="text-ui text-muted-foreground">{MERGE_NOTE}</p>
+      {unproven ? (
+        <CheckedTick files={beyond} ticked={ticked} onTick={setTicked} />
+      ) : (
+        <p className="text-ui text-muted-foreground">{MERGE_NOTE}</p>
+      )}
       <DecisionActions>
         <Button variant="ghost" size="24" onClick={close}>
           Cancel
         </Button>
-        {!readyNow && beyond.length > 0 && d?.canReturn && (
-          <Button variant="soft" size="24" onClick={() => actions.setSheet({ kind: "return" })}>
-            {DECISION.return}
+        {unproven ? (
+          // The way on is the agent's test or the person's own check: «Send back to agent» is the dialog's main button,
+          // «Merge anyway» stays grey until «I checked these N myself» is ticked.
+          <>
+            <Button
+              variant={ticked ? "danger-fill" : "soft"}
+              size="24"
+              className="font-semibold"
+              disabled={busy || !ticked}
+              {...decides("merge-anyway-now")}
+              onClick={() =>
+                void run(
+                  true,
+                  beyond.map((f) => f.id),
+                )
+              }
+            >
+              {DECISION.mergeAnyway}
+            </Button>
+            <Button
+              variant="pri"
+              size="24"
+              disabled={!d?.canReturn}
+              {...decides("return")}
+              onClick={() => actions.setSheet({ kind: "return" })}
+            >
+              {DECISION.return}
+            </Button>
+          </>
+        ) : (
+          <Button
+            variant={ready ? "pri" : "danger-fill"}
+            size="24"
+            className="font-semibold"
+            disabled={busy}
+            {...decides(ready ? "merge-now" : "merge-anyway-now")}
+            onClick={() => void run()}
+          >
+            {ready ? DECISION.mergeNow : DECISION.mergeAnyway}
           </Button>
         )}
-        <Button
-          variant={ready ? "pri" : "danger-fill"}
-          size="24"
-          className="font-semibold"
-          disabled={busy}
-          {...decides(ready ? "merge-now" : "merge-anyway-now")}
-          onClick={() => void run()}
-        >
-          {ready ? DECISION.mergeNow : DECISION.mergeAnyway}
-        </Button>
       </DecisionActions>
     </>
   );
@@ -1075,6 +1095,58 @@ export function DiscardBody() {
             {DECISION.discardNow}
           </Button>
         )}
+      </DecisionActions>
+    </>
+  );
+}
+
+/**
+ * «Start over»: every accept and comment of the person is taken back, the changes are counted as new. The dialog says
+ * what goes, from the head's own count and the comments of the review, and that the branch itself is not touched. A
+ * refusal (an older commit, the keeper gone) stays in the dialog, in red, and nothing is cleared.
+ */
+export function StartOverBody() {
+  const { state, actions } = useCompare();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const held = state.review?.review;
+  const accepted = held ? acceptedIn(held) : 0;
+  const comments = held ? commentsIn(held) : 0;
+  const run = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      await actions.startOver();
+      actions.setSheet(null);
+    } catch (e) {
+      setError(START_OVER.failed((e as Error).message));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <>
+      <DecisionTitle>{START_OVER.title}</DecisionTitle>
+      <div className="flex flex-col gap-1 text-ui text-muted-foreground">
+        {accepted + comments > 0 && (
+          <span data-testid="start-over-taken">{START_OVER.taken(accepted, comments)}</span>
+        )}
+        <span>{START_OVER.rest(seededPoint(state.pair) !== undefined)}</span>
+      </div>
+      {error && <Refusal>{error}</Refusal>}
+      <DecisionActions>
+        <Button variant="ghost" size="24" onClick={() => actions.setSheet(null)}>
+          Cancel
+        </Button>
+        <Button
+          variant="pri"
+          size="24"
+          disabled={busy}
+          {...decides("start-over-now")}
+          onClick={() => void run()}
+        >
+          {busy ? START_OVER.busy : START_OVER.now}
+        </Button>
       </DecisionActions>
     </>
   );

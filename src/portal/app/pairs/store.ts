@@ -2,7 +2,6 @@
 // repo meta, shared by every screen that shows pairs. The stream is open while a screen
 // listens and closed when none does.
 import { useSyncExternalStore } from "react";
-import { readyToMerge } from "../../../review/checked.js";
 import type { Readiness } from "../../../review/types.js";
 import { STATUS_WORD } from "../../../text/shell-words.js";
 import type { Pair, Side, StepId } from "../../../types.js";
@@ -14,7 +13,7 @@ export interface PairsState {
   /** True after the first `pairs` event: before that "not found" would be a lie. */
   loaded: boolean;
   pairs: Map<string, Pair>;
-  meta: { repo: string; root: string; login: string | null };
+  meta: { repo: string; root: string; login: string | null; update?: string | null };
   /** «N of M accepted» of each pair's review. */
   readiness: Map<string, Readiness>;
 }
@@ -26,17 +25,9 @@ const store = createStore<PairsState>({
   readiness: new Map(),
 });
 
-/**
- * The review of a pair as the list says it: «ready to merge» only once its round is checked as well — the rule a merge
- * without --force and `twinfork status` read (src/review/checked.ts). Not yet — its count, as for
- * a review not ready.
- */
-function putReadiness(
-  hash: string,
-  { review, readiness }: Pick<ReviewState, "review" | "readiness">,
-) {
-  const r: Readiness = { ...readiness, ready: readyToMerge(review, readiness) };
-  store.set({ readiness: new Map(store.get().readiness).set(hash, r) });
+/** The review of a pair as the keeper counts it (src/review/readiness.ts). */
+function putReadiness(hash: string, { readiness }: Pick<ReviewState, "readiness">) {
+  store.set({ readiness: new Map(store.get().readiness).set(hash, readiness) });
 }
 
 /** The review of each pair, once, when the list comes; later changes come as events. */

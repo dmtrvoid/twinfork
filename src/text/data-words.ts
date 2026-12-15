@@ -99,6 +99,8 @@ export const SENTENCE = {
   unknown: `${ROLE_WORD.root} unknown.`,
   /** «Noise · base answers differently each time». */
   noise: "base answers differently each time",
+  /** A value the server made anew to the same request, the server untouched (src/data/server-made.ts). */
+  made: "The server made this value anew; the branch did not change the server.",
 } as const;
 
 /**
@@ -111,6 +113,9 @@ export const NOISE = {
   /** «visitors ≈ varies»: the server response of a noise root, in the strip's cell. */
   varies: (field: string) => `${field} ≈ varies`,
   button: "Always differs — don't compare",
+  /** Over the button of a request's root whose values read as made up anew (`looksRandom`). */
+  random:
+    "Looks like a value the app makes up anew each time. If so, it is not the branch's doing — do not compare it.",
   /** The row under the list while the project has marked fields. */
   row: (n: number) => `${n} noisy ${plural(n, "field", "fields")} not compared`,
   link: "Noisy fields…",
@@ -143,6 +148,16 @@ export const NOISE = {
   itselfLine:
     "This text changes on the page with no step — an animation or a timer. Base and branch both do it.",
   itselfFound: "found: changes by itself",
+  /** A value the server made anew to the same request, the server untouched (src/data/server-made.ts). */
+  madeTitle: "Server makes it anew · not compared",
+  madeLine:
+    "The same request got a new value from the server. The branch did not change the server.",
+  /** The way back: the value is an item again, and the project keeps comparing it. */
+  compareIt: "Compare it",
+  /** The row of «Compare it» in «Noisy fields». */
+  compared: "compared by you",
+  madeFound: "found: the server makes it anew",
+  madeRequest: "request",
 } as const;
 
 /**
@@ -341,6 +356,8 @@ export const NO_CODE = {
   /** An unknown root, the front did not change and the server's answers were not seen. */
   noFrontChange:
     "no code location: the branch frontend did not change and Twinfork saw no server responses",
+  /** An input root: what asked for it is in no line the branch changed. */
+  input: "no code location: no line the branch changed was found behind this request",
   /** A noise root whose field the branch's server code does not touch. */
   noise: "no code location: base answers it so by itself, the branch did not change it",
   /**
@@ -356,6 +373,10 @@ export const BAR_AND_PERCENT = "Bar and percent";
 
 /** «4 rows» — the rows of a list, for the headline «List “Expenses”: 4 rows → 2». */
 export const rowsWord = (n: number): string => `${n} ${plural(n, "row", "rows")}`;
+
+/** The headline of an input root with no rows to count: «POST /api sent a different body.aid». */
+export const sentLabel = (request: string, what: string[]): string =>
+  `${request} sent a different ${what.slice(0, 2).join(", ")}${what.length > 2 ? ` and ${what.length - 2} more` : ""}`;
 
 /** The headline of an input root whose rows went from `base` to `branch`. */
 export const rowsLabel = (list: string, base: number, branch: number): string =>
@@ -391,6 +412,11 @@ export const DATA_BAND = {
   both: "both",
   baseOnly: "base only",
   branchOnly: "branch only",
+  /** An input root: what differs is what was sent, and nothing on screen comes of it. */
+  sent: "What each version sent",
+  sameOnScreen: "same on screen",
+  noList: "The answers hold no list to compare.",
+  nothingOnScreen: "Nothing on the screen differs because of it.",
   sameRequest: (request: string) => `Request the same: ${request}`,
   fedBy: "The server sent the same:",
   noRequest: "No request is tied to this value.",

@@ -3,6 +3,7 @@
 // tree (a keyed ancestor and the n-th match inside it). Mirrored actions, scenarios, routes
 // and the ghost cursor all address elements this way; screen coordinates never cross versions.
 // Node indexes stay an address inside one snapshot of one version only.
+import { isGeneratedSegment } from "../text/ids.js";
 import { clip } from "../text/labels.js";
 import { ROLE_TEXT_MAX } from "../text/rules.js";
 import type { SnapNode } from "./protocol.js";
@@ -21,6 +22,11 @@ export interface Anchor {
   role?: string;
   /** Accessible name or own text, normalized like the snapshot (the role + text tier). */
   text?: string;
+  /**
+   * The `data-*` attributes that name it on the page (`AnchorIndex.targetOf`): a control the page gives no words, id or name —
+   * a game's icon buttons, `data-a="create"` — is one by them. Found by them first; none or several have them — by the path.
+   */
+  data?: Record<string, string>;
   /** Path in the tree: the nearest ancestor with a key unique on the page … */
   within?: Anchor;
   /** … and the n-th (0-based, page order) element matching the fields above inside it. */
@@ -74,6 +80,25 @@ function tierAnchor(x: SnapNode, tier: number): Anchor {
       return { ...(x.role ? { role: x.role } : { tag: x.tag }), text: wordsOf(x) ?? "" };
   }
 }
+
+/** `data-*` attributes that say what state or place the element is in, not which element it is. */
+const DATA_STATE =
+  /^data-(state|status|open|closed|active|selected|checked|disabled|highlighted|hover|focus|pressed|loading|expanded|collapsed|side|align|orientation|index|idx|position|order|theme|slot|starting-style|ending-style)\b|^data-(radix|headlessui|reactid|reactroot|v|sentry|astro|svelte|gtm|ga|aos)-/;
+const DATA_MAX = 60;
+
+/** The attributes of `x` that may name it, in one order; a value nobody named (a number, a generated id) names a row of data. */
+const dataNames = (x: SnapNode): Array<[string, string]> =>
+  Object.entries(x.attrs).filter(
+    ([k, v]) =>
+      k.startsWith("data-") &&
+      !DATA_STATE.test(k) &&
+      v !== "" &&
+      v.length <= DATA_MAX &&
+      !isGeneratedSegment(v),
+  );
+
+const hasData = (x: SnapNode, data: Record<string, string>): boolean =>
+  Object.entries(data).every(([k, v]) => x.attrs[k] === v);
 
 /** Counts of every tier key on the page; built once per snapshot and reused. */
 export class AnchorIndex {
@@ -162,6 +187,34 @@ export class AnchorIndex {
     return { ...self, ...(within ? { within } : {}), nth: Math.max(0, nth) };
   }
 
+  /** The one element that has these `data-*` attributes, of this tag and role; null — none, or several. */
+  named(data: Record<string, string>, like: Pick<SnapNode, "tag" | "role">): number | null {
+    const found = this.nodes.filter(
+      (x) => x.tag === like.tag && x.role === like.role && hasData(x, data),
+    );
+    return found.length === 1 ? (found[0] as SnapNode).i : null;
+  }
+
+  /** The `data-*` attributes only node `i` has among its like, each way to say it: one of them, else all together. */
+  namesOf(i: number): Array<Record<string, string>> {
+    const x = this.nodes[i];
+    if (!x) return [];
+    const pairs = dataNames(x);
+    const ways = pairs.map(([k, v]) => ({ [k]: v }));
+    if (pairs.length > 1) ways.push(Object.fromEntries(pairs));
+    return ways.filter((data) => this.named(data, x) === i);
+  }
+
+  /**
+   * The anchor of a step's target: `anchorOf`, and for an element found only by its place — the `data-*` attributes that
+   * name it as well. Not for ids: `anchorKey` does not read them, an item's id stays what it was.
+   */
+  targetOf(i: number): Anchor {
+    const a = this.anchorOf(i);
+    const data = a.nth === undefined ? undefined : this.namesOf(i)[0];
+    return data ? { ...a, data } : a;
+  }
+
   /** Nodes matching an anchor's own fields under `scope` (-1 — the whole page), page order. */
   private matches(a: Anchor, scope: number): number[] {
     const out: number[] = [];
@@ -189,13 +242,23 @@ export class AnchorIndex {
 
   /** The element an anchor names on this page, or null when there is none. */
   resolve(a: Anchor): { i: number; fit: AnchorFit } | null {
+    if (a.data) {
+      const data = a.data;
+      const found = this.nodes.filter(
+        (x) =>
+          (a.tag === undefined || x.tag === a.tag) &&
+          (a.role === undefined || x.role === a.role) &&
+          hasData(x, data),
+      );
+      if (found.length === 1) return { i: (found[0] as SnapNode).i, fit: "key" };
+    }
     let scope = -1;
     if (a.within) {
       const w = this.resolve(a.within);
       if (!w) return null;
       scope = w.i;
     }
-    const { within: _w, nth, ...own } = a;
+    const { within: _w, nth, data: _d, ...own } = a;
     if (!Object.values(own).some((v) => v !== undefined)) {
       return scope >= 0 ? { i: scope, fit: "path" } : null;
     }
@@ -227,19 +290,40 @@ export interface PairedPage {
  * versions (their own, or a text inside like the row's title). Structure alone can pair a new
  * «⋯» with an old status button, or the «Delete» of one row with another's; a click there would
  * change data over there. "ambiguous" — alike ones the versions cannot tell apart; null — not
- * the same control.
+ * the same control. `onePage` — the diff compared one page of both versions, not a page only one has or one drawn anew:
+ * without it nothing is «renamed» (`renamed`).
  */
 export function sameControl(
   here: PairedPage,
   there: PairedPage,
   i: number,
+  onePage: boolean,
+): Anchor | "ambiguous" | null {
+  const said = sameByPair(here, there, i, onePage);
+  if (said !== "ambiguous" && said !== null) return said;
+  // Nothing a person reads tells it apart: what the page's code calls it, when it is the only one called so in each.
+  const a = here.index.nodes[i];
+  for (const data of a ? here.index.namesOf(i) : []) {
+    const b = there.index.named(data, a as SnapNode);
+    if (b !== null) return there.index.targetOf(b);
+  }
+  return said;
+}
+
+/** `sameControl` of the pair the diff made. */
+function sameByPair(
+  here: PairedPage,
+  there: PairedPage,
+  i: number,
+  onePage: boolean,
 ): Anchor | "ambiguous" | null {
   const p = here.pairs.get(i);
   const a = here.index.nodes[i];
   const b = p === undefined ? undefined : there.index.nodes[p];
   if (p === undefined || !a || !b || a.tag !== b.tag || a.role !== b.role) return null;
   const key = TIERS.map((f) => f(a)).find((k, t) => k !== null && k === TIERS[t]?.(b));
-  if (key === undefined && wordsOf(a) !== wordsOf(b)) return null;
+  if (key === undefined && wordsOf(a) !== wordsOf(b))
+    return onePage ? renamed(here, there, i, p) : null;
   // Alike: what the shared key names; without one, the same tag and role with nothing to name.
   const alike = (x: SnapNode) =>
     key !== undefined
@@ -257,7 +341,39 @@ export function sameControl(
     if (![...theirs.index.uniqueUnder(pair)].some((k) => named.has(k)))
       return samePlace(here, there, i, alike);
   }
-  return there.index.anchorOf(p);
+  return there.index.targetOf(p);
+}
+
+/**
+ * A control the diff paired whose words changed and nothing else names: «Edit» → «Edit
+ * user», «Cancel» → «Keep it» — the list itself calls them one changed element, and a path to a deeper change goes through it.
+ * Pressed only when each side's words are its own on its page (no alike control a pair by place could confuse — a «Delete»
+ * in every row stays unpressed) and no testid, id or name says they are two elements. Only on one page of both versions:
+ * where the branch's page is new, base's is its «not found», and the list names no changed element — «Back to project» paired
+ * by place with the «Back to projects» of a 404 sent base to another address and parted the versions.
+ */
+function renamed(here: PairedPage, there: PairedPage, i: number, p: number): Anchor | null {
+  const a = here.index.nodes[i];
+  const b = there.index.nodes[p];
+  if (!a || !b || wordsOf(a) === null || wordsOf(b) === null) return null;
+  // A form's submit keeps its own, stricter rule (`sameSubmit`: one submit, the same form; the agent looks again).
+  if (submits(here, a) || submits(there, b)) return null;
+  if (IDENTITY.some((f) => f(a) !== null && f(b) !== null && f(a) !== f(b))) return null;
+  const own = (page: PairedPage, x: SnapNode) =>
+    page.index.nodes.filter(
+      (y) => y.tag === x.tag && y.role === x.role && wordsOf(y) === wordsOf(x),
+    ).length === 1;
+  return own(here, a) && own(there, b) ? there.index.anchorOf(p) : null;
+}
+
+/** A control that submits its form: `<input type=submit|image>`, a `<button>` of a form whose type is submit (or none). */
+function submits(page: PairedPage, x: SnapNode): boolean {
+  const type = (x.attrs.type ?? "").toLowerCase();
+  if (x.tag === "input") return type === "submit" || type === "image";
+  if (x.tag !== "button" || (type !== "" && type !== "submit")) return false;
+  for (let k = x.parent; k >= 0; k = page.index.nodes[k]?.parent ?? -1)
+    if (page.index.nodes[k]?.tag === "form") return true;
+  return false;
 }
 
 /** What a row says: the tag, text and label of everything in it, in document order. */
@@ -290,7 +406,7 @@ function samePlace(
     const b = theirs[j];
     if (!a || !b || rowSaid(here, a.i, alike) !== rowSaid(there, b.i, alike)) return "ambiguous";
   }
-  return there.index.anchorOf(target.i);
+  return there.index.targetOf(target.i);
 }
 
 export function anchorOf(nodes: SnapNode[], i: number): Anchor {
@@ -329,5 +445,7 @@ export function anchorName(a: Anchor): string {
   if (a.testid) return `[data-testid=${a.testid}]`;
   if (a.name) return `${a.tag ?? ""}[name=${a.name}]`;
   if (a.id) return `#${a.id}`;
+  const [named] = Object.entries(a.data ?? {});
+  if (named) return `${a.tag ?? a.role ?? "element"} (${clip(named[1])})`;
   return a.tag ?? a.role ?? "element";
 }

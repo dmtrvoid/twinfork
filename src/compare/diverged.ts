@@ -1,5 +1,5 @@
-// The versions are diverged: a mirrored click did something in one of them and nothing in the other, or could not be
-// repeated there at all. From then on the two frames show
+// The versions are diverged: a mirrored click or input (a value or keys typed, a key pressed) did something in one of
+// them and nothing in the other, or could not be repeated there at all. From then on the two frames show
 // different states — a front-end app keeps its input in memory, no request carries it — and what the list finds
 // compares them: consequences, not changes of the branch. A new entry is held back: not counted, not accepted, not
 // sent to the review; the panel shows them as one group under the card. An entry the list had before that now reads
@@ -24,7 +24,7 @@ import type { InputDiff } from "./inputs.js";
 import { type Entry, isElement } from "./list.js";
 import type { Diverged } from "./mirroring.js";
 import { stableKey } from "./review-sync.js";
-import { describeStep } from "./steps.js";
+import { describeStep, isInput } from "./steps.js";
 
 /** What the screen says of the versions being diverged. */
 export interface DivergedView {
@@ -38,6 +38,8 @@ export interface DivergedView {
   acted: Side;
   /** The version it did nothing in. */
   idle: Side;
+  /** `step`: it was input — a value or keys typed, a key pressed — not a click: «type it», not «click the same place». */
+  typing?: true;
   /** `step`: the idle version has no such element — the click was on something new in `acted` (`Diverged.missing`). */
   missing?: true;
   /** `step`: why the idle version did not repeat the click at all (`Diverged.unrepeated`); absent — it did and nothing came. */
@@ -80,6 +82,9 @@ export interface DivergedCheck {
   empty: boolean;
 }
 
+/** A report of a step — what the person did, never what a click did: known to a parting whenever it was found. */
+const isReport = (e: Entry): boolean => e.kind === "diverged" || e.kind === "unrepeated";
+
 /** Rows of the consequences named in the view. */
 const WHAT_MAX = 3;
 
@@ -119,6 +124,12 @@ export class DivergedVersions {
   private known = new Map<string, { key: string; entry: Entry }>();
   /** The versions that loaded a new document since: both — their in-memory state starts over. */
   private loaded = new Set<Side>();
+  /**
+   * The list as it read at the leader's latest early word of a step, by its `t0`: what a parting at that step knows. It may
+   * be said late — a click held for proof (no-effect.ts) is said once its page is in, or at the person's next step — and by
+   * then the list has what the click did («aria-hidden» on 17 elements of a popup opened in one version, counted).
+   */
+  private told: { t0: number; entries: readonly Entry[] } | null = null;
 
   get active(): boolean {
     return this.now !== null;
@@ -140,12 +151,26 @@ export class DivergedVersions {
     return this.now?.aligning ? this.now.idle : null;
   }
 
+  /** The leader told a step at its event (`t0`): the list as it reads now is what a parting at it knows. */
+  mark(t0: number, entries: readonly Entry[]) {
+    if (!this.now) this.told = { t0, entries: [...entries] };
+  }
+
   /**
-   * The versions diverged at `a`; `entries` — what the list has now; `item` — the uid of the step's own item, null — none.
-   * Apart already — the first step stays.
+   * The versions diverged at `a`; `entries` — what the list has now; `item` — the uid of the step's own item, null — none;
+   * `t0` — when the leader began the step. Told at its event (`mark`), the parting knows the list as it read then and the
+   * reports of the step (its own item, «did not repeat»): what came after is the click's. Apart already — the first step stays.
    */
-  start(a: Diverged, entries: readonly Entry[], item: string | null = null, check?: DivergedCheck) {
+  start(
+    a: Diverged,
+    entries: readonly Entry[],
+    item: string | null = null,
+    check?: DivergedCheck,
+    t0?: number,
+  ) {
     if (this.now) return;
+    const told = t0 !== undefined && this.told?.t0 === t0 ? this.told.entries : null;
+    this.told = null;
     const step = describeStep(a.step.step);
     this.begin(
       {
@@ -154,11 +179,12 @@ export class DivergedVersions {
         step,
         acted: a.acted,
         idle: a.idle,
+        ...(isInput(a.step.step) ? { typing: true as const } : {}),
         ...(a.missing ? { missing: true as const } : {}),
         ...(a.unrepeated ? { unrepeated: a.unrepeated } : {}),
         ...(check ? { check } : {}),
       },
-      entries,
+      told ? [...told, ...entries.filter(isReport)] : entries,
       null,
       item,
     );
@@ -279,6 +305,19 @@ export class DivergedVersions {
   }
 
   /**
+   * The known entries that read otherwise since the parting, as they read then: when it is over, their new reading goes with
+   * the rest of its consequences (chapter 33: the draft locked in base, then typed in the branch — after «reload both» its item
+   * kept the typing's text and held the merge as an earlier state).
+   */
+  readBack(entries: readonly Entry[]): Entry[] {
+    if (!this.now) return [];
+    return entries.flatMap((e) => {
+      const was = this.known.get(e.uid);
+      return was && was.key !== readingOf(e) ? [asItWas(was.entry)] : [];
+    });
+  }
+
+  /**
    * It is over (aligned, reloaded, a new screen): the uids of the new entries found since, for the list to drop. When the
    * step has an item, they stay with it, as they were seen (`round` — the review's). The end of an expected click drops
    * nothing: its effect is items.
@@ -320,6 +359,7 @@ export class DivergedVersions {
   forget() {
     this.end([]);
     this.kept = [];
+    this.told = null;
   }
 }
 

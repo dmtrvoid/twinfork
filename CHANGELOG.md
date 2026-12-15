@@ -1,9 +1,43 @@
 # Changelog
 
 All notable changes to Twinfork are listed here. Pre-release versions are named exactly
-(`npx twinfork@0.1.0-beta.2`); a range such as `^0.1.0` does not pick them.
+(`npx twinfork@0.1.0-beta.3`); a range such as `^0.1.0` does not pick them.
 
 ## Unreleased
+
+## 0.1.0-beta.3 — 2026-12-15
+
+### Changed
+
+- **If a script merges with `twinfork merge`, expect more refusals: decide in the portal first, or pass `--force`.** Files
+  accepted without viewing, and changed lines a preview cannot prove (touch, a phone, another browser, a timer), now hold
+  the merge. The portal names them, and “Merge anyway” stays grey until you tick “I checked these N myself”. “Ready to
+  merge” now means the same in the panel, the merge dialog, the list of reviews, `twinfork status` and the merge itself.
+- Colours and fonts are compared: an element whose own text colour, background, border or font changed is an item, with a
+  dot of the old colour and one of the new. Before, a restyled page could say “Nothing differs on this page”.
+- The selected item is easier to find and judge: everything round it is dimmed, the lens opens where the element stands
+  and fits its size, “Comment” opens inside the item's card, and the toolbar says its icons in words.
+
+### Added
+
+- Twinfork leads you to the change. When the open page has no difference, the middle of the screen says so and offers the
+  pages that have one. A scenario the agent left in `.twinfork/scenarios/` plays by itself when the review opens. An item
+  in a closed tab, a dialog or a popover opens it in both versions when you pick it, and a change only a state shows
+  (hover, enabled, dark) opens in the lens in that state.
+- Both versions follow more of what you do: typing, an editor's shortcuts and the page's own keys now repeat as clicks do.
+  Zoom them together (25–400 %, ⌘ + / ⌘ −, pinch), pick the window the site sees — a laptop, a desktop, a phone, a tablet
+  or your own size — and reload both with ↻.
+- `npx twinfork update` installs the latest version; Twinfork looks for one once a day (`TWINFORK_NO_UPDATE_CHECK=1` turns
+  that off). “Start over…” begins a review again, databases included. When a version does not come up, or its first page
+  fails, the screen has a ready message for the agent.
+
+### Fixed
+
+- More apps can be reviewed: with a Service Worker, a strict Content-Security-Policy (nonce), SvelteKit, Vue Router and
+  Nuxt, a sign-in form the server takes by POST or with a password alone, and a request that stays open (a chat, a game).
+- Fewer false differences: a renamed heading is one item, not the block under it removed and added; values the server
+  makes anew, session tokens and render times are set aside; and clicks on icon buttons, Radix tabs, comboboxes and
+  renamed buttons repeat in the other version instead of parting the two.
 
 ## 0.1.0-beta.2 — 2026-12-09
 

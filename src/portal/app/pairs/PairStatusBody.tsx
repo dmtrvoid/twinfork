@@ -19,7 +19,9 @@ import type { Pair } from "../../../types.js";
 import { LimitDialog } from "../branches/LimitDialog";
 import { useStartReview } from "../branches/start";
 import { Link, navigate } from "../router";
+import { AgentMessage } from "./AgentMessage";
 import { ActionError, pairScope } from "./action-errors";
+import { agentMessage } from "./agent-message.js";
 import {
   currentStep,
   dur,
@@ -116,10 +118,13 @@ function FollowSwitch({ pair: p }: { pair: Pair }) {
 function Head({
   pair: p,
   busy,
+  quiet,
   onAct,
 }: {
   pair: Pair;
   busy: boolean;
+  /** The message for the agent is the way on: «Open review» steps back. */
+  quiet: boolean;
   onAct: (what: "stop" | "delete") => void;
 }) {
   // «Start environments» is a start like «Start review»: over the limit it asks first.
@@ -159,7 +164,7 @@ function Head({
         )}
         <ReviewMenu branch={p.branch} disabled={busy} onDelete={() => onAct("delete")} />
         {p.status === "ready" && (
-          <Button variant="pri" size="24" asChild>
+          <Button variant={quiet ? "soft" : "pri"} size="24" asChild>
             <Link href={`/pair/${p.hash}/compare`}>{STATUS_WORD.openReview}</Link>
           </Button>
         )}
@@ -230,6 +235,8 @@ function Status({ pair: p }: { pair: Pair }) {
   const ready = p.status === "ready";
   const failing = { base: p.sides.base.failing, branch: p.sides.branch.failing };
   const failingHead = ready ? failingTitle(failing) : null;
+  // An older commit's screen sends nothing: the review takes words for the latest commit only.
+  const message = p.older ? null : agentMessage(p, (id) => STEP_NAMES[id]);
 
   const steps = (
     <Sides>
@@ -241,6 +248,7 @@ function Status({ pair: p }: { pair: Pair }) {
           now={now}
           open={open}
           onOpen={(key) => setOpenKey(open === key ? "" : key)}
+          quiet={message !== null}
           onRetry={() => setOpenKey("")}
         />
       ))}
@@ -253,7 +261,7 @@ function Status({ pair: p }: { pair: Pair }) {
       data-state={p.status}
       className="@container flex min-h-0 flex-1 flex-col"
     >
-      <Head pair={p} busy={busy} onAct={act} />
+      <Head pair={p} busy={busy} quiet={message !== null} onAct={act} />
       <div className="min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto flex w-full max-w-185 flex-col gap-3 px-4 py-4">
           <Title pair={p} elapsed={elapsed} />
@@ -265,6 +273,7 @@ function Status({ pair: p }: { pair: Pair }) {
                 {SIDE_NAMES[failed.side]} · {STEP_NAMES[failed.id]}:
               </b>{" "}
               {failed.error || "step failed"}
+              {message && <AgentMessage key={message} hash={p.hash} message={message} />}
             </Plaque>
           )}
           {p.follow && (
@@ -284,6 +293,7 @@ function Status({ pair: p }: { pair: Pair }) {
                 ))}
                 <p className="mt-1">{FAILING_TAIL}</p>
               </div>
+              {message && <AgentMessage key={message} hash={p.hash} message={message} />}
             </Plaque>
           )}
           {ready && !failingHead && (

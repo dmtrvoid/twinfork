@@ -42,6 +42,8 @@ export interface RequestPair {
   ask: Ask;
   /** What was asked differently: «status» (absent → approved), «body.amount» … */
   asked: ValuePair[];
+  /** What was asked differently at a field a person marked «always differs»: no difference of the versions. */
+  sentNoise: ValuePair[];
   /** How the answers compare (`Answer`); whether they are of one window — `again`. */
   answer: Answer;
   /** Values of the answer that differ (shared structure only), places of noise left out. */
@@ -56,6 +58,8 @@ export interface RequestPair {
    * itself — no evidence of either version, compared apart.
    */
   noisy: NoisyLeaf[];
+  /** Places a person chose «Compare it» for (`NoisePlace.compare`): never said to be made anew by the server. */
+  compared?: string[];
   /**
    * Why an answer was not read (`answer` is "unread"): one version's answer had a body Twinfork
    * did not read, the branch's reason first; null — both were read (or both empty).
@@ -75,15 +79,39 @@ export interface RequestPair {
 }
 
 /** A value that differs at a place of noise: the place and what base said there twice, if known. */
-export type NoisyLeaf = Leaf & Omit<NoisePlace, "place"> & { place: string };
+export type NoisyLeaf = Leaf &
+  Omit<NoisePlace, "place"> & {
+    place: string;
+    /** Not base's noise: the server made the value anew (src/data/server-made.ts). */
+    minted?: true;
+  };
 
-/** The places of noise of a pair: what either version's fact carries, the one place once. */
-function noiseOf(b: RequestFact, r: RequestFact): Map<string, NoisePlace> {
-  const out = new Map<string, NoisePlace>();
+/**
+ * A value a request sent as the marks of noise name it, apart from a place of its answer: «request: body.aid»,
+ * «request: t» — list indexes out, as in an answer's place (`placeOf`).
+ */
+const SENT = "request: ";
+export const sentField = (what: string): string => SENT + placeOf(what);
+
+/**
+ * The places of noise of a pair: what either version's fact carries, the one place once. A place only a person's
+ * «Compare it» names is no noise: it is compared (`compared`).
+ */
+function noiseOf(
+  b: RequestFact,
+  r: RequestFact,
+): { noise: Map<string, NoisePlace>; compared: string[] } {
+  const all = new Map<string, NoisePlace>();
   for (const p of [...(b.noise ?? []), ...(r.noise ?? [])]) {
-    out.set(p.place, { ...out.get(p.place), ...p });
+    all.set(p.place, { ...all.get(p.place), ...p });
   }
-  return out;
+  const noise = new Map<string, NoisePlace>();
+  const compared: string[] = [];
+  for (const [place, { compare, ...rest }] of all) {
+    if (compare) compared.push(place);
+    if (rest.marked || rest.seen !== undefined || !compare) noise.set(place, rest);
+  }
+  return { noise, compared };
 }
 
 /** A pair as the root names it: «GET /api/projects/:id». */
@@ -176,6 +204,80 @@ export function pairFacts(
   page: string,
   actions: Partial<Record<Side, readonly number[]>> = {},
 ): RequestPair[] {
+  const pairs = pairedOnce(base, branch, page, actions);
+  const carried = carriedBy(pairs);
+  return carried.size ? pairedOnce(base, branch, page, actions, carried) : pairs;
+}
+
+/** A value short enough to stand somewhere by chance is not followed from a marked field to other requests. */
+const CARRIED_MIN = 4;
+
+/**
+ * The values each version got or made up at a field a person marked «always differs» — the branch's → base's. The same
+ * value in another request or answer of the page (a room's code the server gave, asked for by the next request) is that
+ * field's, not a difference of its own.
+ */
+function carriedBy(pairs: readonly RequestPair[]): Map<string, string> {
+  const out = new Map<string, string>();
+  const add = (base: Json, branch: Json) => {
+    if (typeof base !== "string" || typeof branch !== "string" || base === branch) return;
+    if (Math.min(base.length, branch.length) >= CARRIED_MIN) out.set(branch, base);
+  };
+  for (const p of pairs) {
+    for (const l of p.noisy) if (l.marked) add(l.base, l.branch);
+    for (const a of p.sentNoise) add(unquoted(a.base), unquoted(a.branch));
+  }
+  return out;
+}
+
+/** A value of a body as `askedDiff` writes it (JSON), read back; a parameter — as it is. */
+const unquoted = (s: string): string => (/^".*"$/.test(s) ? (JSON.parse(s) as string) : s);
+
+/** The text with the branch's carried values as base's. */
+function asBase(s: string, carried: ReadonlyMap<string, string>): string {
+  let out = s;
+  for (const [branch, base] of carried) out = out.replaceAll(branch, base);
+  return out;
+}
+
+const valueAsBase = (v: Json, carried: ReadonlyMap<string, string>): Json =>
+  typeof v === "string"
+    ? asBase(v, carried)
+    : Array.isArray(v)
+      ? v.map((x) => valueAsBase(x, carried))
+      : v && typeof v === "object"
+        ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, valueAsBase(x, carried)]))
+        : v;
+
+/** What the pair asked differently, the fields marked «always differs» apart; `r` — with base's carried values. */
+function askedApart(b: RequestFact, r: RequestFact): { asked: ValuePair[]; noise: ValuePair[] } {
+  if (sameAsk(b, r)) return { asked: [], noise: [] };
+  const quiet = noiseOf(b, r).noise;
+  const asked: ValuePair[] = [];
+  const noise: ValuePair[] = [];
+  for (const a of askedDiff(b, r)) {
+    const both = a.base !== ABSENT && a.branch !== ABSENT;
+    (both && quiet.get(sentField(a.what))?.marked ? noise : asked).push(a);
+  }
+  return { asked, noise };
+}
+
+function pairedOnce(
+  base: RequestFact[],
+  branch: RequestFact[],
+  page: string,
+  actions: Partial<Record<Side, readonly number[]>>,
+  carried: ReadonlyMap<string, string> = new Map(),
+): RequestPair[] {
+  /** The branch's request as base would have asked it. */
+  const read = (r: RequestFact): RequestFact =>
+    carried.size
+      ? {
+          ...r,
+          query: asBase(r.query, carried),
+          ...(r.body ? { body: asBase(r.body, carried) } : {}),
+        }
+      : r;
   const out: RequestPair[] = [];
   for (const g of pairRequests(latest(base), latest(branch))) {
     const bs = [...g.base].sort((x, y) => y.t0 - x.t0);
@@ -188,6 +290,10 @@ export function pairFacts(
     for (const twin of [
       (b: RequestFact, r: RequestFact) => b.path === r.path && sameAsk(b, r),
       sameAsk,
+      // Asked alike but for a field a person marked «always differs».
+      (b: RequestFact, r: RequestFact) =>
+        (carried.size > 0 || !!b.noise?.some((n) => n.place.startsWith(SENT))) &&
+        !askedApart(b, read(r)).asked.length,
     ]) {
       unmatched = unmatched.filter((b) => {
         const i = left.findIndex((r) => twin(b, r));
@@ -202,15 +308,16 @@ export function pairFacts(
       // A write sent a different number of times (a double submit): «Writes» says it («requests: 1 → 2»), and the
       // latest answers are of different sendings — the second's id is one further, not computed differently.
       if (b.sent && r.sent && b.sent !== r.sent) continue;
-      const same = sameAsk(b, r);
+      const { asked, noise: sentNoise } = askedApart(b, read(r));
       const [wb, wr] = [windowOf(actions.base, b.t0), windowOf(actions.branch, r.t0)];
       const unread = r.noValue ?? b.noValue ?? null;
       // Places of noise: the answers are compared without them, their differing values kept apart.
-      const noise = noiseOf(b, r);
+      const { noise, compared } = noiseOf(b, r);
       const quiet = new Set(noise.keys());
-      const [bv, rv] = [b.value, r.value].map((v) =>
+      const [bv, own] = [b.value, r.value].map((v) =>
         v === undefined ? undefined : withoutValueNoise(v, quiet),
       );
+      const rv = own === undefined || !carried.size ? own : valueAsBase(own, carried);
       const sameAnswer = empty(b) && empty(r) ? b.status === r.status : sameValue(bv, rv);
       const cut = [bv, rv].some((v) => v !== undefined && isCut(v));
       const rows = [bv, rv]
@@ -229,12 +336,14 @@ export function pairFacts(
         resource: resourceOf(template),
         base: b,
         branch: r,
-        ask: same ? "same" : "differs",
-        asked: same ? [] : askedDiff(b, r),
+        ask: asked.length ? "differs" : "same",
+        asked,
+        sentNoise,
         answer: unread ? "unread" : !sameAnswer ? "differs" : cut ? "cut" : "same",
         answered: bv !== undefined && rv !== undefined ? leafPairs(bv, rv) : [],
         request: `${g.method} ${g.template}`,
         noisy,
+        ...(compared.length ? { compared } : {}),
         unread,
         again: wb > wr ? "base" : wr > wb ? "branch" : null,
         ...(rows ? { cutRows: rows } : {}),

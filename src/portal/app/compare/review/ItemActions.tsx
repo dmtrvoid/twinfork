@@ -113,8 +113,8 @@ export { POINTED };
 
 /**
  * «Accept» — or, once accepted, «Undo accept». `label` and `outline` for a task («Accept anyway», soft); `kbd`: the
- * key in quiet mono (hidden from the name, said by `aria-keyshortcuts`); `className`: the place's own (the bar's);
- * `name`: the button's name when its look is a sign («✓» on a narrow bar). Every accept button has `data-decision="accept"`.
+ * key in quiet mono (hidden from the name, said by `aria-keyshortcuts`); `className`: the place's own (the bar's).
+ * Every accept button has `data-decision="accept"`.
  */
 export function AcceptButton({
   id,
@@ -122,7 +122,6 @@ export function AcceptButton({
   say,
   busy,
   label = "✓ Accept",
-  name,
   outline = false,
   kbd = false,
   className,
@@ -132,7 +131,6 @@ export function AcceptButton({
   say: ReturnType<typeof useSay>["say"];
   busy: boolean;
   label?: string;
-  name?: string;
   outline?: boolean;
   kbd?: boolean;
   className?: string;
@@ -175,7 +173,6 @@ export function AcceptButton({
         data-decision="accept"
         {...decides(`accept:${id}`)}
         data-pointed={pointed || undefined}
-        aria-label={name}
         aria-keyshortcuts={kbd ? capOf("accept") : undefined}
         onClick={() => askCritical(id)}
       >
@@ -199,7 +196,6 @@ export function AcceptButton({
         data-decision="accept"
         {...decides(`accept:${id}`)}
         data-pointed={pointed || undefined}
-        aria-label={name}
         aria-keyshortcuts={kbd ? capOf("accept") : undefined}
         // A click (not Enter on the focused button) counts toward the hint and may be the one it stops.
         onClick={(e) =>
@@ -274,7 +270,6 @@ export function RowActions({
   pages = 1,
   nothing = false,
   accept,
-  sign = false,
   comment,
   onComment,
 }: {
@@ -286,10 +281,8 @@ export function RowActions({
   pages?: number;
   /** A task with nothing changed at its element. */
   nothing?: boolean;
-  /** The place's own words: a task's, a narrow bar's sign. */
+  /** The place's own words: a task's. */
   accept?: string;
-  /** The accept says only a sign («✓» on a narrow bar): the button keeps its name — what it accepts, on how many pages. */
-  sign?: boolean;
   comment?: string;
   onComment: () => void;
 }) {
@@ -305,7 +298,6 @@ export function RowActions({
       say={say}
       busy={busy}
       label={accept ?? (pages > 1 ? ONE_CHANGE.acceptAll(pages) : "✓ Accept")}
-      name={sign ? (pages > 1 ? ONE_CHANGE.acceptAllName(pages) : "Accept") : undefined}
       outline={nothing}
       kbd
     />

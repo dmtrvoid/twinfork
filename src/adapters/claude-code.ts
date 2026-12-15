@@ -7,6 +7,8 @@ import { existsSync, readFileSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
+import { UPDATE } from "../text/update-words.js";
+import { updateAvailable } from "../update/check.js";
 import { packageVersion } from "../version.js";
 import { openSessions, resumableSession } from "./claude-code-resume.js";
 import {
@@ -119,7 +121,8 @@ const watchCommand = (sessionId: string) =>
 export const SCENARIO_ASK = [
   "If an edit of this commit shows only after an action (a dialog, a tab, a form step, typing) and `.twinfork/scenarios/`",
   'has no scenario that reaches it, first write one per such edit (`"source": "agent"`, the scenario format of the review',
-  "block) and commit it: the person opens the change in one click, and a scenario that reaches no change is said as such.",
+  "block) and commit it: the review plays it by itself when it opens and stands on its last step — end it on the edit;",
+  "a scenario that reaches no change is said as such.",
 ].join("\n");
 
 /**
@@ -266,9 +269,24 @@ export async function sessionStart(stdin: string, ctx: AdapterContext): Promise<
       await endedAt(ctx, cwd, sessionId, null);
       await told(ctx, cwd, sessionId);
     }
+    const context = [guide, await updateParagraph()].filter(Boolean).join("\n\n");
     return JSON.stringify({
-      hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: guide },
+      hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: context },
     });
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * A newer Twinfork than this one, as a paragraph for the agent to put to the person; empty when there is none.
+ * The hook reads the day's cache and never waits for the network (`updateAvailable` in the background).
+ */
+async function updateParagraph(): Promise<string> {
+  try {
+    const installed = packageVersion();
+    const latest = await updateAvailable({ installed, background: true });
+    return latest ? UPDATE.forAgent(installed, latest) : "";
   } catch {
     return "";
   }

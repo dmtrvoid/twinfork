@@ -26,7 +26,7 @@ export interface ReviewStatus {
   objections: number;
   /** Accepted items the going round has not seen (`Readiness.recheck`): each holds the merge. */
   recheck: number;
-  /** A merge without --force would go (src/review/checked.ts `readyToMerge`, review/reviewed-code.ts). */
+  /** A merge without --force would go (src/review/readiness.ts, review/reviewed-code.ts). */
   ready: boolean;
   /**
    * The word of what a merge would answer instead — «merged», «commit first», «stopped»

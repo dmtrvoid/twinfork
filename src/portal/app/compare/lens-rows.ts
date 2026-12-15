@@ -235,8 +235,19 @@ export function absentWord(
   rect: object | null,
   undrawn = false,
 ): string | null {
-  if (rect) return null;
+  return rect ? null : lackWord(entry, side, undrawn);
+}
+
+/** Why `side` has no such element to show: said in an empty crop, or over the place the element has in the other version. */
+export function lackWord(
+  entry: Pick<ElementEntry, "kind"> | undefined,
+  side: "base" | "branch",
+  undrawn = false,
+  place = false,
+): string {
   // The page has the element but does not draw it here (no box): not «not in this version».
   if (undrawn) return LENS_WORDS.notShown[side];
-  return entry && NOT_IN[entry.kind] === side ? LENS_WORDS.notIn[side] : LENS_WORDS.absent;
+  if (!entry || NOT_IN[entry.kind] !== side) return LENS_WORDS.absent;
+  // Over the place it has in the other version: what is seen there is dimmed and not the element.
+  return place ? LENS_WORDS.placeOf[side] : LENS_WORDS.notIn[side];
 }

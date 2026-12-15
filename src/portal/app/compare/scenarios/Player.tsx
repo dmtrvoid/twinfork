@@ -37,6 +37,7 @@ import {
   type StepKind,
   trackOf,
 } from "./track";
+import { useWalking } from "./useAgentAutoplay";
 
 const ICON: Record<StepKind, LucideIcon> = {
   login: LogIn,
@@ -164,6 +165,8 @@ export function Player({ at }: { at: PlayerSide }) {
   const { actions } = useCompare();
   const side = usePlayerSide();
   const played = usePlayed();
+  // The agent's scenario walked by the screen itself: its plate over the canvas speaks while it plays.
+  const quiet = useWalking();
   // Put away by ✕ (or by itself after a pass): the key of that run.
   const [gone, setGone] = useState<string | null>(null);
   const status = played?.run.status;
@@ -177,7 +180,7 @@ export function Player({ at }: { at: PlayerSide }) {
     return () => window.clearTimeout(t);
   }, [passed, key]);
 
-  if (at !== side || !played || !status || (!live && gone === key)) return null;
+  if (at !== side || !played || !status || quiet || (!live && gone === key)) return null;
   const { item, login, Q } = played;
   const segs = trackOf(item, status, login);
   const now = nowOf(item, status, live ? undefined : verdict);

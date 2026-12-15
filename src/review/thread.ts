@@ -1,18 +1,8 @@
-// What a review item's thread means: the verdict, the agent's debt, readiness, two threads as one. Pure: the
+// What a review item's thread means: the verdict, the agent's debt, two threads as one. Pure: the
 // store, the routes, `feedback.md` and `twinfork reply` all read a conversation the same way. Two copies of a review
 // become one in review/join.ts (`mergeReviews`): joining a copy joins its items too.
 
-import { roundCompared } from "./checked.js";
-import {
-  countsItem,
-  fileWaitOf,
-  leftWithoutVerdict,
-  noFileWaits,
-  partPagesOf,
-  rootsOf,
-  seenOnPage,
-} from "./counting.js";
-import { countDecisions, entriesOf, type HeldItem, stepCausesOf } from "./decisions.js";
+import { countsItem, seenOnPage } from "./counting.js";
 import { acceptHolds, type Part, partsOf } from "./signature.js";
 import type {
   AgentReply,
@@ -25,7 +15,6 @@ import type {
   PersonObjection,
   PersonRemark,
   PersonVerdict,
-  Readiness,
   ReviewFile,
   ReviewItem,
   Verdict,
@@ -415,87 +404,6 @@ function seenRound(item: ReviewItem): number {
   const on = "on" in item.subject ? item.subject.on : undefined;
   if (!on || on.length < 2) return item.seenIn;
   return Math.min(...on.map((p) => p.seenIn ?? item.seenIn));
-}
-
-/**
- * Ready to merge: every counted item is accepted, no objection to an Effect is open (an accepted
- * root with one is still open) and none accepted earlier waits to be seen in this round
- * (`recheck`). A review whose last round was never compared is not ready (`roundCompared`); a compared
- * round with no items is.
- */
-export function readiness(review: ReviewFile): Readiness {
-  const round = roundOf(review);
-  const roots = rootsOf(review.items, round);
-  const counted = review.items.filter((i) => counts(i, roots.ids, roots.files));
-  // A step done in one version stands under its element and is decided with it (step-cause.ts): the panel draws it inside the
-  // element's card, never as a row. One nobody said a word on follows the element — a step that came to stand under an
-  // accepted element after the accept was never taken by it, and no screen could take it.
-  const entries = entriesOf(review.items);
-  const causes = stepCausesOf(entries);
-  const byId = new Map(counted.map((i) => [i.id, i]));
-  const followsElement = (i: ReviewItem): boolean => {
-    const cause = causes.get(i.id);
-    const element = cause === undefined ? undefined : byId.get(cause);
-    return (
-      !!element &&
-      verdictOf(i) === "unseen" &&
-      openObjections(i).length === 0 &&
-      verdictOf(element) === "accepted" &&
-      openObjections(element).length === 0
-    );
-  };
-  const accepted = counted.filter((i) => verdictOf(i) === "accepted" || followsElement(i)).length;
-  const held = new Map<string, HeldItem>();
-  let objections = 0;
-  const open: string[] = [];
-  const recheck: string[] = [];
-  const files = { total: 0, accepted: 0, byWait: noFileWaits(), unshownLines: 0 };
-  const partPages = new Set<string>();
-  for (const i of counted) {
-    if (i.subject.kind === "file") {
-      files.total++;
-      const wait = fileWaitOf(i.subject, i.subject.path, roots.files, roots.same);
-      if (verdictOf(i) === "accepted") files.accepted++;
-      else if (wait) {
-        files.byWait[wait]++;
-        if (wait === "unshown")
-          for (const r of i.subject.unshown ?? []) files.unshownLines += r.end - r.line + 1;
-        if (wait === "in-part") for (const p of partPagesOf(i.subject)) partPages.add(p);
-      }
-    }
-    const objected = openObjections(i).length;
-    objections += objected;
-    const follows = followsElement(i);
-    const isOpen = !follows && (objected > 0 || verdictOf(i) !== "accepted");
-    const rechecked = !isOpen && uncheckedIn(i, round);
-    if (isOpen) open.push(i.id);
-    else if (rechecked) recheck.push(i.id);
-    held.set(i.id, {
-      accepted: follows || verdictOf(i) === "accepted",
-      open: isOpen,
-      recheck: rechecked,
-      // «Earlier states» shows no row for a step under an element: it is not «left without a verdict» there.
-      quiet: leftWithoutVerdict(i) && !causes.has(i.id),
-    });
-  }
-  // A comment on the whole branch made this round
-  // holds the branch as a comment on an item does — sent or not, it asks the agent for a commit; the next round frees it. A
-  // question does not: the agent answers it in words, no round comes, and nothing on screen could free it.
-  const notes = liveNotes(review.branchNotes, round).filter((n) => !isQuestion(n)).length;
-  return {
-    // The round's files are in the review only once its map was computed (review/checked.ts).
-    ready: roundCompared(review) && open.length === 0 && recheck.length === 0 && notes === 0,
-    accepted,
-    total: counted.length,
-    open,
-    objections,
-    recheck,
-    notes,
-    files: { ...files, partPages: partPages.size },
-    earlier: counted.filter((i) => leftWithoutVerdict(i) && !causes.has(i.id)).length,
-    // The same review in decisions — a group is one; the list is read from the review's own subjects.
-    decisions: countDecisions(entries, held),
-  };
 }
 
 const byTime = (a: Message, b: Message) =>

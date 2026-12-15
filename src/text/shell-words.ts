@@ -105,6 +105,17 @@ export const STATUS_WORD = {
   /** The review's newest commit was not taken up: the keeper's reason, then what happens. */
   followed: (reason: string) =>
     `${reason.replace(/\.$/, "")}. The review stays on the previous commit; it retries at the next branch check.`,
+  /** Under a failed step or a failing page: the message with what Twinfork knows, and the two ways it goes to the agent. */
+  agent: {
+    send: "Send back to agent",
+    sending: "Sending…",
+    sent: "Sent to the agent",
+    copy: "Copy message",
+    copied: "Copied",
+    whole: "Show the whole message",
+    less: "Show less",
+    failed: "Send back failed",
+  },
   tabs: { versions: "URLs", steps: "Steps", logs: "Logs" },
   logsLoading: "loading…",
   logsEmpty: "log is empty",

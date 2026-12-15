@@ -3,8 +3,8 @@
 The whole of what the [README](../README.md) only outlines: installation in detail, every step of a review, the review screen, the commands, `config.yml`, tasks from other tools and the agents.
 
 ## Requirements and installation
-Two ways to install: **from npm** (the main one) — `npm install -g twinfork@0.1.0-beta.2`, or without
-installing, `npx twinfork@0.1.0-beta.2`; **from a clone** (for development) — see “Development” in the [README](../README.md#development)
+Two ways to install: **from npm** (the main one) — `npm install -g twinfork@0.1.0-beta.3`, or without
+installing, `npx twinfork@0.1.0-beta.3`; **from a clone** (for development) — see “Development” in the [README](../README.md#development)
 (`npm ci`, `npm run build`, `npm link`).
 
 - macOS, Node 22+ and git. macOS is the only platform the first version is built and checked on.
@@ -16,7 +16,7 @@ installing, `npx twinfork@0.1.0-beta.2`; **from a clone** (for development) — 
 
 The commands below write `npx twinfork`. After a global install or `npm link` that finds the installed
 copy (and the Claude Code hooks need such an install: they call `npx --no-install twinfork`). Without
-one, name the version, as above: `npx twinfork@0.1.0-beta.2`. A pre-release version is not picked by a
+one, name the version, as above: `npx twinfork@0.1.0-beta.3`. A pre-release version is not picked by a
 range such as `twinfork@^0.1.0`; the exact version always is.
 
 ```bash
@@ -77,8 +77,11 @@ overwrites it and keeps the old one as `config.yml.bak` (the next overwrite keep
    is made of, its size and place: “↔ Heading “Timetable”
    resized · 960 → 193 px wide” — a side changed by a quarter and 16 px; “→ Text “…” moved · right of the
    heading” — its place in its parent changed by 16 px. What only followed a neighbour or its parent gives no
-   item: all that went down under a block that grew, what narrowed inside a narrower panel. A colour or a
-   font that resizes and moves nothing is not compared. A difference that lasted only while one version was behind the
+   item: all that went down under a block that grew, what narrowed inside a narrower panel. And the look an
+   element has of its own: its text, background and border colour and its font, “Text “Running” · text colour ● → ●
+   lighter” — the colours drawn as swatches, their codes in the swatches' titles and in `feedback.md`; a colour it only
+   inherits is said by the element it comes from. A stylesheet's line that holds such a colour or size is the item's: it
+   asks for no look of its own. A difference that lasted only while one version was behind the
    other (content drawn late, a toast that came and went in both) leaves the list by itself; one that ended by itself
    with neither version ever showing what the other did (a toast with another text) stays. Backend: the response shape; any change of a request's status code (200 → 201, 302 → 301, 403 → 401 — inside a class too) and a status code that appeared or vanished (a 304 from the browser's cache and a request the client gave up are no code); the cookies an answer sets and its CORS headers (`Access-Control-*`) — a cookie by its name and attributes, never its value; no other header, nor the order of requests, nor a late one;
    “slower” — the median grew by 30 % and by 50 ms, from three samples of the two versions at the same
@@ -250,11 +253,23 @@ npx twinfork stop --all             # stop every pair and the keeper (no termina
 npx twinfork clean [branch]         # remove the review's processes, Postgres data and worktrees; the review itself (items, decisions, comments, earlier states, scenarios, pages seen) moves to .twinfork/state/reviews/archive/ — nothing is deleted; --all — every review and the background process
 npx twinfork review <branch> --restore   # bring the newest archived review of the branch back, then start it
 npx twinfork plugin                 # print how to install the Claude Code plugin
+npx twinfork update [--check|--skip]  # a newer version: look (--check), install it (stops this repository's reviews first), or say no to it (--skip)
 npx twinfork adapter claude-code stop|statusline|session-start|session-end   # internal: the Claude Code plugin calls it
 ```
 
 A review lives until it is explicitly stopped or removed (from the CLI or by a button in the
 portal).
+
+### Updates
+Once a day Twinfork asks the npm registry for the `latest` tag and keeps the answer in `~/.cache/twinfork/update.json`
+(`TWINFORK_NO_UPDATE_CHECK=1` turns the check off). A newer version shows as one line when the portal starts, in the
+portal's sidebar, and — with the Claude Code plugin — as a paragraph the agent gets at the start of a session: it
+asks you, and only on your yes runs `npx --no-install twinfork update`. `update` stops this repository's reviews
+(worktrees and data stay), runs `npm install` of the exact version where the package lives (globally, or in the
+project that has it as a dependency), and checks the folder. A clone (`npm link`) is told to `git pull`; under `npx`
+there is nothing to install. `--skip` says no to the waiting version: it is not offered again, the next one is.
+The plugin has no logic of its own, so its hooks run the new version at once; update the plugin itself with
+`claude plugin update twinfork` when the release notes mention it.
 
 ## config.yml
 `.twinfork/config.yml` is the only thing a review reads; it is committed with the project. `init` and
@@ -367,8 +382,8 @@ To keep the list of changes accurate:
 - Describe the branch intent in `.twinfork/intent.md` and commit it with the branch (create the file if it is not there):
   sections `## What changes` and `## What must not change`. Twinfork quotes it in the comments it sends back.
 - For every visible change that takes steps to reach (open a modal, go through a form step,
-  pick a tab), write a scenario `.twinfork/scenarios/<name>.json` — Twinfork replays it
-  in both versions and opens the change in one click:
+  pick a tab), write a scenario `.twinfork/scenarios/<name>.json` — when the review opens,
+  Twinfork plays it by itself in both versions and stands on its last step, so end it on the change:
   `{ "version": 1, "name": "<name>", "start": "/path", "source": "agent", "steps": [...] }`.
   Steps: `{ "type": "click", "target": {...} }` (`"count": 2` — a double click; `"at": { "x": 0.9, "y": 0.5 }` — a
   point as shares of the element), `{ "type": "input", "target": {...}, "value": "…" }` (a field; a `<select>` takes the

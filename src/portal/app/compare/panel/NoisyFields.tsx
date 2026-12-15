@@ -20,14 +20,27 @@ const same = (a: NoisyField, b: NoisyField) => a.request === b.request && a.fiel
 /** A noise item's tile: the data kind's «#» in grey — base's own variation, no version's change. */
 export const NOISE_TILE = "bg-muted-foreground text-background";
 
-/** Under a noise item's actions: mark its field for the project — the item goes at once. */
+/**
+ * Under the actions of a noise item, and of a request's whose fields may be noise (`DataRoot.markable`): mark them for the
+ * project — the item goes at once.
+ */
 export function NoiseButton({ root }: { root: DataRoot }) {
   const { actions } = useCompare();
   const [busy, setBusy] = useState(false);
-  const field = root.noise;
-  if (root.verdict !== "noise" || !field || field.marked) return null;
+  // A value the server made anew is no item: its block has «Compare it», not this button.
+  const own =
+    root.verdict === "noise" && root.noise && !root.noise.marked && !root.noise.minted
+      ? [root.noise]
+      : [];
+  const fields = own.length ? own : (root.markable?.fields ?? []);
+  if (!fields.length) return null;
   return (
     <div className={ACTS}>
+      {root.markable?.random && (
+        <p data-noise-guess className="m-0 w-full text-meta text-muted-foreground">
+          {NOISE.random}
+        </p>
+      )}
       <Button
         variant="soft"
         size="22"
@@ -35,9 +48,10 @@ export function NoiseButton({ root }: { root: DataRoot }) {
         disabled={busy}
         onClick={() => {
           setBusy(true);
-          void actions
-            .markNoise({ request: field.request, field: field.field }, true)
-            .finally(() => setBusy(false));
+          void (async () => {
+            for (const { request, field } of fields)
+              await actions.markNoise({ request, field }, true);
+          })().finally(() => setBusy(false));
         }}
       >
         <Ban aria-hidden />
@@ -47,15 +61,24 @@ export function NoiseButton({ root }: { root: DataRoot }) {
   );
 }
 
-/** One row of the table: the request, the field, how it got here, «Unmark» for a marked one. */
-function FieldRow({ f, marked }: { f: NoisyField; marked: boolean }) {
+/** How a field got into the list: marked «always differs», «Compare it», found by base's second asks. */
+type How = "marked" | "compared" | "found";
+const HOW: Record<How, string> = {
+  marked: NOISE.marked,
+  compared: NOISE.compared,
+  found: NOISE.found,
+};
+
+/** One row of the table: the request, the field, how it got here, «Unmark» for a person's mark. */
+function FieldRow({ f, how }: { f: NoisyField; how: How }) {
+  const marked = how !== "found";
   const { actions } = useCompare();
   const [busy, setBusy] = useState(false);
   return (
     <tr data-noisy-field={`${f.request} ${f.field}`} data-marked={marked} className="border-b">
       <td className="px-1.5 py-2 font-mono text-caption">{f.request}</td>
       <td className="px-1.5 py-2 font-mono text-caption">{f.field || NOISE.wholeAnswer}</td>
-      <td className="px-1.5 py-2">{marked ? NOISE.marked : NOISE.found}</td>
+      <td className="px-1.5 py-2">{HOW[how]}</td>
       <td className="px-1.5 py-1.5 text-right">
         {marked ? (
           <Button
@@ -122,7 +145,7 @@ function Shell({
 export function NoisyRow() {
   const { state, actions } = useCompare();
   const [open, setOpen] = useState(false);
-  const marked = state.noise?.marked ?? [];
+  const marked = (state.noise?.marked ?? []).filter((m) => !m.compare);
   // Shown once something is marked, and kept while the dialog is open (the last «Unmark» in it).
   if (!marked.length && !open) return null;
   return (
@@ -164,9 +187,12 @@ export function NoisySheet({
 }) {
   const { state } = useCompare();
   const noise = state.noise;
-  const marked = noise?.marked ?? [];
-  const found = (noise?.found ?? []).filter((f) => !marked.some((m) => same(m, f)));
+  const marks = noise?.marked ?? [];
+  const marked = marks.filter((m) => !m.compare);
+  const compared = marks.filter((m) => m.compare);
+  const found = (noise?.found ?? []).filter((f) => !marks.some((m) => same(m, f)));
   const onPage = state.pageNoise;
+  const made = state.serverMade;
   return (
     <Shell
       open={open}
@@ -192,10 +218,28 @@ export function NoisySheet({
         </thead>
         <tbody>
           {marked.map((f) => (
-            <FieldRow key={`m␟${f.request}␟${f.field}`} f={f} marked />
+            <FieldRow key={`m␟${f.request}␟${f.field}`} f={f} how="marked" />
+          ))}
+          {compared.map((f) => (
+            <FieldRow key={`c␟${f.request}␟${f.field}`} f={f} how="compared" />
           ))}
           {found.map((f) => (
-            <FieldRow key={`f␟${f.request}␟${f.field}`} f={f} marked={false} />
+            <FieldRow key={`f␟${f.request}␟${f.field}`} f={f} how="found" />
+          ))}
+          {made.map((n) => (
+            <tr
+              key={`s␟${n.key}`}
+              data-noisy-field={`${n.request} ${n.field}`}
+              data-marked={false}
+              className="border-b"
+            >
+              <td className="px-1.5 py-2 font-mono text-caption">{n.request}</td>
+              <td className="px-1.5 py-2 font-mono text-caption">{n.field || NOISE.wholeAnswer}</td>
+              <td className="px-1.5 py-2">{NOISE.madeFound}</td>
+              <td className="px-1.5 py-1.5 text-right">
+                <span className="text-muted-foreground">—</span>
+              </td>
+            </tr>
           ))}
           {onPage.map((n) => (
             <tr key={`p␟${n.id}`} data-noisy-field={n.id} data-marked={false} className="border-b">
@@ -213,7 +257,7 @@ export function NoisySheet({
           ))}
         </tbody>
       </table>
-      {!marked.length && !found.length && !onPage.length && (
+      {!marks.length && !found.length && !onPage.length && !made.length && (
         <p className="text-ui text-muted-foreground">{NOISE.none}</p>
       )}
       <p className="mt-1 text-meta text-muted-foreground">

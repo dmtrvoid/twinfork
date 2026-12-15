@@ -16,23 +16,29 @@ import {
   registerLookFrame,
   setFrameZoom,
 } from "./controller";
+import { DeviceBezel, DeviceDetails } from "./DeviceFrame";
 import { DivergedFrame } from "./DivergedFrame";
 import { useDataFrame } from "./data-probe";
+import { screenCorners, useDeviceScreen } from "./device";
 import {
+  type CellBox,
+  cellClip,
+  type DeviceBox,
   drawnRects,
-  frameSize,
   LABEL,
   lensPlace,
   setStageSize,
-  splitLayout,
-  useStageSize,
+  visibleBox,
 } from "./geometry";
 import { useIsWide } from "./hooks";
 import { LensBand, LensFramesBand, useLensShape } from "./Lens";
 import { lensTarget } from "./lens-slots";
+import { MobileHint } from "./MobileHint";
 import { useCompare } from "./model";
 import { FixTurnTag } from "./panel/FixTurn";
 import { useSplitAxis } from "./split-axis";
+import { useViewLayout } from "./view-zoom";
+import { WindowEnd, ZoomGestures, ZoomMap } from "./ZoomParts";
 
 // The «Side by side» labels carry the version colour: filled on the leading side, ringed on the other.
 const LABEL_LEAD: Record<Side, string> = {
@@ -49,6 +55,9 @@ const LENS_FRAME_Z = 60;
 
 type Placed = Record<Side, CSSProperties | null>;
 const NOWHERE: Placed = { base: null, branch: null };
+
+/** The cell (and frame) of the nth version shown: 0 or 1, the type the layout's pairs are indexed by. */
+const cellOf = (n: number): 0 | 1 => (n === 0 ? 0 : 1);
 
 export function Stage() {
   const { state, actions } = useCompare();
@@ -68,8 +77,6 @@ export function Stage() {
   const split = state.mode === "split";
   // Side by side across the canvas, or stacked: the person's choice (split-axis.ts).
   const axis = useSplitAxis();
-  // The stage's size, for the split geometry.
-  const size = useStageSize();
   useEffect(() => {
     const el = box.current;
     if (!el) return;
@@ -79,9 +86,12 @@ export function Stage() {
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
-  const geo = splitLayout(size, state.scale, axis);
-  // The size each iframe has in its view: the lens keeps it.
-  const viewport = frameSize(size, state, axis);
+  // A device chosen in the toolbar (device.ts): the versions are its screen, in its bezel, in their cells.
+  const device = useDeviceScreen();
+  // The site's window (a device, a desktop size, the canvas — the same in Overlay and split) at the view's zoom.
+  const geo = useViewLayout();
+  // The size each iframe has: the window the site sees, whatever the view and the zoom; the lens keeps it.
+  const viewport = { w: geo.width, h: geo.height };
   // The branch's probe frame, when one is out (src/portal/app/compare/data-probe.ts).
   const dataFrame = useDataFrame();
   // The rAF loop reads the latest rects and sizes without restarting on every update.
@@ -146,9 +156,11 @@ export function Stage() {
 
   // The overlay inside each page keeps its size on screen: the page is told the scale it is drawn at (the lens: its
   // crop's, set by the loop above).
+  // `pan`: zoomed past its cell, the view can be moved — space held in the page is the portal's grab then.
+  const pannable = geo.room.x > 0 || geo.room.y > 0;
   useEffect(() => {
-    if (!lensOn) for (const side of SIDES) setFrameZoom(side, split ? geo.k : 1);
-  }, [lensOn, split, geo.k]);
+    if (!lensOn) for (const side of SIDES) setFrameZoom(side, geo.k, pannable);
+  }, [lensOn, geo.k, pannable]);
 
   /** Where an iframe stands: its view's place, or (the lens open) its slot — hidden while it has none. */
   const styleOf = (side: Side, n: number): CSSProperties => {
@@ -156,23 +168,28 @@ export function Stage() {
     // out as the crop shows it (the whole canvas instead, the page reflowed after — the crop held a stale rect, 2026-11-12).
     if (lensOn)
       return placed[side] ?? { visibility: "hidden", width: viewport.w, height: viewport.h };
-    return split
-      ? {
-          left: geo.cells[n]?.left,
-          top: geo.cells[n]?.top,
-          width: geo.width,
-          height: geo.height,
-          transform: `scale(${geo.k})`,
-          transformOrigin: "0 0",
-          boxShadow: "0 0 0 1px var(--border)",
-          zIndex: 1,
-          pointerEvents: "auto",
-        }
-      : {
-          zIndex: state.top === side ? 2 : 1,
-          pointerEvents: state.top === side ? "auto" : "none",
-        };
+    // The view's place: its cell (Overlay — the one cell, the version on top reachable), at the view's scale, cut to the cell.
+    const own = cellOf(split ? n : 0);
+    const at = geo.frames[own];
+    // Not measured yet: the canvas as CSS has it, not a window of 1 px the page would lay itself out in first.
+    if (geo.cells[0].w <= 1) return { zIndex: state.top === side ? 2 : 1 };
+    return {
+      left: at.left,
+      top: at.top,
+      width: geo.width,
+      height: geo.height,
+      transform: `scale(${geo.k})`,
+      transformOrigin: "0 0",
+      clipPath: cellClip(geo, own),
+      boxShadow: split && !device?.frame ? "0 0 0 1px var(--border)" : undefined,
+      borderRadius: device ? screenCorners(device) : undefined,
+      zIndex: split ? 1 : state.top === side ? 2 : 1,
+      pointerEvents: split || state.top === side ? "auto" : "none",
+    };
   };
+  /** Split: each version its cell; Overlay: the one. */
+  const shown = split ? SIDES : SIDES.slice(0, 1);
+  const visible = (n: number) => visibleBox(geo, cellOf(split ? n : 0));
 
   return (
     <div
@@ -201,6 +218,34 @@ export function Stage() {
         <div className="flex h-full items-center justify-center text-meta text-muted-foreground">
           {state.status === "loading" ? "Connecting versions…" : "site"}
         </div>
+      )}
+      {app &&
+        device?.frame &&
+        !lensOn &&
+        shown.map((side, n) => (
+          <InCell key={side} cell={geo.cells[cellOf(n)]}>
+            {(at) => (
+              <>
+                <DeviceBezel
+                  outer={at(geo.outer[cellOf(n)])}
+                  screen={device}
+                  side={side}
+                  k={geo.k}
+                />
+                <DeviceDetails
+                  outer={at(geo.outer[cellOf(n)])}
+                  screen={device}
+                  k={geo.k}
+                  // Overlay: one screen, the bar of the version on top.
+                  tint={state.tint[split ? side : state.top]}
+                />
+              </>
+            )}
+          </InCell>
+        ))}
+      {app && !lensOn && !device?.frame && (
+        // A bare window shorter than its cell: where the site's window ends, and its size (2026-12-14, B3-4).
+        <WindowEnd layout={geo} count={shown.length} />
       )}
       {app && state.look && !state.removed && (
         // Base's page opened once more, of the size a version has here, out of sight and out of reach: a
@@ -263,8 +308,8 @@ export function Stage() {
                 state.leader === side ? LABEL_LEAD[side] : LABEL_PLAIN[side]
               }`}
               style={{
-                left: geo.cells[n]?.left,
-                top: (geo.cells[n]?.top ?? 0) - LABEL - 2,
+                left: visible(n).left,
+                top: Math.max(geo.cells[cellOf(n)].top, visible(n).top) - LABEL - 2,
                 height: LABEL - 2,
               }}
             >
@@ -272,40 +317,51 @@ export function Stage() {
             </div>
           ),
         )}
-      {app && split && !(shape === "band" && axis === "stacked") && geo.cells[1] && (
+      {app && split && !(shape === "band" && axis === "stacked") && (
         // The fix round: the agent's turn is over — on the labels' line, at the right edge of the branch's frame.
         <FixTurnTag
           className="pointer-events-none absolute z-10 -translate-x-full"
           style={{
-            left: geo.cells[1].left + geo.width * geo.k,
-            top: geo.cells[1].top - LABEL - 2,
+            left: visible(1).left + visible(1).width,
+            top: Math.max(geo.cells[1].top, visible(1).top) - LABEL - 2,
             height: LABEL - 2,
           }}
         />
       )}
       {/* The version that did not follow: dimmed, with the card — or ringed while the person points (DivergedFrame). */}
       {app && !lensOn && state.diverged && (
-        <DivergedFrame
-          cell={
-            split
-              ? (() => {
-                  const c = geo.cells[SIDES.indexOf(state.diverged.idle)];
-                  return (
-                    c && {
-                      left: c.left,
-                      top: c.top,
-                      width: geo.width * geo.k,
-                      height: geo.height * geo.k,
-                    }
-                  );
-                })()
-              : undefined
-          }
-        />
+        <DivergedFrame cell={split ? visible(SIDES.indexOf(state.diverged.idle)) : undefined} />
       )}
+      {app && !lensOn && !state.removed && <MobileHint />}
+      {app && !lensOn && <ZoomMap layout={geo} count={shown.length} />}
+      {app && <ZoomGestures layout={geo} lensOn={lensOn} />}
       {shape === "band" && <LensBand />}
       {/* A group's frames — no live version in the lens, the iframes stay where the view puts them. */}
       {wide && <LensFramesBand />}
+    </div>
+  );
+}
+
+/** A box over one cell that cuts what it holds at the cell's edges: a device zoomed in past its cell keeps its bezel in it. */
+function InCell({
+  cell,
+  children,
+}: {
+  cell: CellBox;
+  children: (at: (b: DeviceBox) => DeviceBox) => React.ReactNode;
+}) {
+  const at = (b: DeviceBox): DeviceBox => ({
+    ...b,
+    left: b.left - cell.left,
+    top: b.top - cell.top,
+  });
+  return (
+    <div
+      aria-hidden
+      className="pointer-events-none absolute overflow-hidden"
+      style={{ left: cell.left, top: cell.top, width: cell.w, height: cell.h }}
+    >
+      {children(at)}
     </div>
   );
 }

@@ -7,6 +7,7 @@
 
 import { useSyncExternalStore } from "react";
 import type { KeyId } from "../../../compare/keytable.js";
+import { marks } from "../lib/remembered";
 
 /** The mouse actions that act at once; the next one shows the hint. */
 export const HINT_AFTER = 3;
@@ -36,26 +37,10 @@ export interface Held {
 const pairNow = (): string =>
   typeof location === "undefined" ? "" : (/\/pair\/([^/]+)/.exec(location.pathname)?.[1] ?? "");
 
-const storeKey = (pair: string) => `twinfork.hint.keys:${pair}`;
-
-// The branches whose hint is spent — in memory first: a closed storage (a private window) keeps it for the page's life.
-const spentHere = new Set<string>();
-const spent = (pair: string): boolean => {
-  if (spentHere.has(pair)) return true;
-  try {
-    return localStorage.getItem(storeKey(pair)) === "spent";
-  } catch {
-    return false;
-  }
-};
-const spend = (pair: string) => {
-  spentHere.add(pair);
-  try {
-    localStorage.setItem(storeKey(pair), "spent");
-  } catch {
-    // the memory holds it
-  }
-};
+// The branches whose hint is spent (`twinfork.hint.keys:<pair>`).
+const hintSpent = marks("twinfork.hint.keys:", "spent");
+const spent = (pair: string): boolean => hintSpent.has(pair);
+const spend = (pair: string) => hintSpent.set(pair);
 
 // The mouse actions of this page's life in this branch: the hint is about what the person does now.
 let counted = { pair: "", n: 0 };
@@ -129,6 +114,6 @@ export function keyPressed(key: KeyId): void {
 export function resetKeyHintForTest(): void {
   counted = { pair: "", n: 0 };
   held = null;
-  spentHere.clear();
+  hintSpent.forget();
   tell();
 }

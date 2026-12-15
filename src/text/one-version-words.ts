@@ -21,6 +21,8 @@ const DONE: Record<string, string> = { click: "Clicked", input: "Typed", key: "P
  */
 export const ELEMENT_GONE = "element not found";
 export const ELEMENT_HIDDEN = "element exists but is hidden";
+/** The start of the reason of a step Twinfork did not repeat: alike elements it cannot tell apart — its own limit. */
+export const ALIKE = "several identical";
 /** A list that has no such value to pick: it was left as it is. */
 export const NO_OPTION = "no such option to choose";
 /** A typing step on what is no field: an editable block (CodeMirror, ProseMirror) takes a `keys` step, not `input`. */

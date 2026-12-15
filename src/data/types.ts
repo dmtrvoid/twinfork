@@ -161,6 +161,11 @@ export interface NoisePlace {
   seen?: readonly [Json, Json];
   /** A person marked it «always differs — don't compare» for the project (`.twinfork/noise.json`). */
   marked?: true;
+  /**
+   * A person chose «Compare it» for a value the server makes anew (`.twinfork/noise.json`): the place is compared,
+   * and Twinfork does not call it noise by itself (src/data/server-made.ts). Never a place of noise of its own.
+   */
+  compare?: true;
 }
 
 /**
@@ -170,6 +175,8 @@ export interface NoisePlace {
 export interface NoisyField {
   request: string;
   field: string;
+  /** «Compare it»: the person keeps comparing a field the server makes anew; absent — «always differs». */
+  compare?: true;
 }
 
 /** What «Noisy fields · this project» lists: marked by the person, and found by base's second asks. */
@@ -380,7 +387,20 @@ export interface DataRoot {
    * (the evidence), and whether a person marked it «always differs — don't compare» — then it is
    * not listed.
    */
-  noise?: NoisyField & { seen?: { first: string; again: string }; marked?: true };
+  noise?: NoisyField & {
+    seen?: { first: string; again: string };
+    marked?: true;
+    /**
+     * The server made the value anew — the same request, nothing else of the answer and nothing of the server differs
+     * (src/data/server-made.ts): not listed, said in a quiet block with «Compare it».
+     */
+    minted?: true;
+  };
+  /**
+   * Of a request's root (input, backend): the fields that differ, which a person may mark «always differs — don't compare».
+   * `random` — the values read as made up anew on each open (a token, a room's code). Absent — nothing to mark.
+   */
+  markable?: { fields: NoisyField[]; random?: true };
   /**
    * The data files the branch changed whose values the echo moves with (src/data/file-root.ts), and how
    * many echo items each top-level key of them moves («rfi 15 · sizes 8 · todo 4»); a key not told apart is not listed.

@@ -57,9 +57,10 @@ export type Step =
   | { type: "wait"; target?: Anchor; ms?: number }
   /**
    * A key the page handles itself: Escape closes a dialog, arrows move in a menu, Tab moves the
-   * focus. `target` — the focused element; absent — the page. Typing is an input step, not keys.
+   * focus; or the page's own shortcut — a character, Enter, Backspace or Delete, alone or with Control, Meta or Alt (⌘K opens a command palette, Delete removes a layer, Ctrl+Enter sends). `target` —
+   * the focused element; absent — the page. Typing is an input step, not keys.
    */
-  | { type: "key"; key: StepKey; target?: Anchor; shift?: true }
+  | ({ type: "key"; target?: Anchor } & StepKeyPress)
   /**
    * Keys typed into an element whose text the page draws itself — an editable block, or a field the page keeps out of
    * sight and draws elsewhere (an editor's input field): its value says nothing, so the other version is given the same
@@ -105,6 +106,48 @@ export const STEP_KEYS = [
 ] as const;
 export type StepKey = (typeof STEP_KEYS)[number];
 
+/** The modifiers a shortcut is pressed with. Shift alone does not make one: Shift+Tab is Tab's. */
+export type Modifiers = { ctrl?: true; meta?: true; alt?: true };
+
+/**
+ * What a key step presses: one of STEP_KEYS (Shift only with Tab), or a key of the page's own — one character, Enter,
+ * Backspace or Delete, with the modifiers it was pressed with (Miniflux's «?» opens its shortcuts, «g u» goes to Unread; ⌘K
+ * opens a command palette; ⌘⇧P is not ⌘P; Delete removes the selected layer). Which of the two — `isPageKey`; the scenario
+ * format refuses anything else.
+ */
+export type StepKeyPress = { key: StepKey | (string & {}); shift?: true } & Modifiers;
+
+/**
+ * A key of the page's own: one character but the space (on a button it is the button's click, recorded as one), Enter,
+ * Backspace, Delete — what a page binds its shortcuts to (N adds a row, Delete removes a layer, Ctrl+Enter sends).
+ */
+export const isPageKey = (k: { key: string }): boolean =>
+  [...k.key].length === 1 ? k.key !== " " : ["Enter", "Backspace", "Delete"].includes(k.key);
+
+/** The key as a person reads it: «Escape», «Shift+Tab», «Ctrl+K», «⌘+Shift+P». */
+export function keyWords(k: { key: string; shift?: true } & Modifiers): string {
+  const held = k.ctrl || k.meta || k.alt;
+  // A character typed with Shift alone says it itself: «?», not «Shift+?».
+  const shift = k.shift && (held || [...k.key].length !== 1);
+  const mods = [k.ctrl && "Ctrl", k.meta && "⌘", k.alt && "Alt", shift && "Shift"].filter(Boolean);
+  const key = [...k.key].length === 1 ? k.key.toUpperCase() : k.key;
+  return [...mods, key].join("+");
+}
+
+/**
+ * A `key` step of the page's own shortcut (`isPageKey`, or any key held with Ctrl, ⌘ or Alt), not Escape, Tab or an arrow: a
+ * person presses such keys at the portal too (J, K), so one that did nothing is an inspection, as a click that did nothing.
+ */
+export const isShortcut = (s: Step): boolean =>
+  s.type === "key" && (!isStepKey(s.key) || !!s.ctrl || !!s.meta || !!s.alt);
+
+/** A step of input (`StepKind.input`). */
+export const isInput = (s: Step): boolean => STEP_KINDS[s.type].input;
+
+/** Escape, Tab or an arrow: a key the engine always carried (`STEP_KEYS`). */
+export const isStepKey = (key: string): key is StepKey =>
+  (STEP_KEYS as readonly string[]).includes(key);
+
 /** Keys that edit what the page draws itself (a `keys` step), besides the text typed. */
 export const EDIT_KEYS = [
   "Backspace",
@@ -120,8 +163,14 @@ export const EDIT_KEYS = [
 ] as const;
 export type EditKey = (typeof EDIT_KEYS)[number];
 
-/** One key of a `keys` step: the text it typed, or a key that edits (with Shift — it selects as it moves). */
-export type TypedKey = { text: string } | { key: EditKey; shift?: true };
+/**
+ * One key of a `keys` step: the text it typed, a key that edits (with Shift — it selects as it moves), or a chord — a
+ * character with Ctrl or ⌘ held, the editor's shortcut (Ctrl/⌘+Z takes back, Ctrl/⌘+B makes bold): `chord` is the key.
+ */
+export type TypedKey =
+  | { text: string }
+  | { key: EditKey; shift?: true }
+  | ({ chord: string; shift?: true } & Modifiers);
 
 /** How an editing key is shown in the words of a step. */
 const EDIT_KEY_SIGN: Record<EditKey, string> = {
@@ -133,13 +182,21 @@ const EDIT_KEY_SIGN: Record<EditKey, string> = {
   ArrowDown: "↓",
   ArrowLeft: "←",
   ArrowRight: "→",
-  Home: "Home",
-  End: "End",
+  Home: "⇱",
+  End: "⇲",
 };
 
 /** The keys of a `keys` step as one line: the text as typed, an editing key by its sign. */
 export const keysText = (keys: TypedKey[]): string =>
-  keys.map((k) => ("text" in k ? k.text : `${k.shift ? "⇧" : ""}${EDIT_KEY_SIGN[k.key]}`)).join("");
+  keys
+    .map((k) =>
+      "text" in k
+        ? k.text
+        : "chord" in k
+          ? `[${keyWords({ ...k, key: k.chord })}]`
+          : `${k.shift ? "⇧" : ""}${EDIT_KEY_SIGN[k.key]}`,
+    )
+    .join("");
 
 /** What the engine does by the kind of a step — the policy of each kind, in one place. */
 export interface StepKind {
@@ -150,19 +207,28 @@ export interface StepKind {
   soft: boolean;
   /** Without a target: what has the focus ("focus"), the page top ("top"), a pause ("pause"). */
   untargeted: "focus" | "top" | "pause" | null;
+  /**
+   * Input — a value typed, keys typed, a key pressed: what the person put into one version and the other did not take parts
+   * the versions as a click does (widened in beta.3 P6), and «type it», not «click», says it.
+   */
+  input: boolean;
+  /** Its window tells whether it changed the page — in the version that repeats it too: did nothing there, it parts them. */
+  judged: boolean;
 }
 
+const KIND = { soft: false, untargeted: null, input: false, judged: false } as const;
+
 export const STEP_KINDS: Record<Step["type"], StepKind> = {
-  goto: { soft: false, untargeted: null },
-  click: { soft: false, untargeted: null },
-  input: { soft: false, untargeted: null },
-  scroll: { soft: true, untargeted: "top" },
-  wait: { soft: false, untargeted: "pause" },
-  key: { soft: false, untargeted: "focus" },
-  keys: { soft: false, untargeted: null },
-  drag: { soft: false, untargeted: null },
+  goto: KIND,
+  click: { ...KIND, judged: true },
+  input: { ...KIND, input: true },
+  scroll: { ...KIND, soft: true, untargeted: "top" },
+  wait: { ...KIND, untargeted: "pause" },
+  key: { ...KIND, untargeted: "focus", input: true, judged: true },
+  keys: { ...KIND, input: true, judged: true },
+  drag: KIND,
   // The page is not touched: the proxy answers differently from the next request on.
-  answer: { soft: false, untargeted: "pause" },
+  answer: { ...KIND, untargeted: "pause" },
 };
 
 /** A recorded step and what the engine learned while it happened. In memory and in routes. */
@@ -308,7 +374,7 @@ export function describeStep(s: Step): string {
     case "wait":
       return s.target ? `wait for ${anchorName(s.target)}` : `pause ${s.ms ?? 0} ms`;
     case "key": {
-      const key = `${s.shift ? "Shift+" : ""}${s.key}`;
+      const key = keyWords(s);
       return s.target ? `key ${key} on ${anchorName(s.target)}` : `key ${key}`;
     }
     case "keys":

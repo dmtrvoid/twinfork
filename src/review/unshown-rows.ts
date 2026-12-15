@@ -80,5 +80,5 @@ export function openBeyond(files: readonly UnshownFile[]): UnshownFile[] {
 }
 
 /** The runs in files: «3 not provable here». */
-export const rowsIn = (files: readonly UnshownFile[]): number =>
+export const rowsIn = (files: readonly Pick<UnshownFile, "rows">[]): number =>
   files.reduce((n, f) => n + f.rows.length, 0);

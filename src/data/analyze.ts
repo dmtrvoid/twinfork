@@ -40,8 +40,10 @@ import {
   rowsLabel,
   rowsWord,
   SENTENCE,
+  sentLabel,
   unknownSentence,
 } from "../text/data-words.js";
+import { looksRandom } from "../text/ids.js";
 import { sayTimes } from "../text/moments.js";
 import { ONE_VERSION } from "../text/one-version-words.js";
 import { TELLING_NUMBER_MIN, TELLING_STRING_MIN } from "../text/rules.js";
@@ -67,6 +69,7 @@ import {
   startedUnread,
 } from "./evidence.js";
 import { askKey, unreadStarts } from "./facts.js";
+import { placeOf } from "./json.js";
 import { Labels } from "./labels.js";
 import { type FrontPlace, Locator, NO_SOURCE, type PageApp } from "./locate.js";
 import { isCut } from "./normalize.js";
@@ -78,7 +81,9 @@ import {
   pairName,
   type RequestPair,
   requestFact,
+  sentField,
 } from "./requests.js";
+import { carriers, serverMade } from "./server-made.js";
 import type {
   AnswerTable,
   ChainLink,
@@ -165,7 +170,11 @@ export function isValueChange(before: string, after: string): boolean {
 interface ScreenDiff {
   top: DiffItem;
   item: DiffItem;
-  kind: "value" | "size" | "only";
+  /**
+   * `value` — only numbers changed; `text` — the words changed: tied to a request only by an answer's value that the
+   * text says whole (`textCause`), never to the front's code.
+   */
+  kind: "value" | "text" | "size" | "only";
   at: NodePair;
   before?: string;
   after?: string;
@@ -198,6 +207,12 @@ function screenDiffs(diff: PageDiff, base: Version, branch: Version) {
           const after = textAt(branch, at.branch, c.after);
           list.push({ top, item: it, kind: "value", at, before, after });
         }
+      } else if (c.field === "text" && c.name !== "tail" && c.before && c.after) {
+        for (const at of pairs) {
+          const before = textAt(base, at.base, c.before);
+          const after = textAt(branch, at.branch, c.after);
+          list.push({ top, item: it, kind: "text", at, before, after });
+        }
       } else if (c.field === "size" && c.name === undefined) {
         // A picture's size (`compareNodes`). A side with a name is an element's own (compare/geometry.ts): no value grows into it.
         for (const at of pairs) list.push({ top, item: it, kind: "size", at });
@@ -217,8 +232,12 @@ function screenDiffs(diff: PageDiff, base: Version, branch: Version) {
  */
 export function valueItems(diff: PageDiff, base: Version, branch: Version): Set<string> {
   const { list, other } = screenDiffs(diff, base, branch);
+  // Words that changed beside the numbers: the item is not the numbers' alone (as before the words had a kind).
+  const words = new Set(list.filter((s) => s.kind === "text").map((s) => s.top.id));
   return new Set([
-    ...list.filter((s) => s.kind === "value" && !other.has(s.top.id)).map((s) => s.top.id),
+    ...list
+      .filter((s) => s.kind === "value" && !other.has(s.top.id) && !words.has(s.top.id))
+      .map((s) => s.top.id),
     ...movedAmongNeighbours(diff, base.snapshot, branch.snapshot).map((i) => i.id),
   ]);
 }
@@ -259,7 +278,7 @@ type Cause =
    * The value on screen is one base answers differently to the same request itself
    * (`RequestPair.noisy`) — neither version's doing; a person may mark it «always differs».
    */
-  | ({ kind: "noise"; cand: Candidate; pair: RequestPair; leaf: NoisyLeaf } & Matched);
+  | ({ kind: "noise"; cand: Candidate | null; pair: RequestPair; leaf: NoisyLeaf } & Matched);
 
 /**
  * How a request's cause was tied to the screen: `byValue` — a differing prop under the candidate is
@@ -359,6 +378,10 @@ class Pairing implements EchoSource {
   private readonly noisy = new Map<string, Array<{ pair: RequestPair; leaf: NoisyLeaf }>>();
   /** Every «where in the code» of this analysis — the map's files and the page's app, once. */
   readonly locator: Locator;
+  /** Pairs that only carry on a value an earlier answer gave differently → that answer's pair (server-made.ts). */
+  readonly carried: Map<RequestPair, RequestPair>;
+  /** Answers whose one differing value the server made anew (server-made.ts). */
+  readonly made: Map<RequestPair, NoisyLeaf>;
 
   constructor(
     readonly base: Version,
@@ -385,6 +408,11 @@ class Pairing implements EchoSource {
         const k = valueKey(leaf);
         to.set(k, [...(to.get(k) ?? []), { pair, leaf }]);
       };
+    this.carried = carriers(this.pairs);
+    this.made = serverMade(this.pairs, this.carried, ctx.files, {
+      base: base.facts.requests,
+      branch: branch.facts.requests,
+    });
     const [answer, noise] = [index(this.answers), index(this.noisy)];
     for (const pair of this.pairs) {
       for (const leaf of pair.answered) answer(pair, leaf);
@@ -641,6 +669,39 @@ class Pairing implements EchoSource {
   }
 
   /**
+   * A text whose changed words are, whole, a value two answers said differently («KTFL» → «GMSC», `id` of
+   * `POST /api`): that answer is its root — the noise there, a value the server made anew, the server's answer, or
+   * what the versions asked differently. A pair that only carried the value on is its first answer's. Strings that tell
+   * by themselves only; never the front's: words alone prove no computation.
+   */
+  textCause(s: ScreenDiff): Cause | null {
+    const [before, after] = [s.before ?? "", s.after ?? ""];
+    const says = (l: Leaf) =>
+      typeof l.base === "string" &&
+      typeof l.branch === "string" &&
+      l.base !== l.branch &&
+      telling(l.base) &&
+      telling(l.branch) &&
+      before.replace(l.base, "\u0000") === after.replace(l.branch, "\u0000");
+    const same = (a: Leaf, b: Leaf) => valueKey(a) === valueKey(b);
+    for (const p of this.pairs) {
+      if (p.again || p.answer === "unread") continue;
+      const leaf = [...p.answered, ...p.noisy].find(says);
+      if (!leaf) continue;
+      const pair = this.carried.get(p) ?? p;
+      const noisy = pair.noisy.find((l) => same(l, leaf));
+      if (noisy) return { kind: "noise", cand: null, pair, leaf: noisy };
+      const made = this.made.get(pair);
+      if (made && same(made, leaf)) return { kind: "noise", cand: null, pair, leaf: made };
+      const own = pair.answered.find((l) => same(l, leaf));
+      if (pair.ask === "same" && own)
+        return { kind: "backend", cand: null, pair, field: own.field };
+      if (pair.ask !== "same") return { kind: "input", cand: null, pair };
+    }
+    return null;
+  }
+
+  /**
    * Why the candidate's output differs: a differing prop under it that is an answer's value; else
    * the requests its own code made — asked differently (input), answered differently (backend);
    * else a value base answers differently itself (noise); else the candidate's own code
@@ -725,7 +786,7 @@ class Pairing implements EchoSource {
     if (have) return have;
     const label = this.label(s.at, s.item.label);
     const value: ValuePair =
-      s.kind === "value"
+      s.kind === "value" || s.kind === "text"
         ? { what: label, base: s.before ?? "", branch: s.after ?? "" }
         : s.kind === "size"
           ? { what: label, base: "size", branch: "other size" }
@@ -740,6 +801,15 @@ class Pairing implements EchoSource {
   /** The screen element of a root whose own value is exactly this one (an answer's field, a prop). */
   showing(b: Building, value: { base: Json; branch: Json }): ScreenDiff | undefined {
     const k = valueKey(value);
+    const text = b.screens.find(
+      (s) =>
+        s.kind === "text" &&
+        typeof value.base === "string" &&
+        typeof value.branch === "string" &&
+        (s.before ?? "").includes(value.base) &&
+        (s.after ?? "").includes(value.branch),
+    );
+    if (text) return text;
     return b.screens.find((s) => {
       const leaf = s.kind === "value" ? this.aligned(s.at)[0] : undefined;
       return !!leaf && this.leaves(leaf).some((x) => valueKey(x) === k);
@@ -829,7 +899,8 @@ function drawnByFile(s: ScreenDiff, file: string, pr: Pairing): boolean {
  * on screen — everything on screen is its echo.
  */
 const requestHeadline = (b: Building, pr: Pairing, leaves: Leaf[]): ScreenDiff | undefined =>
-  leaves.map((l) => pr.showing(b, l)).find(Boolean) ?? b.screens.find((s) => s.kind === "value");
+  leaves.map((l) => pr.showing(b, l)).find(Boolean) ??
+  b.screens.find((s) => s.kind === "value" || s.kind === "text");
 
 /** Rows of the list a removed or added element sits in, in each version: «4 → 2». */
 function listCount(pr: Pairing, s: ScreenDiff): ValuePair | null {
@@ -857,6 +928,7 @@ interface Described {
   request?: DataRoot["request"];
   path: DataRoot["path"];
   noise?: DataRoot["noise"];
+  markable?: DataRoot["markable"];
   table?: AnswerTable;
 }
 
@@ -1028,6 +1100,15 @@ function describeBackend(c: Extract<Cause, { kind: "backend" }>, s: Said): Descr
       return { ...raw, ...s.pr.money.cents(l) };
     }),
     sentence: SENTENCE.backend,
+    ...markableOf(
+      pair,
+      leaves.map((l) => ({
+        field: placeOf(l.path),
+        base: typeof l.base === "string" ? l.base : "",
+        branch: typeof l.branch === "string" ? l.branch : "",
+      })),
+      true,
+    ),
     request: { method: pair.method, path: pair.template, resource: pair.resource, field },
     table: fieldTable(pair, field),
     path: {
@@ -1038,11 +1119,43 @@ function describeBackend(c: Extract<Cause, { kind: "backend" }>, s: Said): Descr
   };
 }
 
+/**
+ * The fields of a request's root a person may mark «always differs» (`DataRoot.markable`): none when one version has no
+ * such value — that is a change, not a value made up anew. `randomOnly` — only when the values read as made up.
+ */
+function markableOf(
+  pair: RequestPair,
+  values: Array<{ field: string; base: string; branch: string }>,
+  randomOnly: boolean,
+): Pick<DataRoot, "markable"> {
+  if (!values.length || values.some((v) => v.base === ABSENT || v.branch === ABSENT)) return {};
+  const random = values.every((v) => looksRandom(v.base, v.branch));
+  if (randomOnly && !random) return {};
+  const fields = [...new Set(values.map((v) => v.field))];
+  return {
+    markable: {
+      fields: fields.map((field) => ({ request: pair.request, field })),
+      ...(random ? { random: true as const } : {}),
+    },
+  };
+}
+
 function describeInput(c: Extract<Cause, { kind: "input" }>, s: Said): Described {
   const { pair } = c;
   const { screen, rows, answers } = afterRequest(pair, s);
   return {
-    label: rows ? rowsLabel(rows.what, Number(rows.base), Number(rows.branch)) : pairName(pair),
+    label: rows
+      ? rowsLabel(rows.what, Number(rows.base), Number(rows.branch))
+      : sentLabel(
+          pairName(pair),
+          pair.asked.map((a) => a.what),
+        ),
+    ...markableOf(
+      pair,
+      pair.asked.map((a) => ({ field: sentField(a.what), base: a.base, branch: a.branch })),
+      // Rows came or went with it: what it asked for is a change to look at, unless it reads as made up.
+      rows !== undefined,
+    ),
     values: rows ? [...pair.asked, rows] : pair.asked,
     sentence: inputSentence(pair.asked),
     table: rowsTable(pair),
@@ -1072,7 +1185,7 @@ function describeNoise(c: Extract<Cause, { kind: "noise" }>, s: Said): Described
   return {
     label: `${pair.method} ${pair.resource} · ${leaf.field}`,
     values: [s.head ? s.pr.echoOf(s.head).value : asPair(leaf, leaf.entity ?? leaf.field)],
-    sentence: SENTENCE.noise,
+    sentence: leaf.minted ? SENTENCE.made : SENTENCE.noise,
     request: {
       method: pair.method,
       path: pair.template,
@@ -1091,6 +1204,7 @@ function describeNoise(c: Extract<Cause, { kind: "noise" }>, s: Said): Described
         ? { seen: { first: shortValue(first ?? null), again: shortValue(again ?? null) } }
         : {}),
       ...(leaf.marked ? { marked: true as const } : {}),
+      ...(leaf.minted ? { minted: true as const } : {}),
     },
   };
 }
@@ -1285,7 +1399,7 @@ const RULES: { [K in Cause["kind"]]: Rule<Extract<Cause, { kind: K }>> } = {
     code: (c, pr) => {
       const origin = pr.askedBy(c.pair, "branch");
       const code = pr.locator.inputCode(origin?.stack ?? []);
-      return code ? { code } : { code: null, noCode: NO_PLACE };
+      return code ? { code } : { code: null, noCode: NO_CODE.input };
     },
     head: (c, b, pr) => requestHeadline(b, pr, c.pair.answered),
     describe: describeInput,
@@ -1403,6 +1517,7 @@ function rootOf(b: Building, pr: Pairing, silent: Silent[]): Found {
     chain: chainLinks(b, pr, head),
     echo,
     ...(d.noise ? { noise: d.noise } : {}),
+    ...(d.markable ? { markable: d.markable } : {}),
   };
   const wrote = writtenBefore(cause);
   const root = wrote ? withoutVerdict(said, wrote) : said;
@@ -1471,8 +1586,11 @@ export function compareVersions(base: Version, branch: Version, ctx: PageContext
   const order = [...list].sort((a, b) => Number(a.kind !== "value") - Number(b.kind !== "value"));
   for (const s of order) {
     const at = s.kind === "only" ? (pr.pairedAbove(s.at) ?? {}) : s.at;
-    const cand = at.base !== undefined && at.branch !== undefined ? pr.candidate(at) : null;
-    const cause = cand ? pr.causeOf(cand, s) : null;
+    const cand =
+      s.kind !== "text" && at.base !== undefined && at.branch !== undefined
+        ? pr.candidate(at)
+        : null;
+    const cause = s.kind === "text" ? pr.textCause(s) : cand ? pr.causeOf(cand, s) : null;
     const key = cause ? add(cause, s) : null;
     grew.set(s.top.id, (grew.get(s.top.id) ?? new Set()).add(key));
   }
@@ -1480,8 +1598,14 @@ export function compareVersions(base: Version, branch: Version, ctx: PageContext
   // Answers that differ for the same request, nothing on screen: backend roots of their own — of
   // one window: a request one version asked again after an action is no server's change; and of
   // this page: what an earlier page of the document asked, nothing here showing it, is not this page's.
+  // A pair that only carries on an earlier answer's value is that answer's; a value the server made anew is noise.
   for (const p of pr.pairs) {
-    if (p.again || !pr.askedHere(p)) continue;
+    if (p.again || !pr.askedHere(p) || pr.carried.has(p)) continue;
+    const made = pr.made.get(p);
+    if (made) {
+      add({ kind: "noise", cand: null, pair: p, leaf: made }, null);
+      continue;
+    }
     if (p.ask === "same") {
       for (const field of new Set(p.answered.map((l) => l.field))) {
         add({ kind: "backend", cand: null, pair: p, field }, null);

@@ -1,6 +1,6 @@
 // The composer: the one
-// place a remark, a question or an objection is written, at the foot of the review panel instead of the item's and the
-// objection's sheets. Folded (the default) it is a line — «Comment on the selected item…  C  [Send back to agent ↑]»;
+// place a remark, a question or an objection is written — inside the selected item's card in the side panel, at the
+// foot of the review panel for the whole branch, in the open lens — instead of the item's and the objection's sheets. Folded (the default) it is a line — «Comment on the selected item…  C  [Send back to agent ↑]»;
 // C (or `actions.comment` / `actions.object` from a row, a mark, «Object») unfolds it on that item, Esc folds it, ⌘↵
 // saves. Under the text it says what goes to the agent; an objection has the chip with both numbers, «You claim»,
 // «Save objection» on without a word; a refusal is a red line, the text stays. The line: 32 high, radius 10, lifted.
@@ -9,7 +9,14 @@
 // typed — typed words stay with the item their chip names. Whether it is open is the folds' (`composer`). The
 // item's thread is its card's, not the box's.
 import { ArrowUp } from "lucide-react";
-import { type KeyboardEvent, useEffect, useRef } from "react";
+import {
+  createContext,
+  type KeyboardEvent,
+  useContext,
+  useEffect,
+  useRef,
+  useSyncExternalStore,
+} from "react";
 import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
 import { cn } from "@/lib/utils";
@@ -20,7 +27,13 @@ import {
   objectionSends,
   type Piece,
 } from "../../../../review/subject.js";
-import { effectAt, isQuestion, objectionAt, taskText } from "../../../../review/thread.js";
+import {
+  effectAt,
+  isQuestion,
+  objectionAt,
+  taskText,
+  verdictOf,
+} from "../../../../review/thread.js";
 import type { EffectRef, ReviewItem, SayInput, Subject } from "../../../../review/types.js";
 import { BRANCH_UID } from "../../../../review/uid.js";
 import {
@@ -218,22 +231,77 @@ function Chip({
 }
 
 /**
- * `inLens` — the box the open lens draws under its rows (write where you are looking, not in the
- * panel). While a lens holds an element, that one is the live box: it takes the asks, the focus and Esc, and the panel's
- * is only its folded line; with no lens, the panel's is live (and the lens draws none).
+ * Where a drawing of the box stands: the panel's foot, the open lens, or inside the selected item's card. In the side
+ * panel the box about the selected item opens in that item's card, under its buttons (the
+ * box beside the item it is about, not at the panel's foot); the foot keeps the folded line and the whole branch's box.
  */
+type Place = "panel" | "lens" | { card: string };
+// While a lens holds an element, the lens's box is the live one: it takes the asks, the focus and Esc, and the panel's
+// is only its folded line; with no lens, the panel's hears the asks and draws the box — or leaves it to the card.
+
+/** The list beside has cards that draw the box inside (the side panel; not the bottom panel's list with its card aside). */
+export const CardsHoldComposer = createContext(false);
+
+// The cards drawn now that can hold the box: the selected card registers its uid while it is drawn (`CardComposer`).
+const hosts = new Set<string>();
+const hostWatch = new Set<() => void>();
+let hostsAt = 0;
+const hostsChanged = () => {
+  hostsAt++;
+  for (const f of hostWatch) f();
+};
+const watchHosts = (f: () => void) => {
+  hostWatch.add(f);
+  return () => hostWatch.delete(f);
+};
+const useHosts = () => {
+  useSyncExternalStore(watchHosts, () => hostsAt);
+  return hosts;
+};
+
+/** The focus in the box's text, the caret after the words already there (brought back, or carried along), to go on. */
+const focusText = (el: HTMLTextAreaElement) => {
+  el.focus();
+  el.setSelectionRange(el.value.length, el.value.length);
+};
+
+// The focus is asked for once and taken by whichever drawing is live and open when it draws: the box opened on an item
+// moves into its card (or back to the foot on «Whole branch»), and the drawing that holds it then takes the focus.
+let focusAsked = false;
+
 /** On an older commit the review is read only — the box gives way to the note of why (older.tsx). */
 export function Composer({ inLens = false }: { inLens?: boolean }) {
   return !useCanDecide() ? (
     <ReadOnlyNote className="m-2 shrink-0" />
   ) : (
-    <ComposerBox inLens={inLens} />
+    <ComposerBox place={inLens ? "lens" : "panel"} />
   );
 }
 
-function ComposerBox({ inLens = false }: { inLens?: boolean }) {
+/** The box inside the selected item's card `id`, under its buttons: drawn only while it is open on that item. */
+export function CardComposer({ id }: { id: string }) {
+  const holds = useContext(CardsHoldComposer);
+  useEffect(() => {
+    if (!holds) return;
+    hosts.add(id);
+    hostsChanged();
+    return () => {
+      hosts.delete(id);
+      hostsChanged();
+    };
+  }, [holds, id]);
+  const can = useCanDecide();
+  return holds && can ? <ComposerBox place={{ card: id }} /> : null;
+}
+
+function ComposerBox({ place }: { place: Place }) {
   const { state, actions } = useCompare();
-  const live = inLens === !!lensEntry(state);
+  const inLens = place === "lens";
+  const card = typeof place === "object" ? place.card : null;
+  const lensOpen = !!lensEntry(state);
+  // The asks are heard by the lens's box while a lens is open, else by the panel's: the one always drawn.
+  const asks = !card && inLens === lensOpen;
+  const cards = useHosts();
   const folded = useFold("composer");
   const { say, error, busy } = useSay();
   // The words and the item they are for outlive this drawing of the box (draft.ts).
@@ -255,9 +323,8 @@ function ComposerBox({ inLens = false }: { inLens?: boolean }) {
   const asFix = !!draft.asFix;
   const setAsFix = (v: boolean) => change({ asFix: v });
   const area = useRef<HTMLTextAreaElement>(null);
-  const focusNext = useRef(false);
   const unfold = () => {
-    focusNext.current = true;
+    focusAsked = true;
     folds.set("composer", false);
   };
 
@@ -280,7 +347,7 @@ function ComposerBox({ inLens = false }: { inLens?: boolean }) {
   const ask = state.composer;
   // biome-ignore lint/correctness/useExhaustiveDependencies: a new request is a new `n`; the rest is read once
   useEffect(() => {
-    if (!ask || !live) return;
+    if (!ask || !asks) return;
     const target: ComposerTarget =
       ask.mode === "objection"
         ? { item: ask.item, mode: "objection", effect: ask.effect }
@@ -288,16 +355,29 @@ function ComposerBox({ inLens = false }: { inLens?: boolean }) {
     change(askedPatch(draft, target, selected));
     unfold();
     actions.takeComposer(ask.n);
-  }, [ask?.n, live]);
+  }, [ask?.n, asks]);
+
+  const target = composerTargetOf(asked, selected);
+  // The box about the selected item stands in its card when that card is drawn here; the rest at the foot.
+  const inCard =
+    !lensOpen && !isBranch(target) && !!selected && target.item === selected && cards.has(selected);
+  const live = inLens ? lensOpen : card ? inCard && target.item === card : !lensOpen && !inCard;
 
   // The focus goes to the text once the box is drawn open.
   useEffect(() => {
-    if (!live || folded || !focusNext.current) return;
-    focusNext.current = false;
-    area.current?.focus();
+    if (!live || folded || !focusAsked) return;
+    focusAsked = false;
+    const el = area.current;
+    if (!el) return;
+    focusText(el);
+    // The drawing that took it may be gone a moment later (the box moved into a card or back to the foot in the same
+    // ask): the focus goes on to the box drawn now.
+    requestAnimationFrame(() => {
+      const now = document.querySelector<HTMLTextAreaElement>('[data-testid="composer"] textarea');
+      if (now && now !== document.activeElement && !now.contains(document.activeElement))
+        focusText(now);
+    });
   });
-
-  const target = composerTargetOf(asked, selected);
   const fold = () => folds.set("composer", true);
 
   // Esc folds the box (the keys sheet: «Close the comment box or the lens»): when the lens is open too, the one opened
@@ -319,8 +399,11 @@ function ComposerBox({ inLens = false }: { inLens?: boolean }) {
     };
   }, [folded, live]);
 
-  // The lens's box is drawn only open; the panel's is a line while folded, or while the lens holds the live one.
-  if (inLens && folded) return null;
+  // The lens's box and the card's are drawn only open and live; the panel's is a line while folded, or while the lens
+  // holds the live one.
+  if ((inLens || card) && (folded || !live)) return null;
+  // Open in the card: the foot has no line (the card's box has «Send back» too).
+  if (!folded && inCard && place === "panel") return <ConflictLine />;
   if (folded || !live) {
     return (
       <>
@@ -366,6 +449,9 @@ function ComposerBox({ inLens = false }: { inLens?: boolean }) {
   const effect = open?.objection.effect ?? (found && typeof found === "object" ? found : undefined);
   const mode = target.mode;
   const question = mode === "question";
+  // In its card the box needs no chip: the card is the item. A chip that says more stays — an objection's effect, a lens row.
+  const bare = !!card && !objection && !(target.mode !== "objection" && target.row);
+  const headless = bare && subject?.kind !== "file" && mode === "comment";
 
   // A comment that ends in «?» is sent as a question: said under the box, with the way to make it a fix.
   const endsAsked = !objection && !question && isQuestion({ text });
@@ -414,15 +500,16 @@ function ComposerBox({ inLens = false }: { inLens?: boolean }) {
 
   return (
     <>
-      {!inLens && <ConflictLine />}
+      {!inLens && !card && <ConflictLine />}
       {/* biome-ignore lint/a11y/useKeyWithClickEvents: a click through to the field, the keyboard reaches it by Tab */}
       <section
         aria-label={COMPOSER.name}
         className={cn(
           "flex shrink-0 flex-col rounded-xl bg-pane py-1.5 pr-1.5 pl-2.25",
-          inLens ? "mx-1 border" : "mx-1.5 mb-1.5 shadow-lift",
+          inLens ? "mx-1 border" : card ? "mt-2 border" : "mx-1.5 mb-1.5 shadow-lift",
         )}
         data-testid="composer"
+        data-place={card ? "card" : inLens ? "lens" : "panel"}
         data-mode={mode}
         // A click on the box's own words (its title, the line of the chip) is a click into the box: the field takes the
         // focus, so what is typed next is written, not heard as keys. A button or a link keeps its click.
@@ -441,14 +528,18 @@ function ComposerBox({ inLens = false }: { inLens?: boolean }) {
               branch={branch}
               onItem={() => setAsked(null)}
               onBranch={() => setAsked({ item: BRANCH_UID, mode: "comment" })}
-              onPicked={() => area.current?.focus()}
+              onPicked={() => {
+                // A pick may move the box (into the card, or to the foot): the drawing that holds it takes the focus.
+                focusAsked = true;
+                area.current?.focus();
+              }}
             />
           ) : null}
           <span className="flex-1" />
           <FoldToggle of="composer" />
         </div>
         <div
-          className="mt-1 flex min-w-0 shrink-0 items-center gap-1.5"
+          className={cn("mt-1 flex min-w-0 shrink-0 items-center gap-1.5", headless && "hidden")}
           data-testid="composer-head"
         >
           {branch ? (
@@ -462,7 +553,7 @@ function ComposerBox({ inLens = false }: { inLens?: boolean }) {
                 {subject.path.slice(subject.path.lastIndexOf("/") + 1)}
               </b>
             </span>
-          ) : subject ? (
+          ) : bare ? null : subject ? (
             <Chip
               subject={subject}
               item={item}
@@ -518,6 +609,11 @@ function ComposerBox({ inLens = false }: { inLens?: boolean }) {
           className="field-sizing-content block max-h-40 min-h-12 w-full shrink-0 resize-none bg-transparent pt-1.5 pb-2 text-item text-foreground outline-none placeholder:text-muted-foreground"
         />
         {question && <p className="pb-1 text-meta text-muted-foreground">{SHEET.questionNote}</p>}
+        {item && !branch && !objection && verdictOf(item) === "accepted" && (
+          <p className="pb-1 text-ui text-kind-changed-ink" data-testid="takes-accept-back">
+            {COMPOSER.accepted}
+          </p>
+        )}
         {(endsAsked || fixed) && (
           <p
             className="pb-1 text-meta text-muted-foreground"
@@ -545,8 +641,11 @@ function ComposerBox({ inLens = false }: { inLens?: boolean }) {
           </p>
         )}
         {error && <p className="pb-1.5 text-ui font-medium text-danger">{error}</p>}
-        <div className="flex shrink-0 items-center justify-end gap-1.5">
-          <span className="mr-auto text-meta text-muted-foreground" data-testid="composer-keys">
+        <div className="flex shrink-0 flex-wrap items-center justify-end gap-1.5">
+          <span
+            className="mr-auto whitespace-nowrap text-meta text-muted-foreground"
+            data-testid="composer-keys"
+          >
             {COMPOSER.keys}
           </span>
           {canSave && (

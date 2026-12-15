@@ -56,11 +56,14 @@ function StepDetail({
   pair: p,
   side,
   step: s,
+  quiet,
   onRetry,
 }: {
   pair: Pair;
   side: Side;
   step: Step;
+  /** Another button above is the way on: the restart steps back. */
+  quiet: boolean;
   onRetry: () => void;
 }) {
   const [busy, setBusy] = useState(false);
@@ -76,7 +79,7 @@ function StepDetail({
         {/* A stopped review comes back by «Start» alone: no restart of one step there. */}
         {s.state === "failed" && p.status !== "stopped" && (
           <Button
-            variant="pri"
+            variant={quiet ? "soft" : "pri"}
             size="24"
             className="h-auto min-h-6 whitespace-normal py-1"
             disabled={busy}
@@ -109,11 +112,13 @@ export function SideSteps({
   now,
   open,
   onOpen,
+  quiet,
   onRetry,
 }: {
   pair: Pair;
   side: Side;
   now: number;
+  quiet: boolean;
   /** The key of the step that is open: `<side>:<step>`; "" — none. */
   open: string;
   onOpen: (key: string) => void;
@@ -159,7 +164,7 @@ export function SideSteps({
                 {stepTime(s, now)}
               </span>
             </button>
-            {isOpen && <StepDetail pair={p} side={side} step={s} onRetry={onRetry} />}
+            {isOpen && <StepDetail pair={p} side={side} step={s} quiet={quiet} onRetry={onRetry} />}
           </div>
         );
       })}

@@ -4,7 +4,7 @@
 // The lens itself (which item is in it) is the session's `state.lens`, opened by the item's uid.
 import { useSyncExternalStore } from "react";
 import { createStore } from "../store";
-import type { LensZoom } from "./geometry";
+import { LENS_ZOOM_MAX, LENS_ZOOM_MIN, LENS_ZOOMS, type LensZoom } from "./geometry";
 import type { CompareActions } from "./model";
 
 type WideView = "side" | "swipe";
@@ -20,7 +20,7 @@ export interface LensView {
   scroll: number;
   /**
    * How far the crops are scrolled across, in the crops' own pixels from their left: an element wider than its crop at
-   * 130 / 160 % (its right part could not be reached otherwise). The wheel across, or Shift + the wheel.
+   * a zoom past its fit (its right part could not be reached otherwise). The wheel across, or Shift + the wheel.
    */
   scrollX: number;
   /** The band's height the person dragged it to; null — its own (right under the element). */
@@ -37,7 +37,7 @@ export interface LensView {
 export const lensView = createStore<LensView>({
   wide: "side",
   narrow: "stacked",
-  zoom: 1,
+  zoom: "fit",
   at: 0.5,
   scroll: 0,
   scrollX: 0,
@@ -74,4 +74,24 @@ const CURTAIN_STEP = 0.1;
 export function moveCurtain(by: 1 | -1) {
   const at = Math.round((lensView.get().at + by * CURTAIN_STEP) * 100) / 100;
   lensView.set({ at: Math.min(1, Math.max(0, at)) });
+}
+
+/**
+ * ⌘ + / ⌘ − with the lens open: the next step of Fit · 2× · 4× · 8× up or down from where the zoom is (a pinch's zoom between
+ * two steps goes to the nearer one that way); 0 — back to Fit. The crops start at their top again.
+ */
+export function lensZoomStep(by: 1 | -1 | 0) {
+  const z = lensView.get().zoom;
+  const steps = LENS_ZOOMS.filter((s): s is number => s !== "fit");
+  let next: LensZoom = "fit";
+  if (by > 0)
+    next = z === "fit" ? (steps[0] ?? "fit") : (steps.find((s) => s > z + 0.01) ?? LENS_ZOOM_MAX);
+  else if (by < 0 && z !== "fit") next = [...steps].reverse().find((s) => s < z - 0.01) ?? "fit";
+  if (next !== z) lensView.set({ zoom: next, scroll: 0, scrollX: 0 });
+}
+
+/** A pinch over the band: the crops' scale `from` (on screen now) times `factor`, held in 0.5…8× of the site's pixels. */
+export function lensPinch(from: number, factor: number) {
+  const next = Math.min(LENS_ZOOM_MAX, Math.max(LENS_ZOOM_MIN, from * factor));
+  lensView.set({ zoom: Math.round(next * 100) / 100 });
 }

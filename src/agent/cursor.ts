@@ -8,7 +8,7 @@
 import type { Point } from "../compare/anchor.js";
 import type { AgentMessage, PortalMessage } from "../compare/protocol.js";
 import { DIVERGED } from "../text/diverged-words.js";
-import { REPEAT_SETTLE_MS } from "../text/rules.js";
+import { HOVER_CAUSE_MS, REPEAT_SETTLE_MS } from "../text/rules.js";
 import { OVERLAY_ID } from "./capture.js";
 import { levelOf } from "./cursor-level.js";
 import { closestOf, eventElement, focusedElement, nodeUnder, pointIn } from "./dom.js";
@@ -58,7 +58,7 @@ const CSS = `
 `;
 
 /** The pointer's arrow, built by the DOM: a site's Trusted Types refuse `innerHTML` with a string. */
-function arrow(): SVGSVGElement {
+export function arrow(): SVGSVGElement {
   const svgOf = <K extends "svg" | "path">(tag: K, attrs: Record<string, string>) => {
     const el = document.createElementNS("http://www.w3.org/2000/svg", tag);
     for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
@@ -110,7 +110,11 @@ export class Cursor {
     private host: CursorHost,
     root: ShadowRoot,
   ) {
-    this.repeat = new Repeat({ post: host.post, touched: () => this.touched() });
+    this.repeat = new Repeat({
+      post: host.post,
+      touched: () => this.touched(),
+      focusing: (to) => host.page.noteFocusRepeat(to),
+    });
     adoptStyles(root, CSS);
     this.layer = document.createElement("div");
     this.ghostEl = document.createElement("div");
@@ -153,10 +157,11 @@ export class Cursor {
 
   /**
    * The pointer or the focus moved here, either way. Once it rests the page is taken as it is: what only CSS shows
-   * (`:hover`, or a service class) moves no clock of the page, and the two versions are to be compared under it.
+   * (`:hover`, or a service class) moves no clock of the page, and the two versions are to be compared under it. `byHand` —
+   * the person moved it, not the page (under a still pointer, the focus by its own script).
    */
-  private touched() {
-    this.host.touched();
+  private touched(byHand = true) {
+    if (byHand) this.host.touched();
     clearTimeout(this.settling);
     this.settling = window.setTimeout(() => {
       this.host.settled();
@@ -185,9 +190,27 @@ export class Cursor {
   // ---------- where the real cursor is ----------
 
   private listen() {
+    // The page moves under a still pointer too: scrolled, it is the hand that brought another element there; drawn anew,
+    // the hand has done nothing.
+    let last: { x: number; y: number; page: number } | null = null;
+    let scrolled = -Infinity;
+    const scrolls = () => {
+      scrolled = performance.now();
+    };
+    // The browser says where the pointer is now after the wheel and before the scroll — of a box in the page; the window's
+    // own is told by where it stands.
+    for (const type of ["wheel", "scroll"] as const)
+      addEventListener(type, scrolls, { capture: true, passive: true });
+    const moved = (e: PointerEvent) => {
+      const page = scrollX + scrollY;
+      const still = last?.x === e.screenX && last.y === e.screenY && last.page === page;
+      last = { x: e.screenX, y: e.screenY, page };
+      return !still || performance.now() - scrolled <= HOVER_CAUSE_MS;
+    };
     const track = (e: PointerEvent) => {
       const el = eventElement(e);
       if (!e.isTrusted || !el) return;
+      moved(e);
       this.pending = { x: e.clientX, y: e.clientY, el };
       if (this.frame) return;
       this.frame = requestAnimationFrame(() => {
@@ -201,14 +224,14 @@ export class Cursor {
       "pointerover",
       (e) => {
         if (!e.isTrusted) return;
-        this.touched();
+        this.touched(moved(e));
         // The real pointer is here now: before the page's own handlers hear it.
         this.repeat.pointer(null);
         track(e);
       },
       { capture: true, passive: true },
     );
-    addEventListener("pointerout", (e) => e.isTrusted && this.touched(), {
+    addEventListener("pointerout", (e) => e.isTrusted && this.touched(moved(e)), {
       capture: true,
       passive: true,
     });
@@ -240,13 +263,22 @@ export class Cursor {
       this.touched();
       this.host.post({ type: "cursor-out" });
     });
+    // The focus is moved by a press on its way to a click and by a key; what moves it after the click is the page (a dialog
+    // that takes it as it opens, a button that went with its screen).
+    let pressing = false;
+    const pressed = (on: boolean) => (e: Event) => {
+      if (e.isTrusted) pressing = on;
+    };
+    for (const type of ["pointerdown", "keydown"] as const)
+      addEventListener(type, pressed(true), { capture: true, passive: true });
+    addEventListener("click", pressed(false), { capture: true, passive: true });
     // The focus and a field's caret, for the other version to show the same.
     addEventListener(
       "focusin",
       (e) => {
         if (!e.isTrusted) return;
         this.focusHere = true;
-        this.touched();
+        this.touched(pressing);
         this.postCaret();
       },
       true,
@@ -255,7 +287,7 @@ export class Cursor {
       "focusout",
       (e) => {
         if (!e.isTrusted) return;
-        this.touched();
+        this.touched(pressing);
         // To another element here its `focusin` says it.
         if ((e as FocusEvent).relatedTarget) return;
         // A page that moves the focus inside its own blur (a picker giving it back to its control as it closes) leaves

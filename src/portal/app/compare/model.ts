@@ -47,8 +47,6 @@ export type CompareState = SessionState & {
   app: string | null;
   /** The item panel is expanded (L); collapsed it is a strip or a bar. */
   panelOpen: boolean;
-  /** Split view: how much of the site's width fits into a half; "fit" — the overlay's width. */
-  scale: Scale;
   /** The branch's review as the pair keeper has it (both tabs see the same). */
   review: ReviewState | null;
   /** Changed files of the branch and where they show («Branch»). */
@@ -123,7 +121,18 @@ export type CompareState = SessionState & {
    * clears the selection and the lens, selecting an item or opening a lens closes it (`simpleStore`'s `set`).
    */
   openFile: string | null;
+  /** The files whose lines were opened in the strip, each in the round it was opened in (`fileOpened`). */
+  openedFiles: readonly string[];
 };
+
+const openedKey = (s: Pick<CompareState, "review">, path: string): string =>
+  `${s.review?.review.rounds.at(-1)?.n ?? 0}␟${path}`;
+
+/** The person opened the lines of `path` in the going round: an accept of it is a look, not «without viewing». */
+export const fileOpened = (
+  s: Pick<CompareState, "review" | "openedFiles">,
+  path: string,
+): boolean => s.openedFiles.includes(openedKey(s, path));
 
 /** What the screen loads from the pair keeper besides the view. */
 /**
@@ -215,10 +224,10 @@ export type Sheet =
   /** Merge or discard the branch. `seen` — the branch commit the screen stood on when the dialog opened. */
   | { kind: "merge"; seen?: string }
   | { kind: "discard" }
+  /** «Start over…»: take back every accept and comment of the review. */
+  | { kind: "start-over" }
   /** «Summary» of the branch. */
   | { kind: "summary" };
-
-export type Scale = "fit" | 0.75 | 1;
 
 export interface CompareActions {
   setTop(side: Side): void;
@@ -237,6 +246,8 @@ export interface CompareActions {
   pickInGroupLens(uid: string): void;
   /** The frames resized: the agents measure the lens's element again; its rects stay until they answer. */
   measureLens(): void;
+  /** The lens's switch: its element as in the state `key` in both versions; null — «Now». */
+  chooseLensState(key: string | null): void;
   /**
    * Show another app of the pair; the list starts anew at `path` (none — the view's first route). «Open / in
    * play» of a file of another app.
@@ -252,7 +263,6 @@ export interface CompareActions {
   toggleMirror(): void;
   setMode(mode: "overlay" | "split"): void;
   toggleMode(): void;
-  setScale(scale: Scale): void;
   /** «Stay here» under a stopped route. */
   dismissRoute(uid: string): void;
   /** «Drop» / «Drop all» under «Earlier states»: entries of states the person left go. */
@@ -268,7 +278,8 @@ export interface CompareActions {
   hideOffTab(uids: readonly string[], round?: Readonly<Record<string, RoundKind>>): void;
   stopRun(): void;
   /** Scenarios one after another; verdicts and the summary come in state.scenarios. */
-  playScenarios(items: PlayItem[], mode: "all" | "step"): void;
+  /** `auto` — the screen starts them by itself (the agent's scenarios on opening), not the person. */
+  playScenarios(items: PlayItem[], mode: "all" | "step", auto?: boolean): void;
   /** Step mode: the next step, or the rest without pausing. */
   nextStep(rest?: boolean): void;
   /** Step mode: play on through the run's step `target` (0 is the start page), pause after it. */
@@ -277,6 +288,8 @@ export interface CompareActions {
   stopRecording(): RecordedScenario | null;
   /** A verdict or a remark on a review item. */
   say(item: string, input: SayInput): Promise<void>;
+  /** «Start over»: every accept and comment of the person is taken back (the keeper clears them, the screen follows its event). */
+  startOver(): Promise<void>;
   /** «Accept»: accept the item, then select the next one nobody has looked at (nextUnseen). */
   accept(item: string): Promise<void>;
   /**
@@ -292,7 +305,8 @@ export interface CompareActions {
   openChat(): Promise<void>;
   /** The edit of these files from git — the panel of code of «Refactoring». */
   codeOf(paths: readonly string[]): Promise<CodeFile[]>;
-  merge(force: boolean): Promise<MergeResult>;
+  /** `checked` — the files of `Readiness.unproven` the person ticked «I checked these N myself» for. */
+  merge(force: boolean, checked?: readonly string[]): Promise<MergeResult>;
   discard(): Promise<DiscardResult>;
   /** Open an address in both versions (the branch map's «Open»). */
   open(path: string): void;
@@ -417,7 +431,6 @@ export function initialState(): CompareState {
     appWait: null,
     app: null,
     panelOpen: true,
-    scale: "fit",
     review: null,
     branchmap: null,
     sheet: null,
@@ -437,6 +450,7 @@ export function initialState(): CompareState {
     codePanel: false,
     dataBand: null,
     openFile: null,
+    openedFiles: [],
   };
 }
 
@@ -484,7 +498,12 @@ export function openFileAction(
     }
     if (get().selection?.kind === "task") a.selectTask(null);
     else if (get().selection) a.select(null);
-    set({ openFile: path });
+    const opened = openedKey(get(), path);
+    const { openedFiles } = get();
+    set({
+      openFile: path,
+      ...(openedFiles.includes(opened) ? {} : { openedFiles: [...openedFiles, opened] }),
+    });
   };
 }
 

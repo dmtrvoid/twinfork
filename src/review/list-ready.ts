@@ -17,8 +17,7 @@ export const mergedAway = (p: Pick<Pair, "liveness">): boolean =>
   p.liveness === "merged" || p.liveness === "reset" || p.liveness === "branch-gone";
 
 /**
- * Whether the list may say «ready to merge»: the review is (`ready` — every item accepted, the round checked:
- * `readyToMerge`, review/checked.ts) and nothing the pair shows makes the merge refuse it.
+ * Whether the list may say «ready to merge»: the review is (`ready`, review/readiness.ts) and nothing the pair shows makes the merge refuse it.
  */
 export function saysReadyToMerge(p: ListedPair, ready: boolean): boolean {
   if (!ready || p.status !== "ready") return false;

@@ -22,7 +22,15 @@ import {
   TIME_MARK,
   type TimeSaid,
 } from "../text/moments.js";
-import { SIZE_SLACK_PX, SIZE_SLACK_SHARE, SIZE_TAGS, sizeSteps } from "../text/rules.js";
+import {
+  LOOK_COLOURS,
+  LOOK_FONT,
+  LOOK_MOVING,
+  SIZE_SLACK_PX,
+  SIZE_SLACK_SHARE,
+  SIZE_TAGS,
+  sizeSteps,
+} from "../text/rules.js";
 import type { SnapNode, Snapshot } from "./protocol.js";
 import type { FieldChange } from "./types.js";
 
@@ -76,6 +84,8 @@ const PRINT: { [K in keyof Required<SnapNode>]: ((n: SnapNode) => string) | null
   partial: (n) => String(n.partial ?? false),
   // From `aria-modal`, which no other field holds.
   modal: (n) => String(n.modal ?? false),
+  // Where the page keeps a hidden element's opener, not what the element is.
+  opener: null,
 };
 
 const PRINTED = Object.values(PRINT).filter((f) => f !== null);
@@ -230,9 +240,16 @@ export function testidChange(a: SnapNode, b: SnapNode): FieldChange | null {
     : { field: "attr", name: "data-testid", before: a.testid, after: b.testid };
 }
 
+/** What the browser painted (`colours`, `font`), not what the markup says. */
+const isLook = (c: FieldChange) => c.name === LOOK_COLOURS || c.name === LOOK_FONT;
+
+/** A look the capture caught in motion (`LOOK_MOVING`, a transition or an animation of it ran): compared with nothing. */
+const moving = (c: FieldChange) =>
+  isLook(c) && (c.before === LOOK_MOVING || c.after === LOOK_MOVING);
+
 /** The attributes of two matched elements, name by name. */
 function attrChanges(a: SnapNode, b: SnapNode): FieldChange[] {
-  const out = namedChanges("attr", a, b, a.attrs, b.attrs);
+  const out = namedChanges("attr", a, b, a.attrs, b.attrs).filter((c) => !moving(c));
   // A name, an id, a role and aria-modal live outside `attrs` (alignment, the key and the dialog rule read them) but
   // are attributes the page sets: said as such. A role that comes with another tag is that tag's. A testid is not
   // (`testidChange`).
@@ -245,6 +262,26 @@ function attrChanges(a: SnapNode, b: SnapNode): FieldChange[] {
     out.push({ field: "attr", name: "aria-modal", before: v(a.modal), after: v(b.modal) });
   }
   return out;
+}
+
+/**
+ * The page's own colours and font — of `<html>` and `<body>`. Their other attributes are service marks (a theme's name, a
+ * library's lock on the scroll) and are no change a person sees; a page that went from white to dark blue is.
+ */
+export const rootLookChanges = (a: SnapNode, b: SnapNode): FieldChange[] =>
+  attrChanges(a, b).filter(isLook);
+
+/**
+ * `<html>` as a person sees it: without the text colour and the font its `<body>` sets anew — nothing on the page is written in
+ * them (`color-scheme: dark` alone turns the root's text white under a body of its own colour).
+ */
+export function seenUnderBody(html: SnapNode, body: SnapNode | undefined): SnapNode {
+  const { [LOOK_COLOURS]: colours, [LOOK_FONT]: font, ...attrs } = html.attrs;
+  const ownText = body?.attrs[LOOK_COLOURS]?.startsWith("text ");
+  const seen = ownText ? colours?.replace(/^text [^,]+(?:, |$)/, "") : colours;
+  if (seen) attrs[LOOK_COLOURS] = seen;
+  if (font && !body?.attrs[LOOK_FONT]) attrs[LOOK_FONT] = font;
+  return { ...html, attrs };
 }
 
 /** A wrapper only gives structure, its look and visibility follow what is in it: what the page says of it is read. */

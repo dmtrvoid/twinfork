@@ -31,6 +31,7 @@ import { GONE } from "../../../../review/subject.js";
 import { TEST_CARD_WORD } from "../../../../text/basetests-words.js";
 import { CHECKING_WORDS } from "../../../../text/data-words.js";
 import { EXPLAIN } from "../../../../text/explain-words.js";
+import { HIDDEN } from "../../../../text/hidden-words.js";
 import { plural } from "../../../../text/labels.js";
 import { LENS_WORDS, partsAccepted } from "../../../../text/lens-words.js";
 import { NO_CHANGE } from "../../../../text/no-change-words.js";
@@ -41,12 +42,16 @@ import { ExplainLines } from "../ExplainLines";
 import { headline } from "../headline";
 import { ItemTile } from "../ItemTile";
 import { press } from "../key-hint";
+import { CardStates } from "../LensStates";
+import { LookText } from "../LookText";
 import { openLens } from "../lens-view";
-import { type CompareState, useCompare } from "../model";
+import { useCompare } from "../model";
+import { AcceptMark } from "../review/AcceptMark";
+import { CardComposer } from "../review/Composer";
 import { commentOn } from "../review/comment-on";
-import { ACTS, ItemActions, NoChangeActions } from "../review/ItemActions";
+import { ItemActions, NoChangeActions } from "../review/ItemActions";
 import { HintAt, useHeldHere } from "../review/KeyHint";
-import { AgentWord, ChangedNote, RecheckNote, StateMark } from "../review/marks";
+import { AgentWord, ChangedNote, RecheckNote } from "../review/marks";
 import { POINTED } from "../review/pointed";
 import { type Mark, markIn, partsIn, useMarkOf, useReviewView } from "../review/state";
 import { Thread } from "../review/Thread";
@@ -58,16 +63,12 @@ import { useItemFilter } from "./item-filter";
 import { NOISE_TILE, NoiseButton } from "./NoisyFields";
 import { isOneVersion, NoVerdictChip, ONE_VERSION_GLYPH, OneVersionCard } from "./OneVersion";
 import { BackendProps, Origin } from "./Origin";
+import { RouteNote, routeStatusOf } from "./RouteNote";
 import { Card, CardHead, type CardMode, Line, opens } from "./RowParts";
 import { usePanelRows } from "./rows";
 import { ByPageRows, ElementSeenOn } from "./SeenOn";
 import { StepsUnder } from "./StepsUnder";
 import { TaskRow } from "./TaskRow";
-
-/** The route status shown at an entry: the run's, while that entry is its goal. */
-function routeStatusOf(run: CompareState["run"], uid: string) {
-  return run?.goal.kind === "entry" && run.goal.uid === uid ? run.status : null;
-}
 
 /**
  * The card of an entry; `under` — of a task: a row on its card's sunk level, no card of its own. The data item to
@@ -148,11 +149,27 @@ export function EntryCard({
         current={selected}
         testId={under ? `under-task:${under}` : undefined}
         onSelect={select}
-        mark={view && <StateMark label={entry.label} mark={mark} onClick={select} />}
+        mark={
+          view && (
+            <AcceptMark
+              id={entry.uid}
+              label={entry.label}
+              mark={mark}
+              // An API answer, the schema, a test: no page shows it — nothing to look at first.
+              shown={!isOffPage(entry)}
+              selected={selected}
+              onSelect={select}
+            />
+          )
+        }
       />
       {acts && <Thread id={entry.uid} className="mt-1.75" />}
       {open ? (
-        <ItemDetail entry={entry} />
+        <>
+          <ItemDetail entry={entry} />
+          {/* The comment box opens here, under the buttons, in the side panel. */}
+          <CardComposer id={entry.uid} />
+        </>
       ) : (
         // The pages of one change in the code, on a card that is not open too.
         isElement(entry) && (
@@ -229,13 +246,19 @@ export function EntryLines({
       ) : (
         (line || agent) && (
           <Line>
-            {line}
+            <LookText text={line} />
             {line && agent && " · "}
             {agent}
           </Line>
         )
       )}
       {!live && !routeStatusOf(state.run, entry.uid) && entry.route && <RouteChip entry={entry} />}
+      {live && state.hidden[entry.uid] !== undefined && !routeStatusOf(state.run, entry.uid) && (
+        <HiddenChip words={state.hidden[entry.uid] ?? ""} />
+      )}
+      {live && state.inState[entry.uid] && state.hidden[entry.uid] === undefined && (
+        <CardStates uid={entry.uid} words={state.inState[entry.uid] ?? ""} />
+      )}
       <ChangedNote mark={mark} />
       <RecheckNote mark={mark} page={entry.page} />
     </>
@@ -468,6 +491,21 @@ function TestCardButton({ uid }: { uid: string }) {
   );
 }
 
+/**
+ * On screen but hidden in both versions (a closed tab, a popover): the clicks that open it, which picking the item plays —
+ * or that nothing known opens it. A change only a state shows has its switch instead (`CardStates`).
+ */
+function HiddenChip({ words }: { words: string }) {
+  return (
+    <span
+      data-testid="hidden-way"
+      className="mt-1 inline-flex max-w-full items-center truncate rounded-full px-1.75 text-caption leading-chip text-muted-foreground ring-1 ring-border ring-inset"
+    >
+      {words ? HIDDEN.way(words) : HIDDEN.none}
+    </span>
+  );
+}
+
 /** Not on screen: how a click gets there — by address, or by replaying the steps. */
 function RouteChip({ entry }: { entry: Entry }) {
   const r = entry.route;
@@ -486,71 +524,3 @@ function RouteChip({ entry }: { entry: Entry }) {
     </span>
   );
 }
-
-/** A route on its way, or where it stopped and why — under the entry it was going to. */
-function RouteNote({ entry }: { entry: Entry }) {
-  const { state, actions } = useCompare();
-  const st = routeStatusOf(state.run, entry.uid);
-  if (!st || st.state === "done") return null;
-  if (st.state === "running") {
-    const share = st.of ? Math.round((st.step / st.of) * 100) : 0;
-    return (
-      <span
-        className="mt-1.75 flex items-center gap-2 text-meta text-foreground"
-        data-route="running"
-      >
-        {st.phase === "login"
-          ? "Going to the item · logging in…"
-          : `Going to the item · step ${st.step + 1} of ${st.of}`}
-        <span className="h-1 flex-1 overflow-hidden rounded-full bg-sunk ring-1 ring-border ring-inset">
-          <span
-            className="block h-full bg-foreground"
-            style={{ width: `${Math.max(8, share)}%` }}
-          />
-        </span>
-      </span>
-    );
-  }
-  return (
-    <span
-      className="mt-1.75 block rounded-lg bg-sunk px-2 py-1.5 text-meta ring-1 ring-border ring-inset"
-      data-route="stopped"
-    >
-      <span className="block font-medium">
-        {st.at >= st.of
-          ? "Route done, item not there"
-          : `Route stopped at step ${st.at + 1} of ${st.of}`}
-      </span>
-      <span className="my-1 block space-y-0.5">
-        {st.steps.map((text, k) => (
-          <span
-            // biome-ignore lint/suspicious/noArrayIndexKey: steps are positional
-            key={k}
-            className={cn(
-              "flex gap-1.5",
-              k === st.at && "font-medium",
-              k > st.at && "text-muted-foreground",
-            )}
-          >
-            <span className="w-3 shrink-0 text-center">
-              {k < st.at ? "✓" : k === st.at ? "✕" : "·"}
-            </span>
-            {k === st.at ? `${text} — ${sideLabel(st.side)}` : text}
-          </span>
-        ))}
-      </span>
-      <span className="block text-muted-foreground">{st.detail}</span>
-      <span className={ACTS}>
-        <Button size="22" variant="pri" onClick={() => actions.select(entry.uid)}>
-          Retry
-        </Button>
-        <Button size="22" variant="ghost" onClick={() => actions.dismissRoute(entry.uid)}>
-          Stay here
-        </Button>
-      </span>
-    </span>
-  );
-}
-
-const sideLabel = (side: "base" | "branch" | "both") =>
-  side === "both" ? "in both versions" : `in ${side}`;

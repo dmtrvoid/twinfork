@@ -134,3 +134,16 @@ function longIdsIn(text: string): Array<{ id: string; at: number }> {
 /** Ids frameworks generate per render or per instance — useless as the identity of an element. */
 export const isGeneratedElementId = (id: string): boolean =>
   GENERATED_ELEMENT_ID.some((re) => re.test(id));
+
+/**
+ * Two versions' values at one place read as made up anew by each: a token of letters and digits, or a code in capitals,
+ * of one length («7f0dxqh9aw» and «hnxd244121», «LHRH» and «GUHQ»). A guess, only ever said to a person: never masks.
+ */
+export function looksRandom(a: string, b: string): boolean {
+  const [x, y] = [a, b].map((s) => s.replace(/^"(.*)"$/, "$1"));
+  if (x === undefined || y === undefined || x === y || x.length !== y.length) return false;
+  const token = (s: string) => /^[0-9A-Za-z_-]{6,}$/.test(s) && /[A-Za-z]/.test(s);
+  const code = (s: string) => /^[A-Z0-9]{4,}$/.test(s) && /[A-Z]/.test(s);
+  if (code(x) && code(y)) return true;
+  return token(x) && token(y) && /\d/.test(x) && /\d/.test(y);
+}

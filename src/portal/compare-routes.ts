@@ -27,6 +27,7 @@ import type { PairBackend } from "../backend/pair-backend.js";
 import type { ObservedAction, RequestWindows, WroteFact } from "../backend/types.js";
 import type { BaseTestsReply } from "../basetests/types.js";
 import { changedFiles, serviceDirs } from "../branchmap/diff.js";
+import { detectMobile } from "../compare/mobile-hint.js";
 import { loadConfig } from "../config/load.js";
 import { readMarks } from "../config/noise.js";
 import { parseVariant } from "../data/perturb.js";
@@ -114,6 +115,16 @@ export function compareRoutes(
         if (e instanceof NotReadyError) return send(res, 409, { error: e.message });
         throw e;
       }
+    }),
+    // Does the base's web service look like a phone's app: asked of its own port, never through the proxy.
+    liveRow(compare, "GET", "mobile-hint", async ({ req, res, pair }, live) => {
+      void live;
+      const service = new URL(req.url ?? "", "http://x").searchParams.get("service") ?? "";
+      const port = Object.hasOwn(pair.sides.base.ports, service)
+        ? pair.sides.base.ports[service]
+        : undefined;
+      if (port === undefined) return send(res, 404, { error: "no such service" });
+      send(res, 200, { reason: await detectMobile(port) });
     }),
     liveRow(compare, "GET", "answers", async ({ res, pair }, live) =>
       send(res, 200, live.proxies.answers(pair.hash)),

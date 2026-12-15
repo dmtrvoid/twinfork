@@ -13,7 +13,7 @@ import {
   draftPath,
 } from "../branch-state.js";
 import { stateDir } from "../state.js";
-import { readiness } from "./thread.js";
+import { readiness } from "./readiness.js";
 import type { ReviewFile } from "./types.js";
 
 /** What an archive holds, in the words `clean` says it. */

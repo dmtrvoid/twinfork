@@ -2,9 +2,9 @@
 // 312 px column — the head (PanelHead.tsx), the cards (ItemList.tsx, ItemCard.tsx), the composer at the foot whatever is selected —
 // ⇄ a 38 px rail (cells of 26: the items, «Off the page», «Scenarios», the decision at the foot). At the bottom (P2) a
 // 300 px panel — the head on one line, the list and, beside it, the selected card with the composer under it — ⇄ the
-// collapsed line (38 px; on a narrow window one line of 48). Expanded or not is the screen's `panelOpen`
+// collapsed line (38 px; on a narrow window one line of 48 — with an item picked, its card under it). Expanded or not is the screen's `panelOpen`
 // (L); where it stands — layout.ts (Shift+L); its frame — `panelFrame`.
-import { ArrowUp, ChevronLeft, ChevronRight, ChevronUp, Folder, Play } from "lucide-react";
+import { ArrowUp, ChevronLeft, ChevronRight, ChevronUp, Folder, List, Play } from "lucide-react";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { WORK_PANE_EDGE } from "@/components/ui/work";
@@ -12,15 +12,16 @@ import { Rail, RailCell } from "@/components/work";
 import { cn } from "@/lib/utils";
 import { isElement, isOffPage, pagesOf } from "../../../../compare/list.js";
 import { isPicked, type Row, rowUid } from "../../../../compare/rows.js";
-import { KEY_HINT } from "../../../../text/key-words.js";
+import { FOLD_HINT, KEY_HINT } from "../../../../text/key-words.js";
 import { DECISION, TASK_WORD } from "../../../../text/review-words.js";
 import { useWorkspace } from "../../shell/layout";
 import { headline } from "../headline";
+import { useRoomyLine } from "../hooks";
 import { ItemTile } from "../ItemTile";
 import { type CompareActions, useCompare } from "../model";
 import { CommitPicker } from "../older";
 import { ChatButton } from "../review/ChatButton";
-import { Composer } from "../review/Composer";
+import { CardsHoldComposer, Composer } from "../review/Composer";
 import { DecisionBar, DecisionMenu } from "../review/DecisionBar";
 import { EndCard } from "../review/EndCard";
 import { POINTED, RowActions, useDecisionPoint, useSay } from "../review/ItemActions";
@@ -59,6 +60,7 @@ import { RoundDot } from "./RoundList";
 import { taskWords } from "./RowParts";
 import { PanelRowsProvider, usePanelRows } from "./rows";
 import { SnapshotStrip } from "./SnapshotStrip";
+import { StartOverButton } from "./StartOver";
 import { taskNothing } from "./TaskRow";
 
 export function ItemPanel() {
@@ -175,14 +177,19 @@ function Column({
         </div>
         <PanelCommits className="mt-1" />
         <Segments className="mt-2" />
-        <Progress className="mt-1.25" />
+        <div className="mt-1.25 flex items-baseline gap-2">
+          <Progress className="min-w-0 flex-1" />
+          <StartOverButton />
+        </div>
         <PartLines className="mt-1.5" />
         <Filter className="mt-1.75" value={filter} onChange={onFilter} />
       </header>
       <SnapshotStrip />
       <EndCard />
       <FixTurnLine filter={filter} onFilter={onFilter} />
-      <ItemList filter={filter} className="flex-1" />
+      <CardsHoldComposer value>
+        <ItemList filter={filter} className="flex-1" />
+      </CardsHoldComposer>
       <Composer />
     </aside>
   );
@@ -304,6 +311,7 @@ function Bottom({
   onFilter: (f: ItemFilter) => void;
 }) {
   const { wide } = useWorkspace();
+  const roomy = useRoomyLine();
   return (
     <section
       aria-label="Items"
@@ -331,7 +339,7 @@ function Bottom({
           </span>
         )}
         <Segments className={cn("w-16", wide && "max-w-16 min-w-0 grow-[1000] basis-0")} />
-        <Progress short={!wide} cut={wide} />
+        <Progress short={!roomy} cut={wide} />
         <Filter
           short
           className={cn(wide ? "shrink-0" : "order-last w-full")}
@@ -365,7 +373,9 @@ function Bottom({
           <SnapshotStrip />
           <EndCard />
           <FixTurnLine filter={filter} onFilter={onFilter} />
-          <ItemList filter={filter} className="flex-1" />
+          <CardsHoldComposer value>
+            <ItemList filter={filter} className="flex-1" />
+          </CardsHoldComposer>
           <Composer />
         </>
       )}
@@ -397,7 +407,7 @@ function Bar() {
       {rows.length ? "Pick an item — ‹ › or J / K" : "No items yet"}
     </span>
   );
-  // The item's own row of buttons (review/ItemActions.tsx `RowActions`); on a narrow window the words are their signs.
+  // The item's own row of buttons (review/ItemActions.tsx `RowActions`).
   const buttons = view && f && (
     <span className="flex shrink-0 gap-1.25">
       <RowActions
@@ -407,9 +417,6 @@ function Bar() {
         busy={busy}
         pages={f.pages}
         nothing={f.nothing}
-        accept={wide ? undefined : "✓"}
-        sign={!wide}
-        comment={wide ? undefined : "Comment"}
         onComment={() => actions.comment(f.uid)}
       />
     </span>
@@ -420,27 +427,53 @@ function Bar() {
     </Button>
   );
   if (!wide) {
-    // One line — the
-    // chevron that opens the list, ‹ «2/5» and «N left» under it ›, the item, its buttons; the decision is
-    // in «⋯» of the line on top (NarrowChrome.tsx).
-    return (
-      <section
-        aria-label="Items"
-        data-panel="bar"
-        className={cn(WORK_PANE_EDGE, "flex h-12 shrink-0 items-center gap-1 px-2")}
-      >
-        <PanelFoldToggle edge="bottom" />
+    // The chevron that opens the list, ‹ «2/5» and «N left» under it ›; the decision is in «⋯» of the line on top
+    // (NarrowChrome.tsx). An item picked: its card under the line, whole — right under the site, where its place is lit.
+    const line = (
+      <div className={cn("flex shrink-0 items-center gap-1 px-2", f ? "h-9.5" : "h-12")}>
+        {/* Over the picked item's card the list is a word: a bare chevron was not read as «the list is here». */}
+        {f ? (
+          <Button
+            variant="soft"
+            size="22"
+            aria-label={FOLD_HINT.panel.unfold}
+            title={FOLD_HINT.panel.unfold}
+            onClick={() => actions.setPanelOpen(true)}
+          >
+            <List />
+            List
+          </Button>
+        ) : (
+          <PanelFoldToggle edge="bottom" />
+        )}
+        {f && <span className="flex-1" />}
         {step(KEY_HINT.prev, actions.prev, ChevronLeft)}
         {/* The position among the rows J / K walk (a place, not a count), and under it the count's «N left». */}
-        <span {...countData(count)} className="flex shrink-0 flex-col items-center tabular-nums">
+        <span
+          {...countData(count)}
+          className={cn("flex shrink-0 items-center tabular-nums", f ? "gap-2 px-1" : "flex-col")}
+        >
           <span className="text-meta font-medium">
             {row ? `${at + 1}/${rows.length}` : rows.length}
           </span>
           {view && <span className="text-caption text-muted-foreground">{count.left} left</span>}
         </span>
         {step(KEY_HINT.next, actions.next, ChevronRight)}
-        <span className="ml-1 min-w-0 flex-1">{current}</span>
-        {buttons}
+        {!f && <span className="ml-1 min-w-0 flex-1">{current}</span>}
+      </div>
+    );
+    return (
+      <section
+        aria-label="Items"
+        data-panel="bar"
+        className={cn(WORK_PANE_EDGE, "flex max-h-[45dvh] shrink-0 flex-col overflow-hidden")}
+      >
+        {line}
+        {f && (
+          <div className="min-h-0 overflow-y-auto">
+            <SelectedCard />
+          </div>
+        )}
       </section>
     );
   }

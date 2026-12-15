@@ -35,7 +35,7 @@ import {
   type StepId,
   versionPorts,
 } from "../types.js";
-import { answersHtml, pageMark, webMismatch } from "../web-service.js";
+import { answersHtml, pageMark, pageStatus, webMismatch } from "../web-service.js";
 import { notePoint } from "./points.js";
 import type { StepExecutor, StepIO } from "./sequence.js";
 
@@ -492,18 +492,36 @@ export function versionSteps(ctx: VersionContext): StepExecutor {
                 if (!(e instanceof StartedAgain)) throw e;
               }
             }
-            if (status !== undefined && status >= 500) {
-              const cause = errorCause(tailFile(serviceLog(ctx.logDir, name), CAUSE_LINES));
-              failing[name] = { status, path: svc.health, cause };
-              io.log(LIFE_WORDS.healthUpFailing(name, status, svc.health, cause));
-            } else io.log(`${name} answers on :${st.ports[name]}`);
+            const fails = (got: number, path: string, causeOf: (lines: string[]) => string) => {
+              const lines = tailFile(serviceLog(ctx.logDir, name), CAUSE_LINES);
+              const cause = causeOf(lines);
+              failing[name] = { status: got, path, cause, tail: lines.slice(-TAIL_KEPT) };
+              io.log(LIFE_WORDS.healthUpFailing(name, got, path, cause));
+            };
+            if (status !== undefined && status >= 500) fails(status, svc.health, errorCause);
+            else io.log(`${name} answers on :${st.ports[name]}`);
             // The environment sent its URLs by the folder; the screen frames it by «/» — and the
             // keeper's proxies take this answer (ProxyRegistry), not asking «/» a second time.
             const port = st.ports[name];
             const html = port === undefined ? null : await answersHtml(port);
             if (html !== null) heard[name] = html;
-            const odd = webMismatch(name, pageMark(join(st.dir, pagesFolder(svc))), html);
+            const mark = pageMark(join(st.dir, pagesFolder(svc)));
+            const odd = webMismatch(name, mark, html);
             if (odd) io.log(odd);
+            // `health` may answer while the pages do not (a migration that failed inside the start script): the first
+            // page the person will look at is asked too. Not of one service among several with no pages folder: an
+            // API's own 404 on «/» (Express answers it in HTML) says nothing about the app's pages.
+            const pages = mark !== null || Object.keys(config.services).length === 1;
+            const [first] = config.routes;
+            if (port === undefined || !html || !pages || first === undefined || failing[name])
+              return;
+            const got = await pageStatus(port, first, io.signal);
+            if (got === null || (got !== 404 && got < 500)) return;
+            fails(got, first, (lines) => {
+              // The last line of a quiet log is not a cause.
+              const said = errorCause(lines);
+              return ERROR_WORDS.test(said) || ERROR_STATEMENT.test(said) ? said : "";
+            });
           }),
         );
         return "done";
@@ -515,6 +533,8 @@ export function versionSteps(ctx: VersionContext): StepExecutor {
 /** How much of a service's log the cause is looked for in, and how much of it the journal shows. */
 const CAUSE_LINES = 80;
 const SHOWN_LINES = 20;
+/** How much of its log a failing page keeps for the message to the agent. */
+const TAIL_KEPT = 15;
 
 const ERROR_WORDS =
   /\b(error|fatal|exception|panic|missing|not found|no such|failed|cannot|can't|denied|refused)\b/i;

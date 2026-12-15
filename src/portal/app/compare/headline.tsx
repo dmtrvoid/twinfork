@@ -8,6 +8,7 @@ import { isChecking, isElement, pageOf } from "../../../compare/list.js";
 import { headlineOn } from "../../../data/head.js";
 import type { ValuePair } from "../../../data/types.js";
 import { describeSubject, GONE } from "../../../review/subject.js";
+import { API_WORDS } from "../../../text/backend-words.js";
 import { CHECKING_WORDS, HEAD_TITLE } from "../../../text/data-words.js";
 
 /** «~~$3,924.24~~ → $5,222.24». */
@@ -71,6 +72,8 @@ export function headline(e: Entry): { main: React.ReactNode; sub: string } {
   if (isChecking(e)) return { main: CHECKING_WORDS, sub: "" };
   if (e.kind === "data") return { main: <DataHeadline entry={e} />, sub: e.gone ? GONE : "" };
   const d = describeSubject(e);
+  if (e.kind === "api-headers" && !d.gone)
+    return { main: d.title, sub: API_WORDS.headers.card(d.title, d.subtitle) };
   if (isElement(e) && e.item.repeat?.values)
     return { main: <FoldTitle label={d.title} />, sub: d.subtitle };
   if (d.change && !d.gone) {

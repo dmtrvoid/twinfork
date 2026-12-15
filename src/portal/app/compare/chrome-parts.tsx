@@ -16,6 +16,14 @@ import { useCompare } from "./model";
 /** The words of the version switch: what was and what became. */
 const SIDE_WORD = { base: ["Before", "base"], branch: ["After", "branch"] } as const;
 
+/** A tool's word: shown where the toolbar is wide enough for the address to keep its place, else its hint says it. */
+export const TOOL_WORD = "hidden text-ui font-medium whitespace-nowrap @min-[860px]:inline";
+/** A word that gives its place to a crowded toolbar's address. */
+export const WORD_YIELDS = "@max-[979px]:group-data-crowded/toolbar:hidden";
+/** The tool that has one: the icon and the word in a row. */
+export const TOOL_WITH_WORD =
+  "@min-[860px]:flex @min-[860px]:w-auto @min-[860px]:items-center @min-[860px]:gap-1.25 @min-[860px]:px-1.75";
+
 /**
  * An icon button of the chrome, 22: quiet grey, a hover fill; a toggle that is on is sunk with a
  * hairline. The hint (the tooltip, key in quiet mono) is on hover and focus; the accessible name is `label`.
@@ -25,11 +33,17 @@ export function IconTool({
   hint,
   keyHint,
   pressed,
+  word,
+  wordYields = false,
   children,
   className,
   ...rest
 }: {
   label: string;
+  /** The icon's word beside it, where the toolbar has the room (`TOOL_WORD`): a sign nobody reads alone. */
+  word?: string;
+  /** The word goes first when the toolbar is crowded (`data-crowded`). */
+  wordYields?: boolean;
   /** What the tooltip says when it is not the label alone («Resetting…», «Logged out»). */
   hint?: ReactNode;
   keyHint?: string;
@@ -47,12 +61,14 @@ export function IconTool({
           className={cn(
             "grid size-5.5 shrink-0 place-items-center rounded-md text-muted-foreground outline-none hover:bg-muted hover:text-foreground disabled:pointer-events-none disabled:opacity-45 [&_svg:not([class*='size-'])]:size-3.25",
             FOCUS_OUTLINE,
+            word && TOOL_WITH_WORD,
             pressed && "bg-sunk text-foreground ring-1 ring-border ring-inset",
             className,
           )}
           {...rest}
         >
           {children}
+          {word && <span className={cn(TOOL_WORD, wordYields && WORD_YIELDS)}>{word}</span>}
         </button>
       </TooltipTrigger>
       <TooltipContent side="bottom">
@@ -87,7 +103,10 @@ export function VersionSwitch({ short = false }: { short?: boolean }) {
             <span
               className={cn(
                 "font-normal text-muted-foreground",
-                side === "branch" && state.pair?.older && "font-mono text-kind-changed-ink",
+                // a crowded toolbar: «Before» and «After» say it, the name keeps the rest; an older commit stays said
+                side === "branch" && state.pair?.older
+                  ? "font-mono text-kind-changed-ink"
+                  : "@max-[979px]:group-data-crowded/toolbar:sr-only",
               )}
             >
               {side === "branch" ? branchWord(state.pair?.older) : SIDE_WORD[side][1]}

@@ -3,7 +3,7 @@
 // narrow window). The item's and the objection's sheets are gone: the composer (Composer.tsx) took them.
 import { type Sheet as Decision, useCompare } from "../model";
 import { DecisionShell } from "./DecisionShell";
-import { DiscardBody, MergeBody, ReturnBody } from "./Decisions";
+import { DiscardBody, MergeBody, ReturnBody, StartOverBody } from "./Decisions";
 import { SummaryBody } from "./SummaryBody";
 
 const is = (sheet: Decision | null, kind: Decision["kind"]) => sheet?.kind === kind;
@@ -22,6 +22,9 @@ export function ReviewSheets() {
       </DecisionShell>
       <DecisionShell open={is(sheet, "merge")} alert width={480}>
         <MergeBody />
+      </DecisionShell>
+      <DecisionShell open={is(sheet, "start-over")} alert width={440}>
+        <StartOverBody />
       </DecisionShell>
       <DecisionShell open={is(sheet, "discard")} alert>
         <DiscardBody />

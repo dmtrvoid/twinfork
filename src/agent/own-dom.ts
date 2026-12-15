@@ -19,6 +19,9 @@ function take() {
     id: getter<string>(E, "id"),
     classes: getter<DOMTokenList>(E, "classList"),
     kids: getter<HTMLCollection>(E, "children"),
+    parent: getter<Element | null>(Node.prototype, "parentElement"),
+    query: E.querySelector,
+    contains: Node.prototype.contains,
     shadow: getter<ShadowRoot | null>(E, "shadowRoot"),
     nodes: getter<NodeListOf<ChildNode>>(Node.prototype, "childNodes"),
     text: getter<string | null>(Node.prototype, "textContent"),
@@ -48,6 +51,10 @@ export const hasAttr = (el: Element, name: string): boolean => own().hasAttribut
 export const rectOf = (el: Element): DOMRect => own().rect.call(el);
 export const classesOf = (el: Element): DOMTokenList => own().classes.call(el);
 export const kidsOf = (el: Element): HTMLCollection => own().kids.call(el);
+export const parentOf = (el: Element): Element | null => own().parent.call(el);
+export const queryIn = (el: Element, selector: string): Element | null =>
+  own().query.call(el, selector);
+export const holds = (el: Element, other: Node): boolean => own().contains.call(el, other);
 export const shadowOf = (el: Element): ShadowRoot | null => own().shadow.call(el);
 export const nodesOf = (el: Node): NodeListOf<ChildNode> => own().nodes.call(el);
 export const textOf = (n: Node): string | null => own().text.call(n);

@@ -3,7 +3,7 @@
 // `el.value = …`), clicks as the full pointer/mouse sequence at a point inside the element, keys
 // as keydown/keyup, scrolling by what actually scrolls the element (a container or the page).
 import type { Point } from "../compare/anchor.js";
-import type { EditKey, TypedKey } from "../compare/steps.js";
+import type { EditKey, Modifiers, TypedKey } from "../compare/steps.js";
 import { rootOf, submitForm } from "./own-dom.js";
 import { editableHost, focusableAt, hold, standing, tell as tellFocusMove } from "./stand-in.js";
 
@@ -278,6 +278,7 @@ function codeOf(key: string): string {
 const keyInit = (
   key: string,
   shift: boolean,
+  held: Modifiers = {},
 ): KeyboardEventInit & { keyCode: number; which: number } => {
   const keyCode =
     KEY_CODES[key] ?? (key.length === 1 ? (key.toUpperCase().codePointAt(0) ?? 0) : 0);
@@ -287,6 +288,9 @@ const keyInit = (
     keyCode,
     which: keyCode,
     shiftKey: shift,
+    ctrlKey: !!held.ctrl,
+    metaKey: !!held.meta,
+    altKey: !!held.alt,
     bubbles: true,
     cancelable: true,
     composed: true,
@@ -387,10 +391,36 @@ function moveCaret(el: Element, key: EditKey, shift: boolean) {
 }
 
 /**
+ * What the browser does with a chord in an editable element when the page left it to the browser: Ctrl/⌘+Z takes back,
+ * with Shift (or Y) brings back, B / I / U style the text of an editable block, A selects all, X cuts. The editor that
+ * handles the chord itself cancels its keydown, and none of this runs.
+ */
+function chordDefault(el: Element, chord: string, shift: boolean) {
+  const c = chord.toLowerCase();
+  const block = (el as HTMLElement).isContentEditable;
+  if (block) caretInside(el);
+  if (c === "z") document.execCommand(shift ? "redo" : "undo");
+  else if (c === "y") document.execCommand("redo");
+  else if (c === "a") {
+    if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) el.select();
+    else getSelection()?.selectAllChildren(el);
+  } else if (c === "x") document.execCommand("delete");
+  else if (block && CHORD_STYLES[c]) document.execCommand(CHORD_STYLES[c]);
+}
+
+const CHORD_STYLES: Record<string, string> = { b: "bold", i: "italic", u: "underline" };
+
+/**
  * One key of a `keys` step, on the element that has the focus — as a person's key reaches it: keydown (keypress for
  * text), what the key does unless the page cancelled it, keyup. The page's handlers do the rest, as for a person.
  */
 export function typeKey(el: Element, k: TypedKey) {
+  if ("chord" in k) {
+    const o = keyInit(k.chord, !!k.shift, k);
+    if (el.dispatchEvent(new KeyboardEvent("keydown", o))) chordDefault(el, k.chord, !!k.shift);
+    (focusedElement() ?? el).dispatchEvent(new KeyboardEvent("keyup", o));
+    return;
+  }
   if ("text" in k) {
     for (const ch of k.text) {
       const o = keyInit(ch, ch !== ch.toLowerCase());
@@ -436,6 +466,17 @@ export const submitsOnEnter = (el: Element): el is HTMLInputElement =>
   el instanceof HTMLInputElement &&
   !isButtonInput(el) &&
   !["checkbox", "radio", "file", "color", "hidden"].includes(el.type);
+
+/**
+ * A text field that says it opens a list — a combobox, a field with a popup (`aria-haspopup`, `aria-expanded`): a click on
+ * it opens the list, not the caret only, so the click is a step of its own as well as the value typed (a base-ui
+ * combobox opened by a click no step recorded — in one version only, 20 items counted). A select keeps the browser's list.
+ */
+export const opensList = (el: Element): boolean =>
+  (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) &&
+  (el.getAttribute("role") === "combobox" ||
+    (el.hasAttribute("aria-haspopup") && el.getAttribute("aria-haspopup") !== "false") ||
+    el.hasAttribute("aria-expanded"));
 
 /** An input that is a button: a click on it is a step of its own, it holds no value a person sets. */
 export const isButtonInput = (el: Element): boolean =>
@@ -515,14 +556,41 @@ export function pressEnter(
   (now && now !== focused ? now : el).dispatchEvent(new KeyboardEvent("keyup", o));
 }
 
-/** keydown and keyup of a key on an element; Tab also moves the focus — when this page has it. */
-export function pressKey(el: Element, key: string, shift: boolean) {
-  const o = keyInit(key, shift);
+/**
+ * keydown and keyup of a key on an element, with the modifiers it was pressed with (a shortcut of the page); Tab also
+ * moves the focus — when this page has it.
+ */
+export function pressKey(el: Element, key: string, shift: boolean, held: Modifiers = {}) {
+  const o = keyInit(key, shift, held);
   const down = new KeyboardEvent("keydown", o);
   el.dispatchEvent(down);
+  // A character without Ctrl or ⌘ is heard as keypress too, as the browser sends it: shortcut libraries listen there.
+  if ([...key].length === 1 && !held.ctrl && !held.meta && !down.defaultPrevented)
+    el.dispatchEvent(new KeyboardEvent("keypress", { ...o, charCode: key.codePointAt(0) }));
   // The focus moves — the real one while this page has it, else held for the page (stand-in.ts).
   if (key === "Tab" && !down.defaultPrevented) moveFocus(el, shift);
+  // What the browser itself does with Escape: an untrusted key does not close a modal <dialog> or a popover.
+  if (key === "Escape" && !down.defaultPrevented) dismissTopmost();
   el.dispatchEvent(new KeyboardEvent("keyup", o));
+}
+
+/**
+ * The browser's own Escape (listmonk, 2026-12-13: the leader's native popover closed, the repeated one stayed open): the
+ * topmost of an open modal <dialog> — it hears `cancel` first and may keep itself open — and an open popover. A page that
+ * took Escape itself (`preventDefault` on keydown) keeps both, as in the browser.
+ */
+function dismissTopmost() {
+  const modal = [...document.querySelectorAll("dialog")]
+    .filter((d) => d.open && d.matches(":modal"))
+    .at(-1);
+  if (modal) {
+    if (modal.dispatchEvent(new Event("cancel", { cancelable: true }))) modal.close();
+    return;
+  }
+  const popover = [...document.querySelectorAll<HTMLElement>("[popover]")]
+    .filter((p) => p.matches(":popover-open") && p.getAttribute("popover") !== "manual")
+    .at(-1);
+  popover?.hidePopover();
 }
 
 const TABBABLE = 'a[href], button, input, select, textarea, [tabindex], [contenteditable="true"]';

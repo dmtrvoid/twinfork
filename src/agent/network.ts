@@ -6,6 +6,7 @@ import type { Started } from "../compare/protocol.js";
 import { NETWORK_QUIET_MAX_MS, NETWORK_QUIET_MS } from "../text/rules.js";
 import { sleep } from "./dom.js";
 import { formAction, formMethod } from "./own-dom.js";
+import { Polls, pollKey } from "./polls.js";
 import { sameOriginPath } from "./step-rules.js";
 
 /** Who hears about requests: the recorder attributes them to the action that is open. */
@@ -27,7 +28,9 @@ export const CHANNELS = ["WebSocket", "EventSource", "Worker", "SharedWorker"] a
 export type ChannelKind = (typeof CHANNELS)[number];
 
 export class Network {
+  /** Requests in flight the page may wait for: every one but the long polls. */
   private inflight = 0;
+  private polls = new Polls();
   private lastNet = 0;
   /** Requests started so far (fetch, XHR, beacons): a step's window saw one if it grew (Performer). */
   starts = 0;
@@ -38,19 +41,34 @@ export class Network {
 
   // ---------- watching ----------
 
-  private started(method: string, url: string, beacon = false) {
+  /** A request starts: `heard` — its answer is in (the page's own handlers may ask again at once), `over` — it has ended. */
+  private started(method: string, url: string, beacon = false): { heard(): void; over(): void } {
+    const since = performance.now();
+    const key = pollKey(method, url);
+    const poll = !beacon && this.polls.asked(key, since);
     this.starts += 1;
-    this.inflight += 1;
-    this.lastNet = performance.now();
+    if (!poll) {
+      this.inflight += 1;
+      this.lastNet = since;
+    }
     const request = { method: method.toUpperCase(), url, ...(beacon ? { beacon } : {}) };
     this.sink.started(request);
     this.sink.origin?.(request, new Error().stack);
-  }
-  private ended() {
-    const was = this.inflight;
-    this.inflight = Math.max(0, was - 1);
-    this.lastNet = performance.now();
-    if (was > 0 && this.inflight === 0) this.sink.answered?.();
+    let [heard, over] = [false, false];
+    const hear = () => {
+      if (!heard) this.polls.answered(key, since, performance.now());
+      heard = true;
+    };
+    const end = () => {
+      hear();
+      if (over || poll) return;
+      over = true;
+      const was = this.inflight;
+      this.inflight = Math.max(0, was - 1);
+      this.lastNet = performance.now();
+      if (was > 0 && this.inflight === 0) this.sink.answered?.();
+    };
+    return { heard: hear, over: end };
   }
 
   private watch() {
@@ -59,8 +77,8 @@ export class Network {
     window.fetch = function (input: RequestInfo | URL, init?: RequestInit) {
       const method = init?.method ?? (input instanceof Request ? input.method : "GET");
       const url = input instanceof Request ? input.url : String(input);
-      self.started(method, url);
-      return orig.call(this, input, init).finally(() => self.ended());
+      const { over } = self.started(method, url);
+      return orig.call(this, input, init).finally(over);
     };
     const open = XMLHttpRequest.prototype.open;
     const send = XMLHttpRequest.prototype.send;
@@ -74,16 +92,16 @@ export class Network {
       body?: Document | XMLHttpRequestBodyInit | null,
     ) {
       const m = meta.get(this) ?? { method: "GET", url: "" };
-      self.started(m.method, m.url);
-      this.addEventListener("loadend", () => self.ended(), { once: true });
+      const { heard, over } = self.started(m.method, m.url);
+      this.addEventListener("readystatechange", () => this.readyState === 4 && heard());
+      this.addEventListener("loadend", over, { once: true });
       return send.call(this, body);
     };
     // A beacon has no answer to wait for: it starts and ends at once.
     const beacon = navigator.sendBeacon?.bind(navigator);
     if (beacon) {
       navigator.sendBeacon = (url: string | URL, data?: BodyInit | null) => {
-        self.started("POST", String(url), true);
-        self.ended();
+        self.started("POST", String(url), true).over();
         return beacon(url, data);
       };
     }
@@ -126,7 +144,7 @@ export class Network {
 
   /**
    * A request of the page (fetch, XHR) has no answer yet — what the page shows may still
-   * wait for it. A beacon ends at once: it never counts.
+   * wait for it. A beacon ends at once, and nothing waits for a long poll (polls.ts): neither counts.
    */
   get unanswered(): boolean {
     return this.inflight > 0;

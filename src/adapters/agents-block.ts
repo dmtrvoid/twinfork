@@ -20,8 +20,8 @@ To keep the list of changes accurate:
 - Describe the branch intent in \`.twinfork/intent.md\` and commit it with the branch (create the file if it is not there):
   sections \`## What changes\` and \`## What must not change\`. Twinfork quotes it in the comments it sends back.
 - For every visible change that takes steps to reach (open a modal, go through a form step,
-  pick a tab), write a scenario \`.twinfork/scenarios/<name>.json\` — Twinfork replays it
-  in both versions and opens the change in one click:
+  pick a tab), write a scenario \`.twinfork/scenarios/<name>.json\` — when the review opens,
+  Twinfork plays it by itself in both versions and stands on its last step, so end it on the change:
   \`{ "version": 1, "name": "<name>", "start": "/path", "source": "agent", "steps": [...] }\`.
   Steps: \`{ "type": "click", "target": {...} }\` (\`"count": 2\` — a double click; \`"at": { "x": 0.9, "y": 0.5 }\` — a
   point as shares of the element), \`{ "type": "input", "target": {...}, "value": "…" }\` (a field; a \`<select>\` takes the

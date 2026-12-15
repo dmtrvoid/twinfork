@@ -5,7 +5,8 @@
 // Two tries per tab session; still on the login page after that — "failed", said out loud.
 // An app that draws its sign-in form over whatever page is open (no login page to go to) is
 // signed in where the form is, but only a form that reads as a sign-in by itself (`LoginForm.signIn`): off the
-// login page a change-password or a sign-up form must not get the test user.
+// login page a change-password or a sign-up form must not get the test user. On the login page a form of a password alone
+// is the sign-in of a one-owner app (PostOwl): the password goes in, the user is not asked for.
 // Once the session has stayed signed in, the login page is the person's: a logout lands there
 // and must stay there, otherwise the form would sign straight back in. That is of one run of the
 // pair (`AgentConfig.run`): a new pair of the same branch in the same tab signs in again.
@@ -23,8 +24,6 @@ const nativeFetch: typeof fetch | undefined =
 
 /** The login form as found on the page: a password field and, next to it, a user field. */
 export interface LoginForm {
-  /** A user-name field was found beside the password one. */
-  hasUser: boolean;
   /**
    * It reads as a sign-in by itself, wherever it stands: the only visible password field of the document (not
    * `autocomplete="new-password"`) and a user field that says it is one (`autocomplete` username or email, an email
@@ -89,7 +88,6 @@ export function pageEnv(): LoginEnv {
           i !== password && visible(i) && (["email", "text", "tel"].includes(i.type) || named(i)),
       );
       return {
-        hasUser: !!user,
         // A getter: only a form off the login page is asked, on each check of the page.
         get signIn() {
           const says =
@@ -104,10 +102,12 @@ export function pageEnv(): LoginEnv {
         submit(unhandled) {
           const form = password.form;
           // If the app does not take the submit (not hydrated yet), the browser would send the
-          // form itself — a GET puts the password into the URL. Stop that; the caller retries.
+          // form itself — a GET puts the password into the URL. Stop that; the caller retries. A form the server takes
+          // by POST (Django, Go templates, Rails: no script at all) is the browser's to send: the password goes in
+          // the body, and holding it back left every server-rendered sign-in on its login page.
           if (form) {
             const guard = (e: Event) => {
-              if (e.defaultPrevented) return;
+              if (e.defaultPrevented || postsItself(e)) return;
               e.preventDefault();
               unhandled();
             };
@@ -125,6 +125,16 @@ export function pageEnv(): LoginEnv {
       };
     },
   };
+}
+
+/** A submit the browser sends by POST: the method of the button that submitted it, else of its form. */
+function postsItself(e: Event): boolean {
+  const form = e.target;
+  if (!(form instanceof HTMLFormElement)) return false;
+  const by = (e as SubmitEvent).submitter;
+  const method =
+    by instanceof HTMLButtonElement && by.hasAttribute("formmethod") ? by.formMethod : form.method;
+  return method === "post";
 }
 
 export class AutoLogin {
@@ -260,7 +270,8 @@ export class AutoLogin {
       this.set("failed");
       return;
     }
-    if (!form.hasUser || this.refused) {
+    // Off the login page a form is filled only if it reads as a sign-in (`formHere`); on it, a password alone is one too.
+    if (this.refused) {
       this.set("failed");
       return;
     }
@@ -286,7 +297,7 @@ export class AutoLogin {
   private announce() {
     if (this.state !== "none" || this.handedOver) return;
     if (this.tries >= LOGIN_TRIES || this.refused) return;
-    if (this.formHere()?.hasUser) this.set("trying");
+    if (this.formHere()) this.set("trying");
   }
 
   /** The form to fill here: on the login page any; elsewhere one the app drew over the page that reads as a sign-in. */

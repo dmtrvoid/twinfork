@@ -182,10 +182,15 @@ function hear(p: Looked, key: string, values: readonly (string | undefined)[]) {
  * noise, whenever it comes. Base's value on screen is one it said too. A place with no value to read (the tail of a long
  * text): no telling, no noise. A move has none by nature.
  */
-function keepsForm(p: Looked, key: string, { place, before, after }: Place): boolean {
+function keepsForm(p: Looked, key: string, at: Place): boolean {
+  return fitsSaid(p.said.get(key) ?? [], at);
+}
+
+/** `keepsForm` against what base said at the place on any page. */
+function fitsSaid(said: readonly string[], { place, before, after }: Place): boolean {
   if (place === MOVED) return true;
   if (before === undefined || after === undefined) return false;
-  return fitsFrame(after, [before, ...(p.said.get(key) ?? [])]);
+  return fitsFrame(after, [before, ...said]);
 }
 
 interface Out extends LookFrame {
@@ -200,6 +205,12 @@ interface Out extends LookFrame {
 
 export class SecondLook {
   private pages = new Map<string, Looked>();
+  /**
+   * Item and place → what base said there, on any page where an open moved it: the same element at the same place on
+   * another page (a footer's render time) is noise there too, before that page's own open — or without one. What that
+   * page's own open says comes first.
+   */
+  private everywhere = new Map<string, string[]>();
   private out: Out | null = null;
   private serial = 0;
   /** Base's page on screen: where, and since when it shows it. */
@@ -243,22 +254,23 @@ export class SecondLook {
   /** Of `items`, those base says differently on another open, as far as one said so. */
   noisy(base: Snapshot, items: readonly DiffItem[], keep: (it: DiffItem) => boolean): PageNoise[] {
     const p = this.pages.get(base.path);
-    if (!p?.judged.size) return [];
+    if (!p?.judged.size && !this.everywhere.size) return [];
     const out: PageNoise[] = [];
     for (const it of items) {
       const places = placesOf(it);
       if (!places?.length || keep(it)) continue;
       const stands = (at: Place) => {
         const key = placeKey(it.id, at.place);
-        return p.judged.get(key) != null && keepsForm(p, key, at);
+        const own = p?.judged.get(key);
+        if (own !== undefined) return own !== null && !!p && keepsForm(p, key, at);
+        const said = this.everywhere.get(key);
+        return !!said && fitsSaid(said, at);
       };
       if (!places.every(stands)) continue;
       const shown = places.find(({ change }) => change) ?? places[0];
-      out.push(
-        noiseRow(it, shown, {
-          again: (shown && p.judged.get(placeKey(it.id, shown.place))) ?? "",
-        }),
-      );
+      const key = shown && placeKey(it.id, shown.place);
+      const again = key ? (p?.judged.get(key) ?? this.everywhere.get(key)?.at(-1)) : undefined;
+      out.push(noiseRow(it, shown, { again: again ?? "" }));
     }
     return out;
   }
@@ -401,7 +413,10 @@ export class SecondLook {
       for (const [place, { moved, fits, said }] of byPlace) {
         const key = placeKey(item.id, place);
         if (p.judged.has(key)) continue;
-        if (moved && fits) p.judged.set(key, said);
+        if (moved && fits) {
+          p.judged.set(key, said);
+          this.everywhere.set(key, [...(p.said.get(key) ?? []), said]);
+        }
         // It moved, and the branch says what base never does: an edit, unless base says more of it on another open.
         else if (moved ? last : settled) p.judged.set(key, null);
       }
@@ -420,6 +435,7 @@ export class SecondLook {
 
   clear() {
     this.pages.clear();
+    this.everywhere.clear();
     this.out = null;
     this.here = null;
   }

@@ -634,7 +634,7 @@ export class PairObserver {
       const request = requestKey(g);
       const places = noisePlaces(
         this.noise.of(g.base)?.value,
-        marks.filter((m) => m.request === request).map((m) => m.field),
+        marks.filter((m) => m.request === request),
       );
       if (places.length) for (const t of [...g.base, ...g.branch]) noise.set(t, places);
       const tables = this.reads.of(g.base);

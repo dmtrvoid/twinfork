@@ -13,6 +13,9 @@ import {
   GEOMETRY_PLACE_MIN_PX,
   GEOMETRY_SIZE_MIN_PX,
   GEOMETRY_SIZE_MIN_SHARE,
+  GEOMETRY_SMALL_MAX_PX,
+  GEOMETRY_SMALL_MIN_PX,
+  GEOMETRY_SMALL_MIN_SHARE,
   OWN_CODE_MIN_PX,
 } from "../text/rules.js";
 import { fieldWords, noun } from "./labels.js";
@@ -47,9 +50,14 @@ const off = (d: number) => Math.abs(d) >= GEOMETRY_PLACE_MIN_PX;
 const ROUNDING_PX = 1;
 
 /** A size that changed enough: both thresholds, by the larger of the two (either way round the same). */
-const sizeOff = (p: number, q: number) =>
-  Math.abs(p - q) >= GEOMETRY_SIZE_MIN_PX &&
-  Math.abs(p - q) >= GEOMETRY_SIZE_MIN_SHARE * Math.max(p, q);
+const sizeOff = (p: number, q: number) => {
+  const d = Math.abs(p - q);
+  const big = Math.max(p, q);
+  // A small element (a bar, a dot, an icon) by its own finer rule: a few px are a third of it.
+  if (big <= GEOMETRY_SMALL_MAX_PX)
+    return d >= GEOMETRY_SMALL_MIN_PX && d >= GEOMETRY_SMALL_MIN_SHARE * big;
+  return d >= GEOMETRY_SIZE_MIN_PX && d >= GEOMETRY_SIZE_MIN_SHARE * big;
+};
 
 /**
  * How finely the relations of an element are read: a cascade's thresholds, or — the branch's own code draws it
@@ -429,6 +437,28 @@ function gaveWay(n: Member, axis: Axis, k: number, f: Flow, c: Causes): boolean 
 }
 
 /**
+ * The room between the element and its nearest earlier neighbour on its line along the axis — the one that stands before
+ * it in both versions — opened by as much as a change of place. Not a room that closed: an element that grew toward its
+ * neighbour keeping its far edge (a right-aligned button wider by its words) looks just the same as a gap gone.
+ */
+function gapOpened(n: Member, axis: Axis, k: number, f: Flow, t: Fineness): boolean {
+  const side = SIDE[axis];
+  const o = f.members
+    .slice(0, k)
+    .filter(
+      (m) =>
+        sameLine(m, n, axis) &&
+        m.at[axis] + m.x.rect[side] <= n.at[axis] + ROUNDING_PX &&
+        m.to[axis] + m.y.rect[side] <= n.to[axis] + ROUNDING_PX,
+    )
+    .at(-1);
+  if (!o) return false;
+  const was = n.at[axis] - o.at[axis] - o.x.rect[side];
+  const now = n.to[axis] - o.to[axis] - o.y.rect[side];
+  return now - was > 0 && t.off(now - was);
+}
+
+/**
  * A place on an axis follows a neighbour that came or left, words before it, a reflow, the parent's edge, an earlier
  * neighbour, a later one it gave way to.
  */
@@ -446,9 +476,12 @@ function placeFollows(n: Member, axis: Axis, k: number, f: Flow, c: Causes, t = 
   const [w0, w1] = [n.x.rect[side], n.y.rect[side]];
   // The parent's padding: its first child, in a parent that grew by more and says so itself.
   if (k === 0 && d * dp > 0 && Math.abs(d) <= Math.abs(dp) && t.sizeOff(pa, pb)) return true;
+  // A gap opened before it: an element stretched to the far edge keeps that edge — the parent's and its neighbours' —
+  // whatever pushed its near edge, so only its near edge says why it moved (80 px inside a window).
+  const near = gapOpened(n, axis, k, f, t);
   // The far edge or the middle of the parent. Of a parent that grew it says nothing: a hugging one keeps to its last
   // child whatever moved it.
-  if (axis === "x" || !t.off(dp)) {
+  if ((axis === "x" || !t.off(dp)) && !near) {
     if (t.holds(pb - n.to[axis] - w1, pa - n.at[axis] - w0)) return true;
     if (t.holds(n.to[axis] + (w1 - pb) / 2, n.at[axis] + (w0 - pa) / 2)) return true;
   }
@@ -459,8 +492,8 @@ function placeFollows(n: Member, axis: Axis, k: number, f: Flow, c: Causes, t = 
     return (
       t.holds(now, was) || // the same near edge
       t.holds(now - s1, was - s0) || // right after it
-      t.holds(now + w1 - s1, was + w0 - s0) || // the same far edge
-      t.holds(now + (w1 - s1) / 2, was + (w0 - s0) / 2) // the same middle
+      (!near && t.holds(now + w1 - s1, was + w0 - s0)) || // the same far edge
+      (!near && t.holds(now + (w1 - s1) / 2, was + (w0 - s0) / 2)) // the same middle
     );
   });
   return follows || gaveWay(n, axis, k, f, c);
@@ -539,6 +572,10 @@ function sideChanged(m: Member, o: Member): string | null {
  * `own` — the element (base and branch index) is drawn by the branch's own code (`own-code.ts`): its shift or size is a
  * change from `OWN_CODE_MIN_PX`, not from the thresholds of a cascade.
  */
+/** A box that ends before the page begins: nothing of it can be scrolled into view. */
+const offPage = (r: { x: number; y: number; w: number; h: number }) =>
+  r.y + r.h <= 0 || r.x + r.w <= 0;
+
 export function ownGeometry(
   A: Laid,
   B: Laid,
@@ -556,6 +593,9 @@ export function ownGeometry(
   for (const f of flows) {
     if (carried(f.pa)) continue;
     f.members.forEach((m, k) => {
+      // Wholly above or left of the page in both versions (a skip link kept at `top: -100%` until focused): no one sees
+      // it move — a page grown below it carried it further off (bakerydemo, 2026-12-13).
+      if (offPage(m.x.rect) && offPage(m.y.rect)) return;
       const t = own?.(m.a, m.b) === true ? OWN_CODE : CASCADE;
       const wide = t.sizeOff(m.x.rect.w, m.y.rect.w) && !widthFollows(m, k, f, causes, t);
       const tall = t.sizeOff(m.x.rect.h, m.y.rect.h) && !heightFollows(m, k, f, causes, t);

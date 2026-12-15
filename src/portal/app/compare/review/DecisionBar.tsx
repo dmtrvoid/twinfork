@@ -25,7 +25,7 @@ import { usePairs } from "../../pairs/store";
 import { navigate } from "../../router";
 import { decides } from "../fresh-press";
 import { canDecide, useCompare } from "../model";
-import { useCount, useDecision } from "./state";
+import { useDecision } from "./state";
 import { useUnshownOpen } from "./unshown-view";
 
 /**
@@ -150,18 +150,16 @@ export function DecisionMenu({
 }
 
 /**
- * The decision in the panel's head: «⋯» with the rest, then «Merge into main…» — primary and 600 once everything is
- * accepted, soft before. `data-ready` says which, for whoever reads the screen.
+ * The decision in the panel's head: «⋯» with the rest, then «Merge into main…» — primary and 600 once the branch is
+ * ready to merge (`Count.ready`), soft before. `data-ready` says which, for whoever reads the screen.
  */
 export function DecisionBar({ className }: { className?: string }) {
   const { state, actions } = useCompare();
   const d = useDecision();
-  // Files accepted without viewing — the merge is open, not the main button.
-  const blind = useCount().blind.length > 0;
   // A hook, so before the early return below (the bar drew before the review came: more hooks than the render before).
   const unshownOpen = useUnshownOpen().files;
   if (!d) return null;
-  const main = d.ready && !d.conflict && !blind;
+  const main = d.ready;
   // Lines no item shows wait for a look — «Merge into main…» is not the main button
   // then, it is dim; the card's «✓ Looked, accept» is the most visible one.
   const dim = unshownOpen > 0;

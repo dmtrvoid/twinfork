@@ -1,12 +1,16 @@
 {
   "name": "twinfork",
   "description": "Marketplace of the Twinfork plugin for Claude Code",
-  "owner": { "name": "Twinfork" },
+  "owner": {
+    "name": "Twinfork"
+  },
   "plugins": [
     {
       "name": "twinfork",
       "source": "./adapters/claude-code",
-      "description": "Review an agent's branch in Twinfork: the review window, /twinfork-feedback, a status line"
+      "description": "Compare an agent's branch with main as two running apps and review it element by element: the review window, a skill that opens it on request, /twinfork-feedback, a status line",
+      "keywords": ["code-review", "compare-branches", "visual-diff", "ai-agents", "git-worktree"],
+      "category": "development"
     }
   ]
 }

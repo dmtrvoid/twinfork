@@ -1,12 +1,21 @@
 {
   "name": "twinfork",
   "displayName": "Twinfork",
-  "version": "0.1.0-beta.2",
-  "description": "Review an agent's branch in Twinfork: the review window after a turn, /twinfork-feedback for comments, a status line. The plugin has no logic of its own — everything is in `npx twinfork`.",
+  "version": "0.1.0-beta.3",
+  "description": "Compare an AI agent's branch with main as two running apps, side by side or overlaid: the review window after a turn, element-level differences of the UI and the backend, /twinfork-feedback for comments, merge or discard. The plugin has no logic of its own — everything is in `npx twinfork`.",
   "author": {
     "name": "Dmitrii Agapov"
   },
   "license": "PolyForm-Noncommercial-1.0.0",
   "homepage": "https://github.com/dmtrvoid/twinfork",
-  "repository": "https://github.com/dmtrvoid/twinfork"
+  "repository": "https://github.com/dmtrvoid/twinfork",
+  "keywords": [
+    "code-review",
+    "compare-branches",
+    "visual-diff",
+    "ai-agents",
+    "git-worktree",
+    "acceptance-testing",
+    "branch-preview"
+  ]
 }

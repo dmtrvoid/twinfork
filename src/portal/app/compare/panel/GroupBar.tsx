@@ -214,7 +214,7 @@ export function GroupBar({
           </DropdownMenuContent>
         </DropdownMenu>
       </div>
-      <div className="mt-0.5 flex min-w-0 items-center gap-1.5 pl-5 whitespace-nowrap">
+      <div className="mt-0.5 flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 pl-5">
         <span className="h-1 w-8 shrink-0 overflow-hidden rounded-full bg-sunk" aria-hidden>
           <span
             className="block h-full bg-state-done"
@@ -239,8 +239,8 @@ export function GroupBar({
             {GROUP.undo(taken.length)}
           </Button>
         )}
-        <span className="min-w-0 truncate">
-          {[...what, ...(here ? [GROUP.onScreen(here, t.size)] : [])].map((w) => ` · ${w}`)}
+        <span className="min-w-0">
+          {[...what, ...(here ? [GROUP.onScreen(here, t.size)] : [])].join(" · ")}
         </span>
       </div>
       {lines.length > 0 && (

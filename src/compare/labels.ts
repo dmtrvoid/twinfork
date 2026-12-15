@@ -1,7 +1,10 @@
 // Human names for elements and changes, in the portal's language — the part that knows snapshots
 // (the words and the cut of any text are in src/text/labels.ts).
 import { fragmentsAround } from "../text/fragment.js";
+import { isGeneratedSegment } from "../text/ids.js";
 import { clip } from "../text/labels.js";
+import { coloursLine, coloursSide, fontLine } from "../text/look-words.js";
+import { LOOK_COLOURS, LOOK_FONT } from "../text/rules.js";
 import type { GeometryKind, SnapNode } from "./protocol.js";
 import type { DiffItem, FieldChange } from "./types.js";
 
@@ -47,9 +50,32 @@ export function noun(n: SnapNode): string {
   }
   if (n.tag === "input") return type === "date" ? "Date field" : "Field";
   if (n.tag === "svg") return "Icon";
+  if (n.tag === "img") return "Image";
   if (n.tag === "label") return "Label";
   if (n.text) return "Text";
   return `Element ${n.tag}`;
+}
+
+/** Tailwind's utilities alone: a class that is one of them says how an element looks, not what it is. */
+const UTILITY_WORD =
+  /^(?:flex|grid|block|inline|inline-block|inline-flex|inline-grid|hidden|contents|table|relative|absolute|fixed|sticky|static|truncate|underline|uppercase|lowercase|capitalize|italic|rounded|shadow|border|outline|ring|grow|shrink|container|isolate|antialiased|sr-only|visible|invisible|transition|transform|group|peer|prose|collapse)$/;
+/** … and their families: `font-bold`, `p-4`, `text-sm`, `-mt-2`, `bg-accent`, `gap-x-2`. */
+const UTILITY_FAMILY =
+  /^-?(?:p|px|py|pt|pr|pb|pl|ps|pe|m|mx|my|mt|mr|mb|ml|ms|me|w|h|min-w|min-h|max-w|max-h|size|gap|space|text|font|leading|tracking|bg|border|rounded|shadow|ring|outline|opacity|z|top|left|right|bottom|inset|start|end|items|justify|content|self|place|order|col|row|overflow|whitespace|break|cursor|select|pointer-events|transition|duration|ease|delay|animate|translate|rotate|scale|skew|origin|fill|stroke|object|aspect|shrink|grow|basis|flex|grid|decoration|list|align|mix-blend|backdrop|blur|brightness|filter|columns|float|clear|box|appearance|resize|scroll|snap|touch|will-change|line-clamp|divide|from|via|to|accent|caret|indent|underline-offset|line-through|no-underline|not-italic|normal-case)-/;
+
+/**
+ * The first of an element's classes that reads as its name (`menu-item`, `w-panel__header`), not as a utility of a CSS
+ * framework (`font-bold`, `[&_svg]:pointer-events-none`, `md:flex`, `p-0.5`); "" — none of them does.
+ */
+export function nameClass(classes: readonly string[]): string {
+  return (
+    classes.find(
+      (c) =>
+        !/[:[\]/().#=!@%]/.test(c) &&
+        // A BEM element (`w-panel__header`) is a name whatever its block's prefix.
+        (c.includes("__") || (!UTILITY_WORD.test(c) && !UTILITY_FAMILY.test(c))),
+    ) ?? ""
+  );
 }
 
 /** The plural of a kind `noun` names, in the middle of a sentence («buttons», «checkboxes»); others take an «s». */
@@ -64,8 +90,16 @@ export function nodeLabel(n: SnapNode, inner = ""): string {
   // A text keeps the words of the elements inside it (a number in a <strong>), set apart by a space;
   // a button or a link already says all its words itself.
   const text = kind === "Text" && n.text && inner ? `${n.text} ${inner}` : n.text;
-  const name = n.label || text || n.name || n.testid || "";
+  const name = n.label || text || n.name || n.testid || pictureFile(n);
   return name ? `${kind} “${clip(name)}”` : kind;
+}
+
+/** A picture nobody described (`alt=""`): its file's name; "" — another element, or a file nobody named. */
+function pictureFile(n: SnapNode): string {
+  if (n.tag !== "img") return "";
+  const file =
+    /([^/?#]+\.(?:png|jpe?g|gif|svg|webp|avif))(?:[?#]|$)/i.exec(n.attrs.src ?? "")?.[1] ?? "";
+  return isGeneratedSegment(file.replace(/\.\w+$/, "")) ? "" : file;
 }
 
 /** The element's kind with a name it is given: its aria-label, a heading's words («Heading h2 “Budget”»). */
@@ -186,6 +220,20 @@ export function fieldWords(c: FieldChange): FieldWords {
           line: `${name}: ${came ? "added" : "removed"}`,
         };
       }
+      // An element's own look (`ownLook`, an svg's colours): part by part, in words a person reads (look-words.ts).
+      const look = name === LOOK_COLOURS ? coloursLine(c.before, c.after) : "";
+      if (look)
+        return {
+          before: coloursSide(c.before, c.after, "before"),
+          after: coloursSide(c.before, c.after, "after"),
+          line: look,
+        };
+      if (name === LOOK_FONT && c.before && c.after)
+        return {
+          before: `font ${c.before}`,
+          after: `font ${c.after}`,
+          line: fontLine(c.before, c.after),
+        };
       const side = sides(30);
       return {
         before: `${name}: ${side.before}`,

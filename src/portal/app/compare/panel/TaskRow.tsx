@@ -3,6 +3,7 @@
 // found at its element as a word (500, no box — «No change in markup · styles not compared»), and inside, on the sunk
 // level, the changes found at it (`children`); selected, «Comment» / «Accept anyway» / «? Question».
 // Clicking the head selects the task and, its page not on screen, opens that page.
+
 import type { ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import type { TaskView } from "../../../../compare/tasks.js";
@@ -10,8 +11,10 @@ import { describeSubject, taskFound } from "../../../../review/subject.js";
 import { TASK_TOOL, TASK_WORD } from "../../../../text/review-words.js";
 import { ItemTile } from "../ItemTile";
 import { useCompare } from "../model";
+import { AcceptMark } from "../review/AcceptMark";
+import { CardComposer } from "../review/Composer";
 import { ACTS, ActionError, QuestionButton, RowActions, useSay } from "../review/ItemActions";
-import { AgentWord, StateMark } from "../review/marks";
+import { AgentWord } from "../review/marks";
 import { type Mark, useReviewView } from "../review/state";
 import { Thread } from "../review/Thread";
 import { Card, CardHead, type CardMode, Line, opens, SUB, taskWords } from "./RowParts";
@@ -82,7 +85,18 @@ export function TaskRow({
             )}
           </Line>
         }
-        mark={review && <StateMark label={label} mark={mark} onClick={select} />}
+        mark={
+          review && (
+            <AcceptMark
+              id={t.uid}
+              label={label}
+              mark={mark}
+              shown
+              selected={selected}
+              onSelect={select}
+            />
+          )
+        }
       />
       {/* `contents`: no box of its own, the line inside lays out as before. */}
       <span
@@ -99,7 +113,10 @@ export function TaskRow({
       {item && (opens(mode) || !selected) && <Thread id={item.id} className="mt-1.75" />}
       {selected && opens(mode) && review && (
         // «Rewritten» as «nothing»: no change to point at — the agent is asked first.
-        <TaskActions uid={t.uid} mark={mark} nothing={taskNothing(t)} />
+        <>
+          <TaskActions uid={t.uid} mark={mark} nothing={taskNothing(t)} />
+          <CardComposer id={t.uid} />
+        </>
       )}
       {children && <ul className={SUB}>{children}</ul>}
     </Card>

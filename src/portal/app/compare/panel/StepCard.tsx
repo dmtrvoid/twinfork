@@ -2,6 +2,7 @@
 // a step both versions did with another outcome. The step is decided first — «Intended», «Wrong — comment», «Comment» —
 // and its consequences stand under it as a tree: grey while undecided, rows with numbers once intended (one «Accept K»),
 // one muted line once its comment is saved. The step's standing is its own review mark (`stepStanding`).
+
 import { useEffect, useRef } from "react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -14,6 +15,8 @@ import { STEP_WORDS } from "../../../../text/step-words.js";
 import { decides } from "../fresh-press";
 import { ItemTile } from "../ItemTile";
 import { useCompare } from "../model";
+import { AcceptMark } from "../review/AcceptMark";
+import { CardComposer } from "../review/Composer";
 import { ActionError, useSay } from "../review/ItemActions";
 import { StateMark } from "../review/marks";
 import { markIn, openIn, useMarkOf, useReviewView } from "../review/state";
@@ -103,7 +106,18 @@ export function StepCard({ entry, mode }: { entry: DivergedEntry; mode: CardMode
         muted={standing === "intended" && !selected}
         current={selected}
         onSelect={select}
-        mark={view && <StateMark label={entry.label} mark={mark} onClick={select} />}
+        mark={
+          view && (
+            <AcceptMark
+              id={entry.uid}
+              label={entry.label}
+              mark={mark}
+              shown
+              selected={selected}
+              onSelect={select}
+            />
+          )
+        }
       />
       {/* The step's own thread, as an item card's: the words saved on it, the agent's answers. */}
       <Thread id={entry.uid} className="mt-1.75" />
@@ -129,6 +143,7 @@ export function StepCard({ entry, mode }: { entry: DivergedEntry; mode: CardMode
           </Button>
         </div>
       )}
+      {selected && <CardComposer id={entry.uid} />}
       {form !== null && (
         <div data-step-wrong className="mt-1.75 flex flex-col gap-1.5 rounded-md bg-sunk p-2">
           <textarea

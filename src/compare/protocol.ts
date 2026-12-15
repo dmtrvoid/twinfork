@@ -8,10 +8,12 @@ import type { DocumentStart } from "../document.js";
 import type { RoundKind } from "../round/slice.js";
 import type { TimeSaid } from "../text/moments.js";
 import type { Own } from "../text/own.js";
+import type { PanelPlace } from "../text/review-words.js";
 import type { Side } from "../types.js";
 import type { Anchor, Point } from "./anchor.js";
 import type { Step } from "./steps.js";
 import type { TextMark } from "./text-mark.js";
+import type { ZoomAsk } from "./zoom-keys.js";
 
 /**
  * The proxy puts it, as JSON, into the `data-twinfork-config` attribute of the agent's own
@@ -210,6 +212,11 @@ export interface SnapNode {
   partial?: true;
   /** `aria-modal="true"`: a dialog whatever its role says — one self-contained thing (a card). */
   modal?: true;
+  /**
+   * Hidden (`visible` false): the index of the element that opens the hidden thing it is in — a closed tab's tab, a popover's
+   * or a dialog's button, a `<details>`'s summary (src/agent/opener.ts). Absent — visible, or nothing known opens it.
+   */
+  opener?: number;
 }
 
 /**
@@ -268,6 +275,13 @@ export interface Snapshot {
   notFound: boolean;
   login: LoginState;
   nodes: SnapNode[];
+  /**
+   * The window the page was laid out in (CSS px). The portal resizes both frames at once (a bar over them, the panel),
+   * and a layout by the window's height moves with it: snapshots of two sizes are not compared. Absent in old snapshots.
+   */
+  viewport?: { w: number; h: number };
+  /** The page's own styles lay it out for a tablet's or a desktop's width (`src/agent/wide.ts`): not a phone's app. */
+  wide?: true;
   /**
    * The page has more elements than a snapshot takes: the visible ones and open dialogs first,
    * then `main`, then the rest — what is cut is not compared. Absent on a page taken whole.
@@ -411,10 +425,12 @@ export type FocusDecor =
   | {
       kind: "entry";
       spotlight: boolean;
+      /** The selected item has nothing in this version: the page is dimmed whole — the other one is where to look. */
+      dim?: true;
       /** Text of the callout under the element, e.g. "Add task → Create task". */
       callout: string | null;
       /**
-       * The callout of an item one decides: it says «Decide in the panel →» — no buttons on the page (the page never moves
+       * The callout of an item one decides: it says where to decide, «Decide in the panel →» — no buttons on the page (the page never moves
        * the focus to a decision button). The overlay's
        * `EntryDecor.decide`, under the same name.
        */
@@ -553,7 +569,23 @@ export type AgentMessage =
    * navigates by it, and A / C point at the item's button in the panel — no focus moved.
    */
   | { type: "hotkey"; key: HotKey }
+  /**
+   * The person asked the portal's view from inside the site (src/agent/view-keys.ts): ⌘ + / ⌘ − / ⌘ 0 (`zoom`), a pinch or
+   * ⌘ + wheel at a point of this page's viewport (`wheel`, `dy` in px), space held and let go while the view can be moved
+   * (`pan`). Only the view moves by it: the page's code can post it too.
+   */
+  | {
+      type: "view";
+      zoom?: ZoomAsk;
+      wheel?: { dy: number; x: number; y: number };
+      pan?: "hold" | "free";
+    }
   | { type: "login"; state: LoginState }
+  /**
+   * The colour a phone's browser paints its status bar with for this page: its `theme-color`, else the background at
+   * its top edge (`src/agent/tint.ts`); `dark` — light text reads on it. Said when it changes.
+   */
+  | { type: "tint"; color: string; dark: boolean }
   /** Reply to `focus`: where the element ended up in the viewport. */
   | {
       type: "focused";
@@ -680,6 +712,21 @@ export type AgentMessage =
   /** The nodes of snapshot `seq` each task's selector matched (none — matched nothing or invalid). */
   | { type: "located"; seq: number; found: Array<{ id: string; i: number[] }> };
 
+/**
+ * Show an element as in a state its classes are for: `classes` — this version's classes of the
+ * element for that state (none: it shows nothing new), `words` — the state, as the pointer's tag says it.
+ */
+export interface StateRequest {
+  classes: string[];
+  /** A state of the pointer (under it, pressed): the pointer comes to the element first, so the lens shows when it happens. */
+  pointer?: true;
+  /**
+   * The element's classes of the opposite state (`disabled:opacity-50` when it is shown as enabled): what they declare is
+   * undone (`revert`) — else a disabled button shown «when enabled» stays half-transparent.
+   */
+  undo?: string[];
+}
+
 export type PortalMessage =
   | { type: "navigate"; path: string }
   | { type: "scrollTo"; seq: number; anchor: ScrollAnchor }
@@ -711,12 +758,25 @@ export type PortalMessage =
       decor: FocusDecor;
       /** The lens: the changed words to find in the element and measure. */
       text?: TextMark;
+      /** A class change only a state shows: show the element as in it (src/agent/state-preview.ts). */
+      state?: StateRequest;
+      /**
+       * The lens, a version without the element: the box it has in the other version, from the top left of node `i` (its
+       * nearest ancestor both have) — that place is centred and answered for, the node itself is not lit.
+       */
+      place?: Rect;
     }
   | { type: "blur" }
-  /** The portal draws this page at scale `k` (split view, lens): the overlay draws at 1 / k to keep its size on screen. */
-  | { type: "zoom"; k: number }
+  /**
+   * The portal draws this page at scale `k` (split view, lens): the overlay draws at 1 / k to keep its size on screen; `panel`
+   * — where its item panel is, which the callout points to; `pan` — the view is zoomed past its cell and can be moved (space
+   * held in the page is the portal's grab then, src/agent/view-keys.ts).
+   */
+  | { type: "zoom"; k: number; panel?: PanelPlace; pan?: true }
   | { type: "resnapshot" }
   | { type: "login-retry" }
+  /** «Start over»: what the app keeps in this browser (storage, its cookies) is cleared; the frame loads anew right after. */
+  | { type: "forget" }
   /**
    * Do one step here: a mirrored action, or a step of a route or a scenario. `fresh` on a goto:
    * load the page anew even if it is the current one (a route needs a clean in-memory state). `submit` — a click whose

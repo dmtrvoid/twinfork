@@ -3,7 +3,7 @@
 // is hidden from the logged-in test user — the banner says so, and the list must not say «base and branch match» of
 // a page it was not shown.
 import { hiddenByLogin, type LoginHint } from "../../../branchmap/login-hint.js";
-import { isLive } from "../../../compare/list.js";
+import { isChecking, isLive } from "../../../compare/list.js";
 import type { CompareState } from "./model";
 
 type Sight = Pick<
@@ -39,21 +39,45 @@ export interface ListSays {
   line: "reading" | "hidden" | "match" | null;
 }
 
-type Seen = Sight & Pick<CompareState, "entries" | "held" | "diff" | "requests">;
+type Seen = Sight & Pick<CompareState, "entries" | "held" | "diff" | "requests" | "compared">;
+
+/**
+ * The page in front was compared in both frames: the diff on screen is of both versions' snapshots of this very path
+ * (`SessionState.compared`). Not while the frames are on the page before (the address changed by «Open», a click's
+ * navigation), not while a version still draws or one snapshot is missing. Only then may the screen say
+ * anything is the same here.
+ */
+const comparedHere = (s: Pick<CompareState, "compared" | "path">): boolean => s.compared === s.path;
 
 /**
  * One reading of the screen for the panel and the banners. Where the login hides the branch's page the empty list
  * says `hidden` (its own words, not «match»). «Match» is said only of a page the versions were really
- * compared on: not while a version has not caught up, not on pause, not where the login hides the branch's page —
- * and «nothing» only from a positive «compared» (an empty list is not «nothing changed»).
+ * compared on: not while a version has not caught up, not on pause, not where the login hides the branch's page, not
+ * before both frames are on this page (`comparedHere`) — and «nothing» only from a positive «compared» (an empty list
+ * is not «nothing changed»).
  */
 export function listSays(state: Seen): ListSays {
   const stopped = state.paused.length ? "paused" : state.held ? "held" : null;
   const hint = loginHintOf(state);
   const normal = state.diff.state === "normal";
-  const empty = normal && !stopped && !state.entries.some(isLive);
+  const empty = normal && !stopped && comparedHere(state) && !state.entries.some(isLive);
   // An item on screen speaks for itself while the requests are read: the data item to come stands in the list
   // («Checking the page’s requests…») — no line over it.
   const line = !empty ? null : state.requests === "reading" ? "reading" : hint ? "hidden" : "match";
   return { stopped, hint, line };
 }
+
+/**
+ * The page in front is being compared now — what the screen says in its own place: «Capturing pages…», the app still
+ * coming, «Comparing…» while a version catches up, the page's requests being read, an entry waiting for its data item.
+ */
+export const comparingNow = (
+  s: Pick<CompareState, "status" | "diff" | "held" | "requests" | "entries">,
+): boolean =>
+  s.status === "loading" ||
+  s.status === "waiting" ||
+  (s.status === "ready" &&
+    (s.diff.state === "loading" ||
+      s.held ||
+      s.requests === "reading" ||
+      s.entries.some(isChecking)));

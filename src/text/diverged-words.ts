@@ -27,17 +27,20 @@ export const DIVERGED = {
   cancel: "Cancel",
   /** The card on the lagging frame: its title, and the one line of why. */
   lagTitle: (idle: string) => `${cap(idle)} didn't follow`,
-  lagReason: (idle: string, missing = false, unrepeated?: string) =>
+  lagReason: (idle: string, missing = false, unrepeated?: string, typing = false) =>
     missing
       ? `${cap(idle)} has no such element.`
       : unrepeated
         ? `${cap(unrepeated)}.`
-        : `The click did nothing in ${idle}.`,
+        : `The ${typing ? "keys" : "click"} did nothing in ${idle}.`,
   /** The tag over the frame while the person points: «“Me”» — the element's name from the step, none — «place». */
   /** Under the card's button: what it does not do for the person. */
-  lagHint: (idle: string, thing?: string) =>
-    `Then click the same ${thing ?? "place"} in ${idle} yourself — Twinfork could not repeat it there.`,
-  clickSameHere: (thing?: string) => `Click the same ${thing ?? "place"} here`,
+  lagHint: (idle: string, thing?: string, typing = false) =>
+    typing
+      ? `Then type it in ${idle} yourself — Twinfork could not repeat it there.`
+      : `Then click the same ${thing ?? "place"} in ${idle} yourself — Twinfork could not repeat it there.`,
+  clickSameHere: (thing?: string, typing = false) =>
+    typing ? "Type the same here" : `Click the same ${thing ?? "place"} here`,
   /** To the step's card, where what was found since waits as its tree. */
   toStep: "Under the step ›",
   reload: "or reload both pages",

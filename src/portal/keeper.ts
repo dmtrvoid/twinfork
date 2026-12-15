@@ -15,6 +15,8 @@ import type {
 import type { BaseTestsReply, TestsMode } from "../basetests/types.js";
 import type { BranchMap } from "../branchmap/types.js";
 import type { DecideLine } from "../compare/decide-log.js";
+import type { DeviceChoice } from "../compare/device-choice.js";
+import type { MobileReason } from "../compare/mobile-hint.js";
 import type { PairView, ProbeApp } from "../compare/view.js";
 import type { SwapVariant } from "../data/perturb.js";
 import type { NoisyField, NoisyFields, RequestFact } from "../data/types.js";
@@ -103,10 +105,17 @@ export interface KeeperMeta {
   running: number;
   /** The test user from config.yml; null — the project has no login. */
   login: string | null;
+  /** A newer version of Twinfork than the keeper's (`twinfork update`); missing — none, or the check is off. */
+  update?: string | null;
 }
 
 export interface KeeperClient {
   meta(): Promise<KeeperMeta>;
+  /** The device the repository's versions are shown on (src/pairs/device-setting.ts). */
+  device(): Promise<DeviceChoice>;
+  setDevice(choice: DeviceChoice): Promise<void>;
+  /** Does the pair's web app look like a phone's (src/compare/mobile-hint.ts); `reason` null — no sign of it. */
+  mobileHint(hash: string, service: string): Promise<{ reason: MobileReason | null }>;
   /** Local branches not merged into main, the ones open in a worktree first. */
   branches(): Promise<BranchInfo[]>;
   /** Is the branch in the repository at all (local, or a remote's): the window `/review/<branch>` with no review. */
@@ -222,6 +231,8 @@ export interface KeeperClient {
     /** What the list saw; the keeper merges it into the review. */
     seen(hash: string, update: SeenUpdate): Promise<ReviewState>;
     say(hash: string, item: string, input: SayInput): Promise<{ message: Message }>;
+    /** «Start over»: every accept and remark of the person is taken back; the review as it stands after. */
+    startOver(hash: string): Promise<ReviewState>;
     /** One line of the «Decide» journal (src/compare/decide-log.ts), appended next to the review's draft. */
     decideLog(hash: string, line: DecideLine): Promise<{ ok: true }>;
     /** «Send back to agent»: feedback.md, state.json and the person's scenarios committed. */
@@ -236,7 +247,12 @@ export interface KeeperClient {
     /** The edit of the files of the section «Refactoring», from git. */
     code(hash: string, paths: readonly string[]): Promise<{ files: CodeFile[] }>;
     /** `seen` — the branch commit the dialog opened on; a newer one is refused as «new commit». */
-    merge(hash: string, force: boolean, seen?: string): Promise<MergeResult>;
+    merge(
+      hash: string,
+      force: boolean,
+      seen?: string,
+      checked?: readonly string[],
+    ): Promise<MergeResult>;
     discard(hash: string): Promise<DiscardResult>;
     /**
      * «Summary»: a few sentences about the branch from what the review saw. `shown` is the hash of
@@ -446,6 +462,12 @@ export function createKeeperClient(opts: KeeperClientOptions = {}): KeeperClient
 
   return {
     meta: () => call("GET", "/api/meta"),
+    device: () => call("GET", "/api/device"),
+    mobileHint: (hash, service) =>
+      call("GET", `${pair(hash)}/mobile-hint?service=${encodeURIComponent(service)}`),
+    setDevice: async (choice) => {
+      await call("POST", "/api/device", choice);
+    },
     branches: () => call("GET", "/api/branches"),
     branchKnown: async (name) =>
       (
@@ -498,8 +520,8 @@ export function createKeeperClient(opts: KeeperClientOptions = {}): KeeperClient
       await call("POST", `${pair(hash)}/probe-swap`, { variant });
     },
     noise: (hash) => call("GET", `${pair(hash)}/noise`),
-    markNoise: (hash, { request, field }, on) =>
-      call("POST", `${pair(hash)}/noise`, { request, field, on }),
+    markNoise: (hash, { request, field, compare }, on) =>
+      call("POST", `${pair(hash)}/noise`, { request, field, on, ...(compare ? { compare } : {}) }),
     pairs: {
       create: (req) => start("/api/pairs", { mode: "reuse", ...req }),
       start: (hash, stop) => start(`${pair(hash)}/start`, { stop }),
@@ -555,6 +577,7 @@ export function createKeeperClient(opts: KeeperClientOptions = {}): KeeperClient
       get: (hash) => call("GET", `${pair(hash)}/review`),
       seen: (hash, update) => call("POST", `${pair(hash)}/review/seen`, update),
       say: (hash, item, input) => call("POST", `${pair(hash)}/review/say`, { item, ...input }),
+      startOver: (hash) => call("POST", `${pair(hash)}/review/start-over`, {}),
       decideLog: (hash, line) => call("POST", `${pair(hash)}/review/decide-log`, line),
       wakeState: (hash) => call("GET", `${pair(hash)}/review/wake`),
       chat: (hash) => call("GET", `${pair(hash)}/review/chat`),
@@ -565,8 +588,12 @@ export function createKeeperClient(opts: KeeperClientOptions = {}): KeeperClient
           `${pair(hash)}/review/code?${paths.map((p) => `path=${encodeURIComponent(p)}`).join("&")}`,
         ),
       returnWork: (hash, opts) => call("POST", `${pair(hash)}/review/return`, { ...opts }),
-      merge: (hash, force, seen) =>
-        call("POST", `${pair(hash)}/merge`, { force, ...(seen ? { seen } : {}) }),
+      merge: (hash, force, seen, checked) =>
+        call("POST", `${pair(hash)}/merge`, {
+          force,
+          ...(seen ? { seen } : {}),
+          ...(checked?.length ? { checked } : {}),
+        }),
       discard: (hash) => call("POST", `${pair(hash)}/discard`, {}),
       summary: (hash, shown) => call("POST", `${pair(hash)}/summary`, { hash: shown }),
       summaryInput: (hash) => call("GET", `${pair(hash)}/summary/input`),

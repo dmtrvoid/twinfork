@@ -96,8 +96,10 @@ export function useAutoLensFollow(state: CompareState, actions: CompareActions) 
   const openKey = subjectKey(open);
   const opening = useRef(open);
   opening.current = open;
+  // An item only a state shows opens its lens whatever the switch: the page cannot show it.
+  const active = on || (wanted?.kind === "item" && !!state.inState[wanted.uid]);
   useEffect(() => {
-    if (!on) return;
+    if (!active) return;
     if (close) {
       openLens(actions, null);
       return;
@@ -109,5 +111,5 @@ export function useAutoLensFollow(state: CompareState, actions: CompareActions) 
       else if (o) openLens(actions, o.uid);
     }, AUTO_LENS_DELAY_MS);
     return () => clearTimeout(timer);
-  }, [on, close, openKey, actions]);
+  }, [active, close, openKey, actions]);
 }

@@ -14,9 +14,11 @@ import { extname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { AgentSession } from "../adapters/types.js";
 import { BranchMaps } from "../branchmap/service.js";
+import { parseChoice } from "../compare/device-choice.js";
 import { loadConfig } from "../config/load.js";
 import { listBranches } from "../git/branches.js";
 import { branchCommits, branchKnown, branchTip, localName, mainRef } from "../git/index.js";
+import { readDevice, writeDevice } from "../pairs/device-setting.js";
 import { LimitError } from "../pairs/manager.js";
 import { openUrl, tailFile } from "../proc.js";
 import { reviewRoutes } from "../review/routes.js";
@@ -38,6 +40,8 @@ import type { ReplayHub } from "../scenarios/replay-hub.js";
 import { scenarioRoutes } from "../scenarios/routes.js";
 import { stateDir } from "../state.js";
 import { type Pair, SIDES, type Side, STEP_IDS, type StepId } from "../types.js";
+import { updateAvailable } from "../update/check.js";
+import { packageVersion } from "../version.js";
 import { branchmapRoutes } from "./branchmap-routes.js";
 import { appLink, chatOf } from "./chat.js";
 import { type CompareServices, compareRoutes, portalOrigin } from "./compare-routes.js";
@@ -130,6 +134,7 @@ export function createPortal(
   opts: PortalOptions,
 ): Server {
   const appDir = opts.appDir ?? APP_DIR;
+  const installed = packageVersion();
   const token = opts.token ?? newToken();
   const compare = opts.compare;
   const clients = new Set<ServerResponse>();
@@ -237,12 +242,33 @@ export function createPortal(
     {
       method: "GET",
       path: "/api/meta",
-      handler: ({ res }) =>
+      handler: async ({ res }) =>
         send(res, 200, {
           ...meta,
           running: manager.runningCount(),
           login: loadConfig(meta.root).login?.user ?? null,
+          update: await updateAvailable({ installed, background: true }),
         }),
+    },
+    {
+      method: "GET",
+      path: "/api/device",
+      handler: ({ res }) => send(res, 200, readDevice(meta.root)),
+    },
+    {
+      method: "POST",
+      path: "/api/device",
+      handler: async ({ req, res }) => {
+        const body = await readJson(req);
+        // Read back as the screen reads it: an unknown model or a size out of limits is not stored as it came.
+        const choice = parseChoice(JSON.stringify(body));
+        try {
+          writeDevice(meta.root, choice);
+        } catch {
+          return send(res, 500, { error: "the choice could not be saved" });
+        }
+        send(res, 200, choice);
+      },
     },
     {
       method: "GET",
@@ -375,13 +401,14 @@ export function createPortal(
       },
       // A refusal of a round not checked names the review's compare screen, on the origin the portal is reached at —
       // to the command line; a page of the portal (it sends an Origin, the guard let only its own in) is that screen.
-      merge: (p, force, req, seen) =>
+      merge: (p, force, req, seen, checked) =>
         reviews.merge(
           p,
           force,
           req.headers.origin === undefined ? `${portalOrigin(req)}/pair/${p.hash}/compare` : null,
           seen,
           req.headers.origin !== undefined,
+          checked,
         ),
       discard: (p) => reviews.discard(p),
     }),

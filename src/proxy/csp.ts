@@ -5,8 +5,9 @@
 // directive that names no source covering the proxy's origin (`'none'`, only other hosts), and
 // 'strict-dynamic', which makes browsers ignore 'self' and host lists — a parser-inserted script
 // without the page's nonce does not run. A nonce or a hash alone does not stop it (they only
-// matter for inline code). Said to the person as the likely reason the version is silent; the
-// proxy does not change the project's policy.
+// matter for inline code). A strict policy — the page's nonce and 'strict-dynamic' (Miniflux, Google's «strict CSP») — names
+// its nonce: the proxy puts that nonce on its tag, the policy is not changed and the tag obeys it.
+// What still stops the agent is said to the person as the likely reason the version is silent.
 
 /** The directive that governs `<script>` elements, most specific first. */
 const SCRIPT_DIRECTIVES = ["script-src-elem", "script-src", "default-src"];
@@ -18,7 +19,8 @@ const SCRIPT_DIRECTIVES = ["script-src-elem", "script-src", "default-src"];
  */
 const COVERS_OWN_ORIGIN = new Set(["'self'", "*", "http:"]);
 
-function policyBlocks(policy: string): boolean {
+/** A policy's directives by name, their sources in lower case — a nonce keeps its own case (it is a value). */
+function directivesOf(policy: string): Map<string, string[]> {
   const directives = new Map<string, string[]>();
   for (const part of policy.split(";")) {
     const [name, ...sources] = part.trim().split(/\s+/);
@@ -28,23 +30,54 @@ function policyBlocks(policy: string): boolean {
     if (!directives.has(key))
       directives.set(
         key,
-        sources.map((s) => s.toLowerCase()),
+        sources.map((s) => (/^'nonce-/i.test(s) ? `'nonce-${s.slice(7)}` : s.toLowerCase())),
       );
   }
+  return directives;
+}
+
+/** The sources of the directive that governs `<script>` elements; none — no such directive. */
+function scriptSources(policy: string): string[] | null {
+  const directives = directivesOf(policy);
   const name = SCRIPT_DIRECTIVES.find((d) => directives.has(d));
-  if (!name) return false;
-  const sources = directives.get(name) ?? [];
+  return name ? (directives.get(name) ?? []) : null;
+}
+
+/** A nonce is base64 (or base64url): nothing else goes into our tag's attribute. */
+const NONCE = /^'nonce-([A-Za-z0-9+/_=-]+)'$/;
+
+/** The nonce our tag carries: the first a policy's script directive names; null — none. */
+export function scriptNonce(policies: string | string[] | undefined): string | null {
+  for (const policy of split(policies))
+    for (const s of scriptSources(policy) ?? []) {
+      const m = NONCE.exec(s);
+      if (m?.[1]) return m[1];
+    }
+  return null;
+}
+
+function policyBlocks(policy: string, nonce: string | null): boolean {
+  const sources = scriptSources(policy);
+  if (!sources) return false;
+  // Our tag carries this nonce: a policy that names it lets it run, 'strict-dynamic' or not.
+  if (nonce && sources.includes(`'nonce-${nonce}'`)) return false;
   if (sources.includes("'strict-dynamic'")) return true;
   return !sources.some((s) => COVERS_OWN_ORIGIN.has(s));
 }
 
-/** True when any of the policies (one header, comma-joined, or several) stops the agent script. */
-export function blocksAgentScript(header: string | string[] | undefined): boolean {
-  if (!header) return false;
-  return [header]
-    .flat()
-    .flatMap((h) => h.split(","))
-    .some((p) => policyBlocks(p));
+/** One header (comma-joined policies) or several: the policies one by one. */
+const split = (policies: string | string[] | undefined): string[] =>
+  policies ? [policies].flat().flatMap((h) => h.split(",")) : [];
+
+/**
+ * True when any of the policies (one header, comma-joined, or several) stops the agent script, its tag carrying `nonce`
+ * (`scriptNonce`; null — none).
+ */
+export function blocksAgentScript(
+  header: string | string[] | undefined,
+  nonce: string | null = null,
+): boolean {
+  return split(header).some((p) => policyBlocks(p, nonce));
 }
 
 // --- <meta http-equiv="Content-Security-Policy"> ---------------------------------------

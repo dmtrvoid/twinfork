@@ -26,6 +26,7 @@ import { KEY_HINT } from "../../../../text/key-words.js";
 import { plural } from "../../../../text/labels.js";
 import { keeper } from "../../../keeper";
 import { heardKey } from "../../shell/layers";
+import { TOOL_WITH_WORD, TOOL_WORD, WORD_YIELDS } from "../chrome-parts";
 import { useLeaveGuard } from "../leave-guard";
 import { type CompareActions, useCompare } from "../model";
 import { layer, toggleRecording, touchFiles, useLayer } from "./runs";
@@ -66,9 +67,9 @@ export function useRecordHotkey(actions: CompareActions) {
 
 /**
  * The toolbar's record control. Where it stands is the toolbar's business; its look is the same on any width
- * (`compact` stays for the callers that still pass it).
+ * (`word` — its word beside the dot, where the toolbar has the room).
  */
-export function RecordButton({ className }: { className?: string; compact?: boolean }) {
+export function RecordButton({ className, word = false }: { className?: string; word?: boolean }) {
   const { state, actions } = useCompare();
   return (
     <>
@@ -85,9 +86,10 @@ export function RecordButton({ className }: { className?: string; compact?: bool
               disabled={state.status !== "ready"}
               onClick={() => toggleRecording(actions, false)}
               aria-label={KEY_HINT.record}
-              className={className}
+              className={cn(className, word && TOOL_WITH_WORD)}
             >
               <span aria-hidden className="size-2 rounded-full bg-current" />
+              {word && <span className={cn(TOOL_WORD, WORD_YIELDS)}>Record</span>}
             </Button>
           </TooltipTrigger>
           <TooltipContent>

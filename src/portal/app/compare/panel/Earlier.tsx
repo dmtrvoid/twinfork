@@ -7,10 +7,13 @@ import { useContext, useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { type Alike, alikeEarlier } from "../../../../compare/earlier-alike.js";
 import { acceptCalls } from "../../../../compare/groups.js";
-import { type Entry, type EntryGroup, groupEntries } from "../../../../compare/list.js";
+import { type Entry, type EntryGroup, groupEntries, isElement } from "../../../../compare/list.js";
+import { doneInOne } from "../../../../compare/step-cause.js";
+import { describeSubject } from "../../../../review/subject.js";
 import { pathname } from "../../../../text/address.js";
 import { EARLIER } from "../../../../text/review-words.js";
 import { PAUSED_ACCEPT_HINT } from "../../../../text/unavailable-words.js";
+import { otherSide } from "../../../../types.js";
 import { decides } from "../fresh-press";
 import { headline } from "../headline";
 import { ItemTile } from "../ItemTile";
@@ -18,6 +21,7 @@ import { useCanAccept, useCanDecide, useCompare } from "../model";
 import { ActionError, useSayEach } from "../review/ItemActions";
 import { markIn, openIn, type ReviewView, useReviewView } from "../review/state";
 import { ItemFilterContext } from "./item-filter";
+import { RouteNote } from "./RouteNote";
 import { usePanelRows } from "./rows";
 
 /** States shown before «+ N more states». */
@@ -38,11 +42,19 @@ function statesOf(earlier: Entry[], view: ReviewView | null): EarlierState[] {
 const placeOf = (s: EarlierState): string =>
   s.round === undefined ? (s.state ?? "") : `${s.state}, ${EARLIER.round(s.round)}`;
 
+/** What the item is about, in one line, when its head does not say it; null — it does («was → now»). */
+function whatOf(entry: Entry): string | null {
+  if (isElement(entry) && describeSubject(entry).change) return null;
+  if (doneInOne(entry)) return `${entry.detail}. ${EARLIER.step(otherSide(entry.side))}`;
+  return entry.detail || null;
+}
+
 export function EarlierItem({ entry, place }: { entry: Entry; place: string | null }) {
   const { actions } = useCompare();
   const view = useReviewView();
   const can = useCanDecide();
   const accepts = useCanAccept();
+  const what = whatOf(entry);
   return (
     <div data-earlier-item={entry.uid} className="mt-1.5 rounded-md border px-2 py-1.5">
       <div className="flex items-center gap-1.5 text-ui font-medium">
@@ -54,6 +66,11 @@ export function EarlierItem({ entry, place }: { entry: Entry; place: string | nu
       {place && (
         <div className="mt-0.5 truncate text-meta text-muted-foreground" title={place}>
           {place}
+        </div>
+      )}
+      {what && (
+        <div data-testid="earlier-what" className="mt-0.5 text-meta">
+          {what}
         </div>
       )}
       <div className="mt-1.5 flex items-center gap-1">
@@ -77,6 +94,7 @@ export function EarlierItem({ entry, place }: { entry: Entry; place: string | nu
           {EARLIER.goThere}
         </Button>
       </div>
+      <RouteNote entry={entry} />
     </div>
   );
 }

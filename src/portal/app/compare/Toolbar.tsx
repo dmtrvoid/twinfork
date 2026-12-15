@@ -1,31 +1,33 @@
 // The canvas's toolbar, 34 px: the version pill («Before · base / After · branch»; in
 // Side by side — «Leader», an indicator), the mode icons (Overlay, Side by side, Stacked), mirroring, the address (the app, the path, the page's
-// state), the zoom (Side by side only), Highlights, Reset DBs, Record, the login, «About environments» and the fold
-// chevron (T). The words that the frames leave to the icons are their names and hints. Folded (T), the toolbar leaves
+// state, ↻ «Reload both» before it), the site's window (the device button), the zoom «− N % + · Fit», Highlights, Reset DBs, Record, the login, «⋯» (the lens that opens by itself,
+// «About environments») and the fold chevron (T). The words that the frames leave to the icons are their names and hints. Folded (T), the toolbar leaves
 // the floating pill (`FloatingBar`): the versions, the path, «0/5» and the chevron. «Shortcuts ?» and the theme are at
 // the sidebar's foot (shell/Sidebar.tsx), «Environment status» in the decision's «⋯» of the review panel; the narrow
 // window's line (NarrowChrome.tsx) has its own «⋯» (CanvasMenuItems.tsx).
 import {
   ArrowLeftRight,
   Check,
-  ChevronDown,
   Columns2,
-  Info,
   Layers,
+  Minus,
+  MoreHorizontal,
+  Plus,
+  RotateCw,
   Rows2,
-  ScanSearch,
   Sparkles,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
+  DropdownMenuCheckboxItem,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Kbd } from "@/components/ui/kbd";
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { Popover, PopoverAnchor, PopoverContent } from "@/components/ui/popover";
 import {
   Select,
   SelectContent,
@@ -38,6 +40,7 @@ import { cn } from "@/lib/utils";
 import { capOf } from "../../../compare/keytable.js";
 import type { PairView } from "../../../compare/view.js";
 import { NOT_DRAWN_CHIP } from "../../../text/not-drawn-words.js";
+import { ZOOM_WORDS } from "../../../text/zoom-words.js";
 import { FoldToggle } from "../shell/FoldToggle";
 import { useAddressAsk } from "./address-ask";
 import { toggleAutoLens, useAutoLens } from "./auto-lens";
@@ -48,14 +51,16 @@ import {
   Leader,
   VersionSwitch,
 } from "./chrome-parts";
-import { type SplitAxis, splitLayout, useStageSize } from "./geometry";
+import { DeviceMenu } from "./DeviceMenu";
+import { type SplitAxis, ZOOM_MAX, ZOOM_MIN, ZOOM_STEPS } from "./geometry";
 import { LoginMenu } from "./LoginMenu";
-import { type CompareState, type Scale, useCompare } from "./model";
+import { type CompareState, useCompare } from "./model";
 import { FixTurnTag } from "./panel/FixTurn";
-import { ResetDbsButton } from "./ResetDbs";
+import { ResetDbsButton, useHasDbs } from "./ResetDbs";
 import { useCount, useReviewView } from "./review/state";
 import { RecordButton } from "./scenarios/RecordButton";
 import { splitAxis, useSplitAxis } from "./split-axis";
+import { useViewLayout, useViewZoom, viewZoom } from "./view-zoom";
 
 const SPECIAL_CHIP: Partial<Record<CompareState["diff"]["state"], string>> = {
   "new-page": "new page",
@@ -101,41 +106,111 @@ function ModeSwitch() {
   );
 }
 
-/** Split view: how much of the site fits a cell, with the width the site then sees. */
-function ScaleMenu() {
-  const { state, actions } = useCompare();
-  const size = useStageSize();
-  const axis = useSplitAxis();
-  const { cellW } = splitLayout(size, "fit", axis);
-  const options: Array<[Scale, string]> = [
-    ["fit", "Fit"],
-    [0.75, "75%"],
-    [1, "100% · actual size"],
-  ];
-  const sees = (s: Scale) => Math.round(splitLayout(size, s, axis).width);
-  const pct = (s: Scale) => Math.round(splitLayout(size, s, axis).k * 100);
+/** A crowded narrow toolbar keeps the address: − and + leave (the percent's menu, ⌘ + / ⌘ − and the pinch stay). */
+const CROWDED_HIDES = "@max-[979px]:group-data-crowded/toolbar:hidden";
+
+/**
+ * The view's zoom (2026-12-08, variant A): «− N % +» and «Fit», in both views and on a device. It never changes the window the
+ * site sees (the device button says that). The percent opens the steps; ⌘ + / ⌘ − / ⌘ 0, a pinch and space + drag do the
+ * same from the canvas and the site (ZoomParts.tsx).
+ */
+function ZoomControl() {
+  const l = useViewLayout();
+  const { zoom } = useViewZoom();
+  const pct = (k: number) => `${Math.round(k * 100)}%`;
   return (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <Button variant="soft" size="22" aria-label="Zoom" className="shrink-0">
-          {pct(state.scale)}%
-          <span className="font-normal text-muted-foreground">· {sees(state.scale)} px</span>
-          <ChevronDown className="size-3!" />
-        </Button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="w-60">
-        {options.map(([s, label]) => (
-          <DropdownMenuItem key={String(s)} onSelect={() => actions.setScale(s)}>
-            <Check className={cn("size-3!", state.scale !== s && "invisible")} />
-            {label}
+    <fieldset
+      aria-label={ZOOM_WORDS.group}
+      title={ZOOM_WORDS.hint}
+      data-testid="zoom"
+      className="m-0 flex h-5.5 min-w-0 shrink-0 items-center rounded-md border-0 bg-sunk p-0 ring-1 ring-border ring-inset"
+    >
+      <Button
+        variant="ghost"
+        size="icon-22"
+        aria-label={ZOOM_WORDS.out}
+        disabled={l.k <= ZOOM_MIN + 0.001}
+        onClick={() => viewZoom.step(l, -1)}
+        className={cn("text-muted-foreground", CROWDED_HIDES)}
+      >
+        <Minus />
+      </Button>
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <button
+            type="button"
+            aria-label="Zoom steps"
+            data-testid="zoom-pct"
+            className="h-5.5 min-w-10 rounded-md px-0.5 text-center text-caption font-medium tabular-nums outline-none hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring"
+          >
+            {pct(l.k)}
+          </button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="center" className="w-40">
+          <DropdownMenuItem onSelect={() => viewZoom.fit()}>
+            <Check className={cn("size-3!", zoom !== "fit" && "invisible")} />
+            {ZOOM_WORDS.fit}
             <span className="ml-auto font-mono text-caption text-muted-foreground">
-              {s === "fit" ? `${pct(s)}% · ` : ""}
-              {s === 1 ? Math.round(cellW) : sees(s)} px
+              {pct(l.fit)}
             </span>
           </DropdownMenuItem>
-        ))}
-      </DropdownMenuContent>
-    </DropdownMenu>
+          {ZOOM_STEPS.map((k) => (
+            <DropdownMenuItem key={k} onSelect={() => viewZoom.to(l, k)}>
+              <Check
+                className={cn(
+                  "size-3!",
+                  (zoom === "fit" || Math.abs(zoom - k) > 0.001) && "invisible",
+                )}
+              />
+              {pct(k)}
+              {k === 1 && (
+                <span className="ml-auto text-caption text-muted-foreground">actual size</span>
+              )}
+            </DropdownMenuItem>
+          ))}
+        </DropdownMenuContent>
+      </DropdownMenu>
+      <Button
+        variant="ghost"
+        size="icon-22"
+        aria-label={ZOOM_WORDS.in}
+        disabled={l.k >= ZOOM_MAX - 0.001}
+        onClick={() => viewZoom.step(l, 1)}
+        className={cn("text-muted-foreground", CROWDED_HIDES)}
+      >
+        <Plus />
+      </Button>
+      {/* «Fit» is in the percent's menu too (and ⌘ 0): its own button where the toolbar has the room. */}
+      <span className="hidden h-3.5 w-px bg-border @min-[1000px]:block" aria-hidden />
+      <Button
+        variant="ghost"
+        size="22"
+        aria-pressed={zoom === "fit"}
+        onClick={() => viewZoom.fit()}
+        className={cn(
+          "px-1.5 text-caption",
+          zoom === "fit" ? "text-foreground" : "text-muted-foreground",
+        )}
+      >
+        {ZOOM_WORDS.fit}
+      </Button>
+    </fieldset>
+  );
+}
+
+/** ↻ left of the address: both versions loaded anew where they are now (`reloadFrames`), as a browser's own button. */
+function ReloadBoth() {
+  const { state, actions } = useCompare();
+  return (
+    <IconTool
+      label={ZOOM_WORDS.reload}
+      hint={ZOOM_WORDS.reloadHint}
+      disabled={state.status !== "ready"}
+      onClick={() => actions.reloadFrames()}
+      data-testid="reload-both"
+    >
+      <RotateCw />
+    </IconTool>
   );
 }
 
@@ -144,7 +219,8 @@ function MirrorToggle() {
   const { state, actions } = useCompare();
   return (
     <IconTool
-      label="Mirror actions"
+      label="Mirror clicks"
+      word="Mirror clicks"
       pressed={state.mirror}
       onClick={() => actions.toggleMirror()}
       hint={
@@ -165,25 +241,81 @@ function MirrorToggle() {
   );
 }
 
-function Info_({ view }: { view: PairView }) {
+/** «⋯»: what is not pressed every review — the lens that opens by itself, «About environments» (its popover hangs here). */
+function MoreTools({ view }: { view: PairView | null }) {
+  const auto = useAutoLens();
+  const [environments, setEnvironments] = useState(false);
+  // The closing menu gives the focus back to its button: the popover opens after that, else it would be dismissed at once.
+  const asked = useRef(false);
   return (
-    <Popover>
-      <PopoverTrigger asChild>
-        <button
-          type="button"
-          aria-label="About environments"
-          title="About environments"
-          className="grid size-5.5 shrink-0 place-items-center rounded-md text-muted-foreground outline-none hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
-        >
-          <Info className="size-3.25" />
-        </button>
-      </PopoverTrigger>
-      <PopoverContent align="end" className={ENVIRONMENTS_WIDTH}>
-        <EnvironmentsInfo view={view} />
-      </PopoverContent>
+    <Popover open={environments} onOpenChange={setEnvironments}>
+      <PopoverAnchor asChild>
+        <span className="inline-flex shrink-0">
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button
+                variant="ghost"
+                size="icon-22"
+                aria-label="More tools"
+                title="More tools"
+                className="text-muted-foreground"
+              >
+                <MoreHorizontal />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent
+              align="end"
+              className="w-72"
+              onCloseAutoFocus={(e) => {
+                if (!asked.current) return;
+                e.preventDefault();
+                asked.current = false;
+                setEnvironments(true);
+              }}
+            >
+              <DropdownMenuCheckboxItem
+                id="auto-lens-switch"
+                checked={auto}
+                onCheckedChange={toggleAutoLens}
+              >
+                <MoreItem
+                  name="Open the lens automatically"
+                  says="Zoom in on every item you pick"
+                />
+              </DropdownMenuCheckboxItem>
+              {view && (
+                <DropdownMenuItem
+                  inset
+                  onSelect={() => {
+                    asked.current = true;
+                  }}
+                >
+                  <MoreItem
+                    name="About environments"
+                    says="The commits, databases and ports of both versions"
+                  />
+                </DropdownMenuItem>
+              )}
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </span>
+      </PopoverAnchor>
+      {view && (
+        <PopoverContent align="end" className={ENVIRONMENTS_WIDTH}>
+          <EnvironmentsInfo view={view} />
+        </PopoverContent>
+      )}
     </Popover>
   );
 }
+
+/** A line of «⋯»: its name and what it is for. */
+const MoreItem = ({ name, says }: { name: string; says: string }) => (
+  <span className="flex flex-col">
+    {name}
+    <span className="text-meta text-muted-foreground">{says}</span>
+  </span>
+);
 
 /** The address of the page in both versions: editable, Enter opens it (as «Open» in the list). */
 function PathField() {
@@ -243,7 +375,7 @@ function Address({ chip }: { chip?: string }) {
   const { state, actions } = useCompare();
   const { view } = state;
   return (
-    <div className="flex h-6 min-w-0 flex-1 items-center gap-1.5 rounded-full bg-sunk pr-2.5 pl-0.75 ring-1 ring-border ring-inset has-[input:focus-visible]:outline-2 has-[input:focus-visible]:outline-offset-1 has-[input:focus-visible]:outline-ring">
+    <div className="flex h-6 min-w-24 flex-1 items-center gap-1.5 rounded-full bg-sunk pr-2.5 pl-0.75 ring-1 ring-border ring-inset has-[input:focus-visible]:outline-2 has-[input:focus-visible]:outline-offset-1 has-[input:focus-visible]:outline-ring">
       {view && view.apps.length > 1 && (
         <Select value={state.app ?? view.apps[0]?.service} onValueChange={actions.setApp}>
           <SelectTrigger
@@ -316,42 +448,35 @@ export function Toolbar() {
   const { state, actions } = useCompare();
   const { view, diff } = state;
   const chip = state.status === "ready" ? SPECIAL_CHIP[diff.state] : undefined;
+  // The databases' reset and the choice of an app stand here too: «Highlights» leaves its word to the address.
+  const hasDbs = useHasDbs();
+  const crowded = hasDbs || (view?.apps.length ?? 0) > 1;
 
   return (
     <div
       data-testid="toolbar"
-      className="flex h-8.5 shrink-0 items-center gap-1.5 border-b pr-1.25 pl-1.5"
+      data-crowded={crowded || undefined}
+      className="group/toolbar @container flex h-8.5 shrink-0 items-center gap-1.5 border-b pr-1.25 pl-1.5"
     >
       {state.mode === "split" ? <Leader /> : <VersionSwitch />}
       <ModeSwitch />
       <MirrorToggle />
+      <DeviceMenu />
+      <ReloadBoth />
       <Address chip={chip} />
       {/* The fix round: the agent's turn is over — in Overlay here, from 1440 px (side by side it is over the frames: stage.tsx). */}
-      {state.mode !== "split" && <FixTurnTag className="hidden min-[1440px]:inline-flex" />}
-      {state.mode === "split" && <ScaleMenu />}
+      {state.mode !== "split" && (
+        // …and gives its place to a crowded toolbar's address, as the tools' words do.
+        <FixTurnTag className="hidden min-[1440px]:inline-flex @max-[979px]:group-data-crowded/toolbar:hidden" />
+      )}
+      <ZoomControl />
       <HighlightSwitch on={state.highlight} toggle={() => actions.toggleHighlight()} />
-      <AutoLensToggle />
       <ResetDbsButton />
-      <RecordButton compact className="size-5.5 rounded-md border-0 bg-transparent shadow-none" />
+      <RecordButton word className="h-5.5 rounded-md border-0 bg-transparent shadow-none" />
       <LoginMenu />
-      {view && <Info_ view={view} />}
+      <MoreTools view={view} />
       <FoldToggle of="toolbar" />
     </div>
-  );
-}
-
-/** The lens opening by itself on every item that has one (src/portal/app/compare/auto-lens.ts); no key of its own. */
-function AutoLensToggle() {
-  const on = useAutoLens();
-  return (
-    <IconTool
-      label="Open the lens automatically"
-      id="auto-lens-switch"
-      pressed={on}
-      onClick={toggleAutoLens}
-    >
-      <ScanSearch />
-    </IconTool>
   );
 }
 
@@ -366,6 +491,8 @@ function HighlightSwitch({ on, toggle }: { on: boolean; toggle: () => void }) {
     <>
       <IconTool
         label="Highlights"
+        word="Highlights"
+        wordYields
         keyHint={key}
         id="highlight-switch"
         pressed={on}

@@ -15,6 +15,7 @@ import type { OwnCode } from "./own-code.js";
 import {
   type AgentMessage,
   onlyKind,
+  type Rect,
   type ScrollAnchor,
   type SnapNode,
   type Snapshot,
@@ -28,7 +29,13 @@ import type { DiffItem, PageDiff } from "./types.js";
 export const settled = (s: Snapshot) =>
   !s.loading && !s.unanswered && !s.ahead && s.login !== "trying";
 
+const hasBox = (r: Rect) => r.w > 0 && r.h > 0;
+
 const addresses = (base: Snapshot, branch: Snapshot) => `${base.path}\n${branch.path}`;
+
+/** Two windows of one size, to the CSS pixel the browser rounds a scaled frame to. */
+const sameSize = (a: { w: number; h: number }, b: { w: number; h: number }) =>
+  Math.abs(a.w - b.w) <= 1 && Math.abs(a.h - b.h) <= 1;
 
 /** The diff with only these of its items, its groups and counts following them. */
 export function withItems(diff: PageDiff, items: DiffItem[]): PageDiff {
@@ -163,8 +170,12 @@ export class Screen {
   }
 
   private compare() {
-    this.compares++;
     const { base, branch } = this.snaps;
+    // Laid out in windows of two sizes — the frames were resized between the two snapshots: what the window's size moves is
+    // no change of the branch. The diff stays as it was until both versions are taken at one size (the agent takes the
+    // page again on a resize).
+    if (base?.viewport && branch?.viewport && !sameSize(base.viewport, branch.viewport)) return;
+    this.compares++;
     if (base && branch && base.path === branch.path) this.apart = null;
     this.silent = false;
     // Versions on different pages are not compared (yet): no diff, no pairs.
@@ -342,6 +353,7 @@ export class Screen {
       { index: here, pairs: this.toOther[side] },
       { index: there, pairs: this.toOther[o] },
       i,
+      this.diff.state === "normal",
     );
   }
 
@@ -372,6 +384,31 @@ export class Screen {
     for (let p = there - 1; p >= 0; p--) {
       const q = this.toOther[from].get(p);
       if (q !== undefined) return { i: q, exact: false };
+    }
+    return null;
+  }
+
+  /**
+   * Where an element `side` does not have would stand there: its box in the other version, from the top left of node `i` —
+   * its nearest ancestor both versions draw. Nearer that ancestor's right edge, it keeps its distance from that edge (the
+   * ancestor may be wider here). null — `side` has the element, or neither has a box to measure by.
+   */
+  placeOf(item: DiffItem, side: Side): { i: number; place: Rect } | null {
+    if (item[side] !== undefined || item.repeat?.[side].length) return null;
+    const from = other(side);
+    const there = item[from] ?? item.repeat?.[from][0];
+    const nodes = this.snaps[from]?.nodes;
+    const own = there === undefined ? undefined : nodes?.[there];
+    if (!nodes || !own || !hasBox(own.rect)) return null;
+    for (let k = own.parent; k >= 0; k = nodes[k]?.parent ?? -1) {
+      const i = this.toOther[from].get(k);
+      const was = nodes[k]?.rect;
+      const now = i === undefined ? undefined : this.snaps[side]?.nodes[i]?.rect;
+      if (i === undefined || !was || !now || !hasBox(was) || !hasBox(now)) continue;
+      const left = own.rect.x - was.x;
+      const right = was.w - left - own.rect.w;
+      const x = right < left ? now.w - right - own.rect.w : left;
+      return { i, place: { x, y: own.rect.y - was.y, w: own.rect.w, h: own.rect.h } };
     }
     return null;
   }

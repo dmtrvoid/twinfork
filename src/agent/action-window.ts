@@ -10,7 +10,7 @@
 // saw no request, no navigation and no change of the markup is told as an inspection). What happened is the sensors' business (recorder.ts); when — this module's.
 import type { AnchorFit } from "../compare/anchor.js";
 import type { AgentMessage, Blocked, Started } from "../compare/protocol.js";
-import type { Step } from "../compare/steps.js";
+import { isShortcut, type Step } from "../compare/steps.js";
 import {
   ACTION_WINDOW_MS,
   CLICK_SETTLE_MS,
@@ -229,12 +229,13 @@ export class ActionWindow {
         // The address is the form's, not a page's.
         const posted = open.posts && open.navTo === null && navTo !== null && now === before;
         // A click that set nothing off in its window is an inspection.
-        // Only a click: a typed value or a key changes what the page holds without its markup. Only a
+        // Only a click and a page's shortcut key (a person presses J, K at the portal too): a typed value, Tab or an arrow
+        // changes what the page holds without its markup. Only a
         // full window: one cut short or taken by the page going has not seen it all.
         // Changed: markup moved since the press, and what the comparison sees of the page is not what it was.
         const changed = host.contentChangedSince(since, content0);
         const inspection =
-          step.type === "click" &&
+          (step.type === "click" || isShortcut(step)) &&
           how === "timer" &&
           navTo === null &&
           open.started.length === 0 &&

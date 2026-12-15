@@ -1,5 +1,8 @@
 # Twinfork
 
+[![npm](https://img.shields.io/npm/v/twinfork?label=npm)](https://www.npmjs.com/package/twinfork)
+[![Publish](https://github.com/dmtrvoid/twinfork/actions/workflows/publish.yml/badge.svg)](https://github.com/dmtrvoid/twinfork/actions/workflows/publish.yml)
+
 Local review of AI agents' work. Twinfork starts two isolated versions of your app — the point the
 branch left from (base) and the branch — and shows them in two overlaid iframes with an instant
 switch or side by side. Differences of the interface and of the backend's behaviour are gathered into
@@ -20,9 +23,29 @@ The full guide — every step, the screen, the commands, `config.yml` — is [do
 - Checked on Node projects. `init` finds the services in `package.json` scripts, a `Procfile` or a
   `Makefile`/`justfile`; for another stack check the proposed `.twinfork/config.yml` by hand.
 
+## Let your agent install it
+Paste this into your agent (Claude Code or any other that can run commands), in the repository you want to review:
+
+```text
+Set up Twinfork (a local review of AI agents' branches) in this repository. Do not edit the project's code:
+Twinfork only adds a `.twinfork/` folder.
+
+1. Check macOS, Node 22+ and git (`node --version`, `git --version`). If one is missing, stop and tell me what to install.
+2. Run `twinfork --version`. If the command is not found, run `npm install -g twinfork@latest`. If it is found,
+   run `npx twinfork update --check` and tell me whether a newer version exists; update (`npx twinfork update`)
+   only after I say yes. If `update` is an unknown command, the install is older: say so and offer
+   `npm install -g twinfork@latest`.
+3. Run `npx twinfork init --questions` and read its JSON. Ask me every question that has no safe default, then
+   run `npx twinfork init --yes --answer=<id>=<value>` (once per answer). Show me the resulting `.twinfork/config.yml`.
+4. Run `npx twinfork plugin` and run the commands it prints (the Claude Code plugin; skip this step if you are
+   not Claude Code). Then tell me to start the session anew: Claude Code reads plugins when a session starts.
+5. Report: the installed version, the path of the config, what you asked me and what I still have to do.
+   Do not start a review and do not merge anything.
+```
+
 ## Quick start
 ```bash
-npm install -g twinfork@0.1.0-beta.2   # a pre-release: name the exact version
+npm install -g twinfork@0.1.0-beta.3   # a pre-release: name the exact version
 cd your-project
 npx twinfork                           # the portal: the “Branches” screen, a review of any branch by a button
 ```
@@ -59,6 +82,7 @@ npx twinfork merge [branch]     # merge a reviewed branch
 npx twinfork discard [branch]   # delete a reviewed branch, print how to get it back
 npx twinfork stop --all         # stop every review; nothing is deleted
 npx twinfork plugin             # how to install the Claude Code plugin
+npx twinfork update             # replace this install with the latest version (--check: only look, --skip: not this one)
 ```
 
 All commands and options — [Commands](docs/guide.md#commands) in the guide.
@@ -68,7 +92,15 @@ Any agent works through the CLI and a block for `AGENTS.md` that `init` puts int
 it asks for stable `data-testid`, the branch's intent and scenarios, and says how to answer the
 review. The **Claude Code plugin** gives that block to every session, opens the review when a turn
 ends with a change, and adds `/twinfork-feedback`, `/twinfork-open`, `/twinfork-tasks` and
-`/twinfork-stop`. Install it with the commands `npx twinfork plugin` prints. Details —
+`/twinfork-stop`. The plugin also has a skill: ask Claude to compare a branch with main or to
+review an agent's work, and it opens the review. Install it:
+
+```bash
+claude plugin marketplace add dmtrvoid/twinfork
+claude plugin install twinfork@twinfork
+```
+
+(`npx twinfork plugin` prints the same commands with the path of the installed package.) Details —
 [Agents](docs/guide.md#agents) in the guide.
 
 ## What leaves the machine
@@ -78,7 +110,9 @@ Twinfork daemon's environment). The request carries `.twinfork/intent.md` (the f
 characters), page addresses **without query and fragment**, the items' “before → after” texts, the
 paths of changed files and the items' states — no code, but with what is seen on screen; at most 60
 items (not accepted first), the answer is awaited up to 30 seconds. No summary needed — do not press
-that button. Twinfork sends nothing else over the network.
+that button. The one other request: once a day Twinfork asks the npm registry which version is the latest
+(the package's dist-tags at registry.npmjs.org; only the package name goes out) to tell you a newer one
+exists. `TWINFORK_NO_UPDATE_CHECK=1` turns it off. Twinfork sends nothing else over the network.
 
 The protection of the local setup (who can open the portal, frame a version, get the test user's
 password) — in [docs/SECURITY.md](docs/SECURITY.md).
@@ -88,7 +122,7 @@ password) — in [docs/SECURITY.md](docs/SECURITY.md).
   If the project cannot start without code edits, Twinfork says so and stops.
 - Web only, the local machine only. Postgres only: another database gets no server of the review's
   own, and `migrate` and `seed` are refused for it.
-- Styles and pictures are not compared — markup, the size and place of elements, and the backend's behaviour are.
+- Styles and pictures are not compared — markup, the size and place of elements, their colours and fonts, and the backend's behaviour are.
 - base is `git merge-base`, not the current main; Twinfork does not connect to a running instance of main.
 
 More — [What Twinfork does not do](docs/guide.md#what-twinfork-does-not-do) in the guide.

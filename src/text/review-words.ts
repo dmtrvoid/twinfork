@@ -61,13 +61,31 @@ export const MARK_WORD = {
   fixed: FIXED_WORD,
 } as const;
 
+/** What a press on an item's mark does — its hint. */
+export const MARK_PRESS = {
+  select: "Show this change",
+  accept: "Accept",
+  undo: "Undo accept",
+} as const;
+
 /** The glyph in front of a verdict in the callout. */
 const GLYPH = { accepted: "✓", remark: "✎", question: "?" } as const;
 
+/** Where the item panel is, seen from the site: beside it, under it, or — folded, on a narrow window — one bar under it. */
+export type PanelPlace = "right" | "below" | "bar";
+
 /**
- * The callout's last line for an item one decides: the decision is in the panel, the page has no buttons for it.
+ * The callout's last line for an item one decides: the decision is in the panel, the page has no buttons for it. The arrow
+ * points where the panel is; the bar is right under the site with the item's buttons in it.
  */
-export const DECIDE_IN_PANEL = "Decide in the panel →";
+export const DECIDE_IN_PANEL: Record<PanelPlace, string> = {
+  right: "Decide in the panel →",
+  below: "Decide in the panel ↓",
+  bar: "Decide below ↓",
+};
+
+/** The callout's word when something of the page (a dialog, a sheet) stands over the selected element. */
+export const UNDER_WINDOW = "under a window of the page";
 
 /** The item's state in the callout's words: «✓ accepted», «✎ comment · waiting for agent»… */
 export function calloutWord(
@@ -145,16 +163,6 @@ export const END = {
     /** The files behind the green that only a person saw; `inPart` — their page was compared, not all of it. */
     byEye: (n: number, inPart: boolean) =>
       `${n} only looked at, not compared${inPart ? " in full" : ""}:`,
-  },
-  /**
-   * Everything is
-   * accepted, some of it «without viewing» — not «Review complete»; the files named, the merge not the main button.
-   */
-  unchecked: {
-    title: "Accepted, not all checked",
-    text: (accepted: number, total: number, blind: number) =>
-      `${accepted} of ${total} accepted. ${blind} of them ${blind === 1 ? "was" : "were"} not compared and not looked at.`,
-    list: (n: number) => `${n} accepted without viewing:`,
   },
   comments: {
     title: (k: number) => `Review finished · ${count(k, "comment", "comments")}`,
@@ -295,6 +303,8 @@ export const COMPOSER = {
   /** Under a note to the whole branch: what the agent gets (no item, nothing to accept). */
   branchSends: "The agent gets: a note on the whole branch, in its own section of the feedback.",
   saveKey: "↵",
+  /** Over the box on an accepted item: the comment takes the accept back. */
+  accepted: "You accepted this item. Sending a comment takes the accept back.",
   /** Under the box, always, as in Claude: ↵ saves, ⇧↵ is a new line. */
   keys: "↵ save · ⇧↵ new line",
 } as const;
@@ -624,7 +634,8 @@ export const QUIET = {
    * states (a hover). `page` — «this page» when it is the page in front.
    */
   notCheckedPassing: (page: string) => `Loaded on ${page}; what it draws is not on the screen.`,
-  allAccepted: "Not checked · accepted without viewing",
+  /** `blind` — some of them without viewing; else all by a look. */
+  allAccepted: (blind: boolean) => `Not checked · accepted ${blind ? "without viewing" : "by eye"}`,
   showFiles: (n: number) => `Show the ${count(n, "file", "files")}`,
   hideFiles: "Hide the files",
 } as const;
@@ -825,6 +836,13 @@ export const EARLIER = {
     `${thisPage ? "This page" : "Pages"} after your earlier clicks. Not decided, so they hold the merge.`,
   /** …and what «Drop» does. */
   dropNote: "Drop takes them out of the review, not the branch.",
+  /** A step done in one version only (`done`): what the person is asked about. */
+  step: (done: "base" | "branch") =>
+    `Should only ${done === "base" ? "base" : "the branch"} have it? Yes — Accept. Not about this branch — Drop.`,
+  /** Under a route that stopped at such an item. */
+  stopped:
+    "The page did not come to the same state again — it may depend on chance (a random code, another player). If you cannot tell what changed, drop it.",
+  showSteps: (n: number) => `Show the ${n} steps`,
   /** The items that are the edit of an item of the list once more (compare/earlier-alike.ts), as one line. */
   times: (n: number) => `× ${n}`,
   alike: (n: number, accepted: boolean) =>
@@ -930,6 +948,30 @@ export const MERGE_HOLD: Readonly<Record<string, string>> = {
   // A merge that would conflict with main.
   conflict: "merge conflict",
 };
+
+/**
+ * «Start over…» beside the head's count, and its dialog: every accept and comment of the person is taken back, the
+ * changes are counted as new. Nothing of the branch is touched.
+ */
+export const START_OVER = {
+  button: "Start over…",
+  hint: "Begin the review again: no accepts, no comments, nothing left of your clicks",
+  title: "Start the review over?",
+  /** What goes: «Taken back: 3 accepted items and 2 comments.» */
+  taken: (accepted: number, comments: number): string => {
+    const parts = [
+      ...(accepted > 0 ? [count(accepted, "accepted item", "accepted items")] : []),
+      ...(comments > 0 ? [count(comments, "comment", "comments")] : []),
+    ];
+    return `Taken back: ${parts.length ? parts.join(" and ") : "your marks"}.`;
+  },
+  /** …and what else begins again (`dbs` — the project has databases). */
+  rest: (dbs: boolean): string =>
+    `Everything your clicks found goes. Both versions open again as on a first visit: what the app saved in the browser (a name, a sign-in)${dbs ? " and in both databases" : ""} is cleared. The branch and its code stay as they are.`,
+  now: "Start over",
+  busy: "Starting over…",
+  failed: (why: string): string => `Could not start over: ${why}`,
+} as const;
 
 /** Discard: the dialog and the CLI name one command that brings the branch back. */
 export const DISCARD_WORD = {

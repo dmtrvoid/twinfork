@@ -5,14 +5,18 @@
 // The callout under the focused element knows the item's state from its mark. Colours — the
 // portal's kind tokens (palette.ts). No frames.
 import type { FocusDecor, Mark, Seam, TaskCard } from "../compare/protocol.js";
-import { calloutWord, DECIDE_IN_PANEL, TASK_WORD } from "../text/review-words.js";
+import {
+  calloutWord,
+  DECIDE_IN_PANEL,
+  type PanelPlace,
+  TASK_WORD,
+  UNDER_WINDOW,
+} from "../text/review-words.js";
 import { ROUND_WORDS } from "../text/round-words.js";
 import { OVERLAY_ID } from "./capture.js";
+import { covered } from "./covered.js";
 import { DATA_INK, KIND_LOOK, markColour, toneOf } from "./palette.js";
 import { adoptStyles } from "./sheet.js";
-
-/** The spotlight's ring when the focused element has no mark of its own: near-black. */
-const NEUTRAL = "0.2 0 0";
 
 /** The most the overlay is enlarged to hold its size on a page drawn small. */
 export const MAX_U = 4;
@@ -39,8 +43,10 @@ const CSS = `
 .m.strong { border-width: calc(2.5px * var(--u)); box-shadow: 0 0 0 calc(4px * var(--u)) oklch(var(--c) / .22); }
 .m.strong.lit { box-shadow: 0 0 0 calc(1.5px * var(--u)) #fff, 0 0 0 calc(4px * var(--u)) oklch(var(--c) / .35); }
 .faint { opacity: .22; }
+/* As wide as its words, and whole: longer than the window — in several lines. */
 .note { position: fixed; top: 10px; left: 50%; transform: translateX(-50%) scale(var(--u)); transform-origin: 50% 0;
-  background: #171717; color: #fafafa; padding: 4px 10px; border-radius: 6px; white-space: nowrap;
+  box-sizing: border-box; width: max-content; max-width: calc((100vw - 16px) / var(--u)); text-align: center;
+  background: #171717; color: #fafafa; padding: 4px 10px; border-radius: 6px;
   font: 500 11px -apple-system, system-ui, sans-serif; box-shadow: 0 4px 12px rgba(0,0,0,.3); }
 .effectof, .pin, .badge, .tlabel, .callout, .seam span { scale: var(--u); transform-origin: 0 0; }
 .effectof { position: fixed; transform: translate(-100%, -50%); min-width: 18px; height: 16px; padding: 0 3px;
@@ -81,6 +87,10 @@ const CSS = `
 .callout .hd { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 4px; white-space: nowrap;
   color: #a3a3a3; font: 500 11.5px -apple-system, system-ui, sans-serif; }
 .callout .hd b { color: #fafafa; font-weight: 500; }
+.callout.short { flex-direction: row; flex-wrap: wrap; align-items: center; column-gap: 12px; }
+.callout.short .hd, .callout.short .go { margin: 0; }
+.callout.brief { padding: 4px 8px 4px 5px; box-shadow: 0 0 0 1.5px #fff, 0 3px 10px rgba(0,0,0,.5); }
+.callout.brief .hd { margin-bottom: 0; color: #fafafa; }
 .callout .kind { width: 16px; height: 16px; border-radius: 4px; display: grid; place-items: center; flex: none;
   background: oklch(var(--c)); color: #fff; font: 600 10px -apple-system, system-ui, sans-serif; }
 .callout .st { flex: none; padding: 1px 7px; border-radius: 999px; background: #333; color: #fafafa; font-weight: 500; font-size: 11px; }
@@ -105,9 +115,15 @@ const CSS = `
 .tlabel { position: fixed; height: ${TLABEL}px; padding: 0 6px; border-radius: 5px; background: #171717; color: #fff;
   font: 500 10.5px/${TLABEL}px -apple-system, system-ui, sans-serif; white-space: nowrap;
   box-shadow: 0 4px 12px rgba(0,0,0,.18); }
-.spot { position: fixed; border-radius: 8px; transition: opacity .4s;
-  box-shadow: 0 0 0 calc(2px * var(--u)) #fff, 0 0 0 calc(5px * var(--u)) oklch(var(--c)),
-    0 0 calc(18px * var(--u)) calc(6px * var(--u)) oklch(var(--c) / .6), 0 0 0 200vmax rgba(10,10,15,.45); }
+/* The selected item, found on a page of any colours: everything but it is dimmed (\`veil\`), and it is ringed in white between
+   two dark lines — one of them stands out on any background, so no colour of the page hides it. What happened to it is said
+   by the callout's sign and word, not by the ring; dashed — it is not in the branch. Elements that repeat it have a thin ring. */
+.veil { position: fixed; inset: 0; width: 100%; height: 100%; fill: rgb(8 8 12 / .62); }
+.spot { position: fixed; border-radius: 8px; outline: calc(3px * var(--u)) solid #fff;
+  box-shadow: 0 0 0 calc(5px * var(--u)) #0a0a0a, inset 0 0 0 calc(2px * var(--u)) #0a0a0a; }
+.spot.alike { outline-width: calc(1.5px * var(--u));
+  box-shadow: 0 0 0 calc(3px * var(--u)) #0a0a0a, inset 0 0 0 calc(1px * var(--u)) #0a0a0a; }
+.spot.dash { outline-style: dashed; }
 `;
 
 /** The classes of a mark's box — its style and the look it says
@@ -115,11 +131,14 @@ const CSS = `
 const lookOf = (base: string, m: Mark): string =>
   `${base}${m.strong ? " strong" : ""}${m.lit ? " lit" : ""}${m.faint ? " faint" : ""}`;
 
-/** An entry's element: the spotlight for a moment and the callout under it. */
+/** An entry's element: the spotlight and the callout by it. */
 export interface EntryDecor {
   kind: "entry";
   callout: string | null;
-  spotlightUntil: number;
+  /** The element stands out of the page — while the item is selected; the dimming — until the person presses something there. */
+  spotlight: boolean;
+  /** Nothing of the item is in this version: the page is dimmed whole. */
+  dim?: true;
   /**
    * The callout of an item one decides: its card, and the line «Decide in the panel →» — no buttons on the page (the page never
    * moves the focus to a decision button).
@@ -149,6 +168,10 @@ export class Overlay {
   /** The inverse of the scale the portal draws this page at: the overlay's own sizes are multiplied by it. */
   private u = 1;
   private visible = true;
+  /** Where the panel is: the callout's last line points there. */
+  private panel: PanelPlace = "right";
+  /** The person pressed something in the page since the focus: it is no longer dimmed, the ring stays. */
+  private lifted = false;
   /** The person's switch is off (H): nothing is drawn, the focus's decor included. */
   private off = false;
   private frame = 0;
@@ -236,11 +259,24 @@ export class Overlay {
     this.schedule();
   }
 
+  /** The panel stands elsewhere now. */
+  setPanel(at: PanelPlace) {
+    if (at === this.panel) return;
+    this.panel = at;
+    this.schedule();
+  }
+
   setFocus(f: Focus | null) {
     this.focus = f;
+    this.lifted = false;
     this.schedule();
-    const until = f?.decor.kind === "entry" ? f.decor.spotlightUntil : 0;
-    if (until > Date.now()) setTimeout(() => this.schedule(), until - Date.now() + 20);
+  }
+
+  /** The person acts in the page: a dimmed page is no page to work in. */
+  lift() {
+    if (this.lifted || !this.focus) return;
+    this.lifted = true;
+    this.schedule();
   }
 
   /**
@@ -300,11 +336,20 @@ export class Overlay {
       } else place(d, r, 3 * u);
       out.push(d);
     };
+    const f = this.focused();
+    const fr = f ? f.el.getBoundingClientRect() : null;
+    const spot =
+      f?.decor.kind === "entry" && f.decor.spotlight && fr ? this.spotOf(f.el, fr) : null;
+    const dim = f?.decor.kind === "entry" && f.decor.dim;
+    if ((spot || dim) && !this.lifted) out.push(this.veil(spot ?? []));
     if (this.visible) {
       const ghosts: Array<{ mark: Mark; r: DOMRect; ar: DOMRect }> = [];
+      // A frame round what something else covers is a frame round that something.
+      const look = this.marks.length <= COVER_MAX;
       for (const { el, mark, at } of this.marks) {
         if (!el.isConnected) continue;
         const r = el.getBoundingClientRect();
+        if (look && onScreen(r) && covered(el, r)) continue;
         // A ghost stands where the element stood in the other version, from its anchor's live box.
         if (mark.style === "ghost") {
           if (mark.ghost && at?.isConnected)
@@ -395,13 +440,67 @@ export class Overlay {
       if (n.textContent !== this.note) n.textContent = this.note;
       out.push(n);
     }
-    const f = this.focus;
-    const fr = f?.el.isConnected ? f.el.getBoundingClientRect() : null;
-    if (f && fr) out.push(...this.decorFor(f, fr));
+    if (f && fr) out.push(...this.decorFor(f, fr, spot));
     this.show(out);
     // Its size is its words': known only once it is in the layer.
     const callout = out.find((n) => n.classList.contains("callout"));
-    if (callout && fr) fitCallout(callout, fr, u);
+    if (callout && fr) fitCallout(callout, fr, u, callout.matches(".brief, .short"));
+  }
+
+  /**
+   * The focus, on the element it is of now: the page may have drawn that element anew (a list that keeps its item, a
+   * component mounted again) — the marks know the new one, and the item stays found.
+   */
+  private focused(): Focus | null {
+    const f = this.focus;
+    if (!f || f.el.isConnected) return f;
+    const now =
+      f.decor.kind === "entry" ? this.marks.find((m) => m.mark.lit && m.el.isConnected) : null;
+    return now ? { ...f, el: now.el } : null;
+  }
+
+  /** What stands out of the page: the focused element, then the elements that repeat it — each once, no part of another. */
+  private spotOf(el: Element, r: DOMRect): DOMRect[] {
+    const out = [r];
+    for (const { el: other, mark } of this.marks) {
+      if (!mark.lit || other === el || !other.isConnected || out.length > ALIKE_MAX) continue;
+      if (el.contains(other) || other.contains(el)) continue;
+      const q = other.getBoundingClientRect();
+      if (q.width < 1 || q.height < 1 || q.bottom < 0 || q.top > innerHeight) continue;
+      if (out.some((o) => holds(o, q)) || covered(other, q)) continue;
+      out.push(q);
+    }
+    return out;
+  }
+
+  /** The page dimmed but for these boxes. */
+  private veil(boxes: readonly DOMRect[]): HTMLElement {
+    const NS = "http://www.w3.org/2000/svg";
+    const host = this.node("dims");
+    const svg = document.createElementNS(NS, "svg");
+    svg.setAttribute("class", "veil");
+    const [w, h, pad] = [innerWidth, innerHeight, SPOT_PAD * this.u];
+    const holes = boxes.map((b) => {
+      const [l, t, r, m] = [b.left - pad, b.top - pad, b.right + pad, b.bottom + pad];
+      return `M${l} ${t}V${m}H${r}V${t}Z`;
+    });
+    const mask = document.createElementNS(NS, "mask");
+    mask.setAttribute("id", "holes");
+    mask.setAttribute("maskUnits", "userSpaceOnUse");
+    const path = (d: string, fill: string) => {
+      const p = document.createElementNS(NS, "path");
+      p.setAttribute("d", d);
+      p.setAttribute("fill", fill);
+      return p;
+    };
+    const page = `M0 0H${w}V${h}H0Z`;
+    mask.append(path(page, "#fff"), path(holes.join(""), "#000"));
+    const dark = document.createElementNS(NS, "path");
+    dark.setAttribute("d", page);
+    dark.setAttribute("mask", "url(#holes)");
+    svg.append(mask, dark);
+    host.append(svg);
+    return host;
   }
 
   /**
@@ -573,22 +672,27 @@ export class Overlay {
   }
 
   /** What the focused element is drawn with: a task's frame, pin and card, or an entry's spotlight and callout. */
-  private decorFor({ el, decor: d }: Focus, r: DOMRect): HTMLElement[] {
+  private decorFor(
+    { el, decor: d }: Focus,
+    r: DOMRect,
+    spot: readonly DOMRect[] | null,
+  ): HTMLElement[] {
     if (d.kind === "task") return taskMarks(d.task, r, this.u);
     const out: HTMLElement[] = [];
     const own = this.marks.find((m) => m.el === el)?.mark;
-    if (d.spotlightUntil > Date.now()) {
-      const s = this.node("spot");
+    const dash = (d.card?.kind ?? own?.kind) === "removed" ? " dash" : "";
+    for (const [k, box] of (spot ?? []).entries()) {
+      const s = this.node(`spot${k ? " alike" : ""}${dash}`);
       s.style.setProperty("--c", own ? markColour(own) : NEUTRAL);
-      place(s, r, 3 * this.u);
+      place(s, box, SPOT_PAD * this.u);
       out.push(s);
     }
-    if (d.callout || d.decide) out.push(this.callout(d, own));
+    if (d.callout || d.decide) out.push(this.callout(d, own, covered(el, r)));
     return out;
   }
 
   /** Under the focused element: what changed and, for an item one decides, where to decide it. */
-  private callout(f: EntryDecor, mark: Mark | undefined): HTMLElement {
+  private callout(f: EntryDecor, mark: Mark | undefined, under: boolean): HTMLElement {
     const c = document.createElement("div");
     c.className = f.decide ? "callout card" : "callout";
     if (f.card && f.decide) {
@@ -616,10 +720,28 @@ export class Overlay {
         chip.textContent = st;
         hd.append(chip);
       }
+      if (under) {
+        const why = document.createElement("span");
+        why.className = "st";
+        why.textContent = UNDER_WINDOW;
+        hd.append(why);
+      }
       c.append(hd);
+    }
+    // The panel's line under the site names the item and has its buttons: the callout only says which place it is.
+    if (this.panel === "bar" && f.card && f.decide) {
+      c.classList.add("brief");
+      c.style.maxWidth = `${(innerWidth - 2 * EDGE) / this.u}px`;
+      c.style.left = "0";
+      c.style.top = "0";
+      return c;
     }
     const text = document.createElement("div");
     text.className = f.card && f.decide ? "tx vv" : "tx";
+    // Only the element's name: the element is right here, ringed, and the card in the panel names it. The callout keeps to
+    // one line — a card under the element was what the eye went to first (10 of 10 on a wide screen, 2026-12-10).
+    const short = !!f.card && f.decide && !/ → |\n/.test(f.callout ?? "");
+    if (short) c.classList.add("short");
     // At the first arrow only: the words after it may hold one of their own («… raise / fold. → «Me» — …»).
     const words = f.callout ?? "";
     const arrow = words.indexOf(" → ");
@@ -635,25 +757,37 @@ export class Overlay {
     else if (after !== undefined) {
       text.append(diffNode(before ?? "", after));
     } else text.textContent = f.callout ?? "";
-    c.append(text);
+    if (!short) c.append(text);
     // No buttons on the page —
     // a decision is the person's in the panel; the line points there.
     if (f.decide) {
       const go = document.createElement("div");
       go.className = "go";
-      go.textContent = DECIDE_IN_PANEL;
+      go.textContent = DECIDE_IN_PANEL[this.panel];
       c.append(go);
     }
     // Its widest, in its own px (the scale multiplies them): CALLOUT_W, or the window less EDGE a side. Where it stands is
     // measured once it is drawn (`fitCallout`).
     const room = (innerWidth - 2 * EDGE) / this.u;
     c.style.maxWidth = `${Math.min(CALLOUT_W, room)}px`;
-    if (f.decide) c.style.minWidth = `${Math.min(220, room)}px`;
+    if (f.decide && !short) c.style.minWidth = `${Math.min(220, room)}px`;
     c.style.left = "0";
     c.style.top = "0";
     return c;
   }
 }
+
+/** The spotlight's ring when the focused element has no mark of its own: near-black. */
+const NEUTRAL = "0.2 0 0";
+/** What the spotlight's ring keeps from its element. */
+const SPOT_PAD = 4;
+/** The most elements ringed as repeating the selected one. */
+const ALIKE_MAX = 60;
+/** With more marks than this on a page what covers each is not looked at: every frame drawn costs five looks. */
+const COVER_MAX = 80;
+
+const holds = (a: DOMRect, b: DOMRect): boolean =>
+  b.left >= a.left - 1 && b.right <= a.right + 1 && b.top >= a.top - 1 && b.bottom <= a.bottom + 1;
 
 /** The callout's widest, in its own px: a longer description wraps. */
 const CALLOUT_W = 380;
@@ -662,15 +796,16 @@ const EDGE = 8;
 
 /**
  * The drawn callout of the element at `r`, measured: centred under it — over it where the window ends below — and
- * EDGE inside the window. Room on neither side: the side with more, its words scroll.
+ * EDGE inside the window (`above` — over it wherever it fits: what is under it stays seen). Room on neither side: the side with more, its words scroll.
  */
-function fitCallout(c: HTMLElement, r: DOMRect, u: number) {
-  const gap = 8 * u;
+function fitCallout(c: HTMLElement, r: DOMRect, u: number, above = false) {
+  const gap = (above ? 12 : 8) * u;
   const below = innerHeight - EDGE - (r.bottom + gap);
-  const above = r.top - gap - EDGE;
+  const overhead = r.top - gap - EDGE;
   let box = c.getBoundingClientRect();
-  const up = box.height > below && (box.height <= above || above > below);
-  const room = up ? above : below;
+  const fits = box.height <= overhead;
+  const up = (above && fits) || (box.height > below && (fits || overhead > below));
+  const room = up ? overhead : below;
   // Too little room by the element for even the head and the buttons: the window's height, over the element.
   const over = box.height > room && room < 90 * u;
   if (box.height > room) {

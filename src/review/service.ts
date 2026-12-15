@@ -9,6 +9,7 @@ import { HttpError } from "../http-error.js";
 import type { ScenarioDirs } from "../scenarios/dirs.js";
 import { ScenarioStore } from "../scenarios/store.js";
 import { type SummaryPreview, summarize, summaryPreview } from "../summary/summary.js";
+import { unviewedList } from "../text/hold-words.js";
 import {
   BRANCH_NOTES,
   DISCARD_WORD,
@@ -40,7 +41,7 @@ function mainIntent(file: string): string | null {
 
 import { dbDownTimes, dbLife, type Pair } from "../types.js";
 import { branchReviewNow, readBranchReview, stateAtTip } from "./branch-review.js";
-import { roundChecked } from "./checked.js";
+import { checkedAccept } from "./by-eye.js";
 import { type CommitFiles, commitToBranch } from "./commit.js";
 import { feedbackSubject, mergeSubject, resultSubject } from "./commit-words.js";
 import { codeChangesOf, notCheckedOf } from "./counting.js";
@@ -57,11 +58,11 @@ import {
   refuse,
   restoreBranch,
 } from "./merge.js";
+import { readiness } from "./readiness.js";
 import { takeBackByItself } from "./refactoring.js";
 import { reviewedCodeRefusal } from "./reviewed-code.js";
 import { ReviewStore } from "./store.js";
 import { isTask } from "./subject.js";
-import { readiness } from "./thread.js";
 import type { Readiness } from "./types.js";
 
 export interface ReviewsDeps {
@@ -93,12 +94,26 @@ export function notReady(r: Readiness, round: number): string {
     ...(r.files.partPages ? [QUIET.pagesToLook(r.files.partPages)] : []),
     ...(toLook ? [QUIET.toLook(toLook)] : []),
     ...(notChecked ? [QUIET.notChecked(notChecked)] : []),
-    ...(r.objections || (!left && !recheck && !r.notes) ? [OBJECTION.count(r.objections)] : []),
+    ...(r.objections || (!left && !recheck && !r.notes && !r.unviewed.length)
+      ? [OBJECTION.count(r.objections)]
+      : []),
     ...(recheck ? [RECHECK.refusal(recheck, round)] : []),
     // A comment on the whole branch this round waits for the agent's commit.
     ...(r.notes ? [BRANCH_NOTES.held(r.notes)] : []),
+    ...(r.unviewed.length ? [`${unviewedList(r.unviewed.length)} ${r.unviewed.join(", ")}`] : []),
   ];
   return left ? parts.join(" · ") : `Not ready: ${parts.join(" · ")}`;
+}
+
+/** The refusal of places the screen cannot prove: why, then each place a line — «  src/a.ts · line 52 · Not provable here · touch in Safari». */
+export function unprovenRefusal(r: Pick<Readiness, "unproven">, where: string | null): string {
+  const places = r.unproven.flatMap((f) =>
+    f.rows.map(
+      (row) =>
+        `  ${UNSHOWN.place(f.path, row.line, row.end)}${row.beyond ? ` · ${UNSHOWN.beyondTag(row.beyond)}` : ""}`,
+    ),
+  );
+  return [UNSHOWN.refusal(places.length, where), ...places].join("\n");
 }
 
 /** A refusal of the review's own rules as the route answers it: a 409, its code next to the words. */
@@ -357,8 +372,7 @@ export class Reviews {
   /**
    * Merge into main; not ready — only with `force`. Only the commit the review was done on goes,
    * with the final review on top: a commit of new code after the check is refused, forced or not.
-   * Without `force` the going round must be checked — compared and its
-   * screen opened (review/checked.ts). `where` — the address of its compare screen, the refusal's next step; null — the
+   * Without `force` nothing may hold it (`Readiness.holds`, review/readiness.ts). `where` — the address of its compare screen, the refusal's next step; null — the
    * merge was asked from the review's own page, which is that screen: the refusal does not send the person to it.
    * `seen` — the branch commit the person's screen stood on when the dialog opened; code that came
    * after it is a new commit (refused, forced or not, whether the pair has come up on it or not). Both checks read the
@@ -373,6 +387,7 @@ export class Reviews {
     where: string | null,
     seen?: string,
     fromPage = false,
+    checked: readonly string[] = [],
   ): Promise<MergeResult> {
     await this.absorbAgent(pair);
     const store = await this.storeOf(pair);
@@ -384,12 +399,21 @@ export class Reviews {
       throw refused(refuse("new-commit", MERGE_REFUSAL.newCommit(rev.slice(0, 7))));
     }
     await this.mustBeReviewedCode(store, pair, rev, seen);
-    if (!force && !roundChecked(store.get())) {
+    // «I checked these N myself» of the dialog: each such file is accepted with the note «checked by the person» before
+    // anything else is read — the final review committed below says it. Only files that wait on such places.
+    if (checked.length) {
+      const waiting = new Set(readiness(store.get()).unproven.map((f) => f.id));
+      for (const id of checked) if (waiting.has(id)) store.say(id, checkedAccept());
+    }
+    const r = readiness(store.get());
+    if (!force && r.holds.includes("not-compared")) {
       throw refused(
         refuse("not-compared", where === null ? NOT_COMPARED.here : NOT_COMPARED.refusal(where)),
       );
     }
-    const r = readiness(store.get());
+    if (!force && r.holds.includes("unproven")) {
+      throw refused(refuse("unproven", unprovenRefusal(r, where)));
+    }
     if (!r.ready && !force) {
       throw refused(refuse("not-ready", MERGE_REFUSAL.notReady(notReady(r, store.round()), where)));
     }

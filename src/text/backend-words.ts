@@ -55,6 +55,12 @@ export const API_WORDS = {
     corsChanged: (name: string, before: string, after: string): string =>
       `${name}: ${before} → ${after}`,
     line: (at: string, says: readonly string[]): string => `${at}: ${says.join("; ")}`,
+    /** The line on a card: the request stands above it, a cookie's attributes on the open card. */
+    card: (at: string, line: string): string =>
+      line
+        .replace(`${at}: `, "")
+        .replace(/(^|; )sets cookie (\S+)(?: \([^)]*\))?/g, "$1the server now sets the cookie “$2”")
+        .replace(/^t/, "T"),
   },
   /** The card's keys and their quiet lines. */
   statusKey: "Status",

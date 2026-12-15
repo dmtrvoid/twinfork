@@ -44,7 +44,7 @@ function Items({ hash, ask }: { hash: string; ask: (under: Under) => void }) {
         onCheckedChange={() => actions.toggleMirror()}
         className="h-6.5 py-0 pr-2.25 pl-6.5 text-ui"
       >
-        Mirror actions
+        Mirror clicks
         <DropdownMenuShortcut>{capOf("toggle-mirror")}</DropdownMenuShortcut>
       </DropdownMenuCheckboxItem>
       <DropdownMenuCheckboxItem

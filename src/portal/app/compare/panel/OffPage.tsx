@@ -21,9 +21,10 @@ import type { BranchMap, MapFile } from "../../../../branchmap/types.js";
 import type { Entry } from "../../../../compare/list.js";
 import { pickedEntry } from "../../../../compare/rows.js";
 import { pageName } from "../../../../data/head.js";
-import { BLIND_ACCEPT_NOTE, blindAccept } from "../../../../review/by-eye.js";
+import { blindAccept, isBlind } from "../../../../review/by-eye.js";
 import { fileWait } from "../../../../review/counting.js";
 import { placeWords } from "../../../../review/place-words.js";
+import type { SayInput } from "../../../../review/types.js";
 import { fileUid, TEST_UID_PREFIX } from "../../../../review/uid.js";
 import { pathname, readableAddress, readableAddresses } from "../../../../text/address.js";
 import { CUT_WORD, cutRowsWord } from "../../../../text/data-words.js";
@@ -41,7 +42,8 @@ import { FoldSection } from "../../shell/FoldSection";
 import { folds, sectionKey } from "../../shell/folds";
 import { decides } from "../fresh-press";
 import { ItemTile } from "../ItemTile";
-import { useCompare } from "../model";
+import { fileOpened, useCompare } from "../model";
+import { AcceptMark } from "../review/AcceptMark";
 import { ACTS, ActionError, useGroupSay, useSay } from "../review/ItemActions";
 import { StateMark } from "../review/marks";
 import {
@@ -176,25 +178,47 @@ const isPassing = (file: MapFile): boolean =>
 /** A module of a server's pages, some of them open — the person looked at the rest. */
 const servedOf = (file: MapFile) => (file.at.group === "unseen" ? file.at.served : undefined);
 
-/** A file's verdict on its card: its mark, and «Accept without viewing» / «Undo accept» in one press. */
+/**
+ * A file's verdict on its card: its mark, and «Accept without viewing» / «Undo accept» in one press. Its lines opened in the
+ * strip (`seen`), the accept is a look — also of a file accepted without viewing before: it is there to accept again.
+ */
+type FileAccept = Extract<SayInput, { type: "accept" | "unaccept" }>;
+
 function useBlindAccept(file: MapFile, view: ReviewView | null) {
+  const { state } = useCompare();
   const { say, busy, error, can, accepts, held } = useSay();
   const id = fileUid(file.path);
   const mark = markIn(view, id);
-  const accepted = mark.verdict === "accepted";
+  const seen = fileOpened(state, file.path);
+  const accepted = mark.verdict === "accepted" && !(seen && isBlind(view?.byId.get(id)));
   const served = servedOf(file);
-  const note = served
-    ? OFF_PAGE_NOTE.lookedNote(served.open.length, served.routes.length)
+  const accept: FileAccept = served
+    ? { type: "accept", note: OFF_PAGE_NOTE.lookedNote(served.open.length, served.routes.length) }
     : isPassing(file)
-      ? FILE_CARD.hoverNote
-      : BLIND_ACCEPT_NOTE;
-  const toggle = () => void say(id, accepted ? { type: "unaccept" } : { type: "accept", note });
-  return { id, mark, accepted, toggle, busy, error, can, accepts, held };
+      ? { type: "accept", note: FILE_CARD.hoverNote }
+      : acceptOfFile(seen);
+  const toggle = () => void say(id, accepted ? { type: "unaccept" } : accept);
+  return { id, mark, accept, accepted, seen, toggle, busy, error, can, accepts, held };
 }
+
+/** A person's accept of a file: a look once its lines were opened, else without viewing. */
+const acceptOfFile = (seen: boolean): FileAccept => (seen ? { type: "accept" } : blindAccept());
 
 function UnseenCard({ file, view }: { file: MapFile; view: ReviewView | null }) {
   const { state, actions } = useCompare();
-  const { mark, accepted, toggle, busy, error, can, accepts, held } = useBlindAccept(file, view);
+  const {
+    id,
+    mark,
+    accept: look,
+    accepted,
+    seen,
+    toggle,
+    busy,
+    error,
+    can,
+    accepts,
+    held,
+  } = useBlindAccept(file, view);
   const { open: opened } = useOpenFile(file.path);
   // A server module's card leads to the next of its pages by its line, not by addresses of links.
   const served = servedOf(file);
@@ -227,7 +251,9 @@ function UnseenCard({ file, view }: { file: MapFile; view: ReviewView | null }) 
           ? OFF_PAGE_NOTE.lookedAccept
           : isPassing(file)
             ? FILE_CARD.acceptFile
-            : FILE_CARD.acceptBlindButton}
+            : seen
+              ? QUIET.looked
+              : FILE_CARD.acceptBlindButton}
     </Button>
   );
   return (
@@ -243,7 +269,16 @@ function UnseenCard({ file, view }: { file: MapFile; view: ReviewView | null }) 
           <Delta file={file} />
         </FileOpenButton>
         {view && (
-          <StateMark mark={mark} label={file.path} onClick={() => actions.openFile(file.path)} />
+          <AcceptMark
+            id={id}
+            mark={mark}
+            label={file.path}
+            accept={look}
+            // A page that would show it stands on the card: it is opened first.
+            shown={byAddress && open !== null}
+            selected={false}
+            onSelect={() => actions.openFile(file.path)}
+          />
         )}
       </div>
       <Why file={file} go={go} />
@@ -319,7 +354,7 @@ function ElsewhereCard({
   there: NonNullable<ReturnType<typeof elsewhereOf>>;
 }) {
   const { state, actions } = useCompare();
-  const { id, mark, accepted, toggle, busy, error, can, accepts, held } = useBlindAccept(
+  const { id, mark, accepted, seen, toggle, busy, error, can, accepts, held } = useBlindAccept(
     file,
     view,
   );
@@ -424,7 +459,7 @@ function ElsewhereCard({
           className="mt-1.5 block cursor-pointer text-meta text-muted-foreground underline decoration-border underline-offset-3 disabled:opacity-50"
           onClick={toggle}
         >
-          {accepted ? FILE_CARD.undoAccept : FILE_CARD.acceptBlind}
+          {accepted ? FILE_CARD.undoAccept : seen ? QUIET.looked : FILE_CARD.acceptBlind}
         </button>
       )}
       <ActionError error={error} />
@@ -632,16 +667,23 @@ function EndpointsLine({ file }: { file: MapFile }) {
 }
 
 function UnlinkedGroup({ files, view }: { files: MapFile[]; view: ReviewView | null }) {
-  const { actions } = useCompare();
+  const { state, actions } = useCompare();
   // «↶ Undo K» beside «Accept all» — every file accepted, as a group's buttons (`useGroupSay`).
   const { sayEach, undo, taken, busy, error, can, accepts, held } = useGroupSay(
     files.map((f) => fileUid(f.path)),
   );
   const [open, setOpen] = useState(false);
-  const left = files.filter((f) => markIn(view, fileUid(f.path)).verdict !== "accepted");
-  // Nobody looked at these — the group says so on each accept, as a file's own button does.
+  // A file accepted without viewing and opened since is there to accept again, as its own button is.
+  const left = files.filter((f) => {
+    const id = fileUid(f.path);
+    if (markIn(view, id).verdict !== "accepted") return true;
+    return fileOpened(state, f.path) && isBlind(view?.byId.get(id));
+  });
+  // Those whose lines nobody opened — the group says so on each accept, as a file's own button does.
   const acceptAll = () =>
-    sayEach(left.map((f) => ({ uid: fileUid(f.path), input: blindAccept() })));
+    sayEach(
+      left.map((f) => ({ uid: fileUid(f.path), input: acceptOfFile(fileOpened(state, f.path)) })),
+    );
   return (
     <div data-testid="group:unlinked">
       <button
@@ -669,7 +711,15 @@ function UnlinkedGroup({ files, view }: { files: MapFile[]; view: ReviewView | n
               }
             >
               {view && (
-                <StateMark mark={mark} label={f.path} onClick={() => actions.openFile(f.path)} />
+                <AcceptMark
+                  id={fileUid(f.path)}
+                  mark={mark}
+                  label={f.path}
+                  accept={acceptOfFile(fileOpened(state, f.path))}
+                  shown={false}
+                  selected={false}
+                  onSelect={() => actions.openFile(f.path)}
+                />
               )}
             </UnlinkedRow>
           );
@@ -787,6 +837,7 @@ function NotChecked({
   const { state, actions } = useCompare();
   const [open, setOpen] = useState(false);
   const waiting = unseenFiles([...unseen, ...unlinked], view).length;
+  const blind = [...unseen, ...unlinked].some((f) => isBlind(view?.byId.get(fileUid(f.path))));
   const many = unseen.length > CARDS_SHOWN;
   // Where the files drawn only on hover loaded — the page in
   // front when one did there.
@@ -807,7 +858,7 @@ function NotChecked({
         <Info className="mt-0.5 size-3.25 shrink-0 text-muted-foreground" />
         <div className="min-w-0 flex-1">
           <p className="text-ui font-medium">
-            {waiting ? QUIET.notCheckedTitle(waiting) : QUIET.allAccepted}
+            {waiting ? QUIET.notCheckedTitle(waiting) : QUIET.allAccepted(blind)}
           </p>
           {/* Not over a shared module some pages of which are open: they did load it. */}
           {unseen.some((f) => f.at.group === "unseen") &&
@@ -1019,7 +1070,8 @@ function LockfileLines({ files }: { files: Lockfile[] }) {
 }
 
 /** The section «Off the page»: its fold's key and its anchor (the rail's cell scrolls to it). */
-const OFF_PAGE = "off-page";
+/** The id and fold key of «Off the page» (the canvas's plate leads here too). */
+export const OFF_PAGE = "off-page";
 
 /**
  * «Off the page»: the entries no page shows — `shown`, those the

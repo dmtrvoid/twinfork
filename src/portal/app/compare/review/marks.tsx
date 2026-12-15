@@ -34,6 +34,9 @@ export function shapeOf(m: Mark): ItemMarkState {
   return "unseen";
 }
 
+/** The name the chapters read a mark by. */
+export const markTestId = (m: Mark): string => `mark:${kindOf(m)}`;
+
 /** The review's mark of an item; with `onClick` a button (it selects the item, whose card has the thread). */
 export function StateMark({
   mark,
@@ -53,7 +56,7 @@ export function StateMark({
       label={`${label}: ${markSaid(mark)}`}
       onClick={onClick}
       className={className}
-      data-testid={`mark:${kindOf(mark)}`}
+      data-testid={markTestId(mark)}
     />
   );
 }

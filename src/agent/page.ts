@@ -97,8 +97,12 @@ export class Capture {
   }
   /** What an earlier capture says: the same content, and its times as they were or ticked on. */
   says(p: Capture): boolean {
+    const [a, b] = [this.snapshot.viewport, p.snapshot.viewport];
     return (
       this.hash === p.hash &&
+      // Another window size is news even with the same page: the portal compares only snapshots of one size.
+      a?.w === b?.w &&
+      a?.h === b?.h &&
       sameTimes(p.snapshot.nodes, this.snapshot.nodes, Math.abs(this.at - p.at))
     );
   }
@@ -231,7 +235,29 @@ export class Page {
       this.schedule();
     };
     addEventListener("transitionend", ended, { capture: true, passive: true });
+    // The window resized (the portal's frames grew or shrank): no DOM changes, yet whatever is laid out by its size moved —
+    // taken again, so both versions are compared at the size they now have (Screen.compare).
+    addEventListener(
+      "resize",
+      () => {
+        this.lastMutation = performance.now();
+        this.schedule();
+      },
+      { passive: true },
+    );
     addEventListener("animationend", ended, { capture: true, passive: true });
+  }
+
+  /**
+   * The focus the repeat last gave an element here (the leader's focus, `Repeat.focus`): when, and the page's hash before
+   * it. A click goes over after the focus it moved in the leader, and a page that acts on focus (a tab chosen on focus, as
+   * Radix's) has done the click's work by the time the click comes — the click owns what that focus set off
+   * (`Performer`, Linkwarden's «Edit» tab, 2026-12-13).
+   */
+  focusRepeated: { el: Element; at: number; hash: string } | null = null;
+
+  noteFocusRepeat(to: Element) {
+    this.focusRepeated = { el: to, at: performance.now(), hash: this.fresh().hash };
   }
 
   /** The last answer of `contentChangedSince`, kept while `lastChange` stays where it was. */

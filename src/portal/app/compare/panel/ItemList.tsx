@@ -35,7 +35,9 @@ import {
   useReviewView,
   useUnviewedRoutes,
 } from "../review/state";
+import { AgentWay } from "../scenarios/AgentWay";
 import { ScenariosSection } from "../scenarios/ScenariosPanel";
+import { useWalking } from "../scenarios/useAgentAutoplay";
 import { listSays } from "../screenSays";
 import { BranchNotes } from "./BranchNotes";
 import { CommentedFiles, useCommentedFiles } from "./CommentedFiles";
@@ -294,6 +296,7 @@ export function ItemList({
   const task = pickedTask(state.selection);
   // What the empty list says — the same reading the banners take (listSays).
   const says = listSays(state);
+  const walking = useWalking();
   const unviewed = useUnviewedRoutes().length;
   const { line, hint } = says;
   // While the list waits — a version catching up,
@@ -449,6 +452,8 @@ export function ItemList({
         </div>
       )}
       <ReviewGone />
+      {/* The agent's scenario walked on opening: items are still coming. */}
+      <AgentWay />
       <PausedRow />
       <DivergedCard />
       <HeldRow />
@@ -509,7 +514,8 @@ export function ItemList({
           {notDrawnList(state.diff.notDrawn)}
         </p>
       )}
-      {line === "match" && (
+      {/* While the agent's scenario walks, «nothing differs» would be said of a page the screen is leaving. */}
+      {line === "match" && !walking && (
         <p
           className="px-1 py-2.5 text-ui text-muted-foreground"
           data-diverged={state.diverged ? true : undefined}

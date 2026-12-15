@@ -70,3 +70,33 @@ export function remembered<V extends string, D extends V | null>(
     },
   };
 }
+
+/**
+ * Marks the browser keeps per key — a hint spent for a branch, a commit walked: `prefix + key` holds `word`. In memory first:
+ * a closed storage keeps the mark for the page's life.
+ */
+export function marks(prefix: string, word: string) {
+  const here = new Set<string>();
+  return {
+    has(key: string): boolean {
+      if (here.has(key)) return true;
+      try {
+        return localStorage.getItem(prefix + key) === word;
+      } catch {
+        return false;
+      }
+    },
+    set(key: string): void {
+      here.add(key);
+      try {
+        localStorage.setItem(prefix + key, word);
+      } catch {
+        // the memory holds it
+      }
+    },
+    /** Tests only: the page's memory forgotten, the storage as it is. */
+    forget(): void {
+      here.clear();
+    },
+  };
+}

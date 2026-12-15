@@ -83,6 +83,13 @@ const toPlayItem = (f: ScenarioFile): PlayItem => ({
   source: f.source,
 });
 
+/** The agent's scenarios walked by the screen itself, on opening: the walk's plate stands while they play. */
+export async function playAuto(hash: string, list: ScenarioInfo[], actions: CompareActions) {
+  const items = await loadItems(hash, list);
+  if (!items.length || store.get().hash !== hash) return;
+  actions.playScenarios(items, "all", true);
+}
+
 /** Every scenario that can be played, with its steps, from the daemon. */
 export async function loadItems(hash: string, list: ScenarioInfo[]): Promise<PlayItem[]> {
   const ok = list.filter((s) => !s.error);

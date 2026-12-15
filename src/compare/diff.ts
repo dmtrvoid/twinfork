@@ -11,7 +11,7 @@
 
 import { EXPLAIN } from "../text/explain-words.js";
 import { idsIn } from "../text/ids.js";
-import { plural } from "../text/labels.js";
+import { clip, plural } from "../text/labels.js";
 import { maskIds } from "../text/normalize.js";
 import {
   DIALOG_ROLES,
@@ -31,13 +31,15 @@ import {
   lookOf,
   looseSig,
   mapTexts,
+  rootLookChanges,
+  seenUnderBody,
   strictSig,
   testidChange,
   textsOf,
 } from "./compared.js";
 import { blockContent } from "./content.js";
 import { editOf, splitOff } from "./fold-edit.js";
-import { cellsOf, columnOf, fieldOf, headsOf, rowNames } from "./fold-names.js";
+import { cellsOf, columnOf, fieldOf, headsOf, rowNames, wordsUnder } from "./fold-names.js";
 import { besideOf, nearest, ownGeometry } from "./geometry.js";
 import {
   changeDetail,
@@ -45,6 +47,7 @@ import {
   GEOMETRY_WORD,
   geometryLabel,
   isTailUnsaid,
+  nameClass,
   namedLabel,
   nodeKey,
   nodeLabel,
@@ -61,6 +64,7 @@ import {
   type Truncated,
   type Uncompared,
 } from "./protocol.js";
+import { followRenames, renamedSlugs } from "./renamed-ids.js";
 import { explainDetail, explainRework, groupLines } from "./rework-words.js";
 import { signInGate } from "./sign-in.js";
 import type { AreaGroup, DiffItem, ExplainLine, FieldChange, PageDiff } from "./types.js";
@@ -129,9 +133,12 @@ function idsShown(s: Snapshot): { ids: Set<string>; at: number[] } {
  * seed generates ids (a real project: uuids) names each entity anew in each version, in a link's `href`, a
  * testid, a caption. An id both versions show stays as it is: there it names the same thing in both,
  * so a link to another one of them is a change (a seed with fixed ids). What the agent acts on — the
- * snapshots themselves, their anchors and links — keeps the real ids.
+ * snapshots themselves, their anchors and links — keeps the real ids. Base's ids built from words the branch renamed
+ * are put as the branch has them.
  */
-function comparable(base: Snapshot, branch: Snapshot): [Snapshot, Snapshot] {
+function comparable(base0: Snapshot, branch: Snapshot): [Snapshot, Snapshot] {
+  // Ids built from words the branch renamed follow the rename (`renamed-ids.ts`): the rename is the item, not its ids.
+  const base = followRenames(base0, renamedSlugs(base0, branch));
   const a = idsShown(base);
   const b = idsShown(branch);
   if (!a.at.length && !b.at.length) return [base, branch];
@@ -581,14 +588,17 @@ class Aligner {
   }
 }
 
+/** The page's `<body>`. */
+const bodyOf = (t: Tree): SnapNode | undefined =>
+  (t.kids[0] ?? []).map((k) => node(t, k)).find((x) => x.tag === "body");
+
 /**
  * The matching, and whether some of it was paired in order (`approx`). Texts that turned up in another
  * row of one template are matched again by place (`jumpedRows`) — a round or two, rarely any.
  */
 function match(A: Tree, B: Tree): { m: Matching; approx: boolean } {
-  const body = (t: Tree) => (t.kids[0] ?? []).find((k) => node(t, k).tag === "body");
-  const ba = body(A);
-  const bb = body(B);
+  const ba = bodyOf(A)?.i;
+  const bb = bodyOf(B)?.i;
   const barred: Barred = { base: new Set(), branch: new Set() };
   for (let round = 0; ; round++) {
     const m = new Matching();
@@ -757,6 +767,8 @@ function headOf(t: Tree, root: number): SnapNode {
 
 /** Roles whose own words are compared as theirs: a link, a button (a field's label is its caption's, not its own). */
 const CARRIERS = new Set(["link", "button"]);
+/** A fold named by its rows' words names this many of them, then «and N more». */
+const FOLD_WORDS = 3;
 
 /**
  * The words of a heading or a column header are all a link's (or a button's) inside it — the inner
@@ -1022,12 +1034,37 @@ export function diffSnapshots(
   const order = lis(pairs.map(([, b]) => b));
   const inOrder = new Set(pairs.filter((_, k) => order.has(k)).map(([a]) => a));
   const amongNeighbours = reordered(A, B, m, pairs);
+  const changedItem = (a: number, b: number, changes: FieldChange[]): Draft => {
+    const x = node(A, a);
+    const y = node(B, b);
+    return {
+      id: uid(`changed:${nodeKey(y)}`),
+      kind: "changed",
+      label: x.text && !y.text ? labelIn(A, x) : labelIn(B, y),
+      detail: changeDetail(changes),
+      key: nodeKey(y),
+      area: y.area,
+      base: a,
+      branch: b,
+      changes,
+      childCount: 0,
+      pos: b,
+      at: ["branch", b],
+    };
+  };
   // A moved element carries its subtree: descendants are not moved on their own.
   const movedSet = new Set<number>();
   for (const [a, b] of pairs) {
     const x = node(A, a);
     const y = node(B, b);
-    if (a === 0 || x.tag === "body") continue;
+    if (a === 0 || x.tag === "body") {
+      const look =
+        a === 0
+          ? rootLookChanges(seenUnderBody(x, bodyOf(A)), seenUnderBody(y, bodyOf(B)))
+          : rootLookChanges(x, y);
+      if (look.length) drafts.push(changedItem(a, b, look));
+      continue;
+    }
     const nmaA = nearest(A, a, m.b2r);
     const nmaB = nearest(B, b, m.r2b);
     const parentMoved = m.b2r.get(nmaA) !== nmaB;
@@ -1082,20 +1119,7 @@ export function diffSnapshots(
         });
       continue;
     }
-    drafts.push({
-      id: uid(`changed:${nodeKey(y)}`),
-      kind: "changed",
-      label: x.text && !y.text ? labelIn(A, x) : labelIn(B, y),
-      detail: changeDetail(changes),
-      key: nodeKey(y),
-      area: y.area,
-      base: a,
-      branch: b,
-      changes,
-      childCount: 0,
-      pos: b,
-      at: ["branch", b],
-    });
+    drafts.push(changedItem(a, b, changes));
   }
 
   // An ordinary element's own size and place: a cascade gives no item (geometry.ts). One element, one item: changed in
@@ -1528,6 +1552,20 @@ function foldRepeats(drafts: Draft[], A: Tree, B: Tree): Draft[] {
       .filter(valued)
       .map((c) => `${c.field}:${c.name ?? ""}:${editOf(c.before ?? "", c.after ?? "")}`)
       .join(",");
+  /**
+   * The name of a fold whose rows each have their own words: its kind and the class that names it (`.menu-item`); a
+   * framework's utility names nothing (`.font-bold`, `.[&_svg]:pointer-events-none`), so then the rows' own words.
+   */
+  const foldName = (list: Draft[], x: SnapNode, word: string): string => {
+    const cls = nameClass(x.classes);
+    if (cls) return `${noun(x)} .${cls}${word}`;
+    const words = list.map((d) => wordsUnder(treeOf(d, A, B), d.at[1]));
+    if (words.some((w) => !w)) return `${noun(x)}${word}`;
+    const shown = words.slice(0, FOLD_WORDS).map((w) => `“${clip(w, 24)}”`);
+    const more = words.length > FOLD_WORDS ? ` and ${words.length - FOLD_WORDS} more` : "";
+    return `${noun(x)}s ${shown.join(", ")}${more}${word}`;
+  };
+
   /** The one item of rows that stay together; `oneEdit` — others left them, and they all did the same. */
   const foldRows = (list: Draft[], oneEdit: boolean): Draft => {
     const first = list[0] as Draft;
@@ -1551,7 +1589,7 @@ function foldRepeats(drafts: Draft[], A: Tree, B: Tree): Draft[] {
           ? first.label
           : list.every((d) => d.became)
             ? `${noun(x)}s ${list.map((d) => `“${d.became?.words}”`).join(", ")}`
-            : `${noun(x)}${x.classes[0] ? ` .${x.classes[0]}` : ""}${word}`;
+            : foldName(list, x, word);
     // A fold of reworked rows says what its rows say — a line not every row says, in how many — and fills what
     // came into or left every row, not the first only.
     const reworked = first.kind === "reworked";
@@ -1567,7 +1605,9 @@ function foldRepeats(drafts: Draft[], A: Tree, B: Tree): Draft[] {
     const detail = became
       ? becameDetail(became, first.kind === "removed" ? "base" : "branch")
       : first.kind === "added" || first.kind === "removed"
-        ? "same in all"
+        ? sameText
+          ? "same in all"
+          : "one in each row"
         : first.detail;
     return {
       ...first,

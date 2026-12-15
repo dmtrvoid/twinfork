@@ -1,3 +1,4 @@
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -53,7 +54,10 @@ import { NOT_IN_A_REPOSITORY } from "./text/entry-words.js";
 import { FAILING_TAIL, failingLines, failingTitle } from "./text/failing-words.js";
 import { failedStartLines, otherPairsLines, pairStateLines, portsLine } from "./text/pair-words.js";
 import { DISCARD_WORD } from "./text/review-words.js";
+import { UPDATE } from "./text/update-words.js";
 import { type Pair, SIDES, type Step } from "./types.js";
+import { readCache, refresh, skipVersion, updateAvailable } from "./update/check.js";
+import { updateCommand } from "./update/command.js";
 import { packageVersion } from "./version.js";
 
 export const COMMANDS = [
@@ -81,6 +85,11 @@ export const COMMANDS = [
   { name: "merge", summary: "merge [branch] into main with --no-ff (--force: not all accepted)" },
   { name: "discard", summary: "delete [branch] and its review pair" },
   { name: "plugin", summary: "how to install the plugin of an agent" },
+  {
+    name: "update",
+    summary:
+      "replace this install with the latest version (--check: only look, --skip: not this version)",
+  },
   { name: "adapter", summary: "<agent> <event>: called by agent adapters (hooks, status line)" },
   {
     name: "stop",
@@ -108,10 +117,12 @@ const FLAGS: Record<string, readonly string[]> = {
   merge: ["--force"],
   discard: [],
   plugin: [],
+  update: ["--check", "--skip"],
   adapter: [],
   stop: ["--all"],
   clean: ["--all"],
   __daemon: [],
+  "__update-check": [],
 };
 
 /**
@@ -201,6 +212,11 @@ export async function run(argv: readonly string[]): Promise<number> {
         return await discardCommand(args[0]);
       case "plugin":
         return plugin();
+      case "update":
+        return await update({ check: flags.has("--check"), skip: flags.has("--skip") });
+      case "__update-check":
+        await refresh();
+        return 0;
       case "adapter":
         return await adapter(args[0], args[1], args.slice(2));
       case "replay":
@@ -259,9 +275,13 @@ async function portal(): Promise<number> {
     if (code !== 0) return code;
   }
   loadConfig(info.mainRoot, warn); // a broken config says so here, not in the portal
+  const installed = packageVersion();
+  const newer = updateAvailable({ installed }); // asks the registry while the keeper starts
   const daemon = await ensureDaemon(info.mainRoot);
   const url = `${keeperOrigin(daemon)}/`;
   console.log(`Twinfork · ${info.name}: ${url}`);
+  const latest = await newer;
+  if (latest) console.log(UPDATE.line(installed, latest));
   // What each agent on this machine still lacks to show up here: a first run must not end in silence.
   const root = fileURLToPath(new URL("..", import.meta.url));
   for (const a of ADAPTERS) for (const line of a.check?.(root) ?? []) console.log(line);
@@ -472,6 +492,29 @@ function plugin(): number {
   const root = fileURLToPath(new URL("..", import.meta.url));
   for (const a of ADAPTERS) for (const line of a.install?.(root) ?? []) console.log(line);
   return 0;
+}
+
+/** `twinfork update`: the version check and the install, with the real npm and the repository's reviews. */
+async function update(opts: { check: boolean; skip: boolean }): Promise<number> {
+  const packageRoot = fileURLToPath(new URL("..", import.meta.url));
+  return await updateCommand(opts, {
+    log: (line) => console.log(line),
+    installed: packageVersion(),
+    packageRoot,
+    globalRoot: () => spawnSync("npm", ["root", "-g"], { encoding: "utf8" }).stdout?.trim() || null,
+    refresh: () => refresh(),
+    readCache: () => readCache(),
+    skip: (v) => skipVersion(v),
+    stopReviews: async () => {
+      if (await repoInfo(process.cwd()).catch(() => null)) await stopAll();
+    },
+    run: (c) =>
+      new Promise((done) =>
+        spawn(c.command, c.args, { cwd: c.cwd, stdio: "inherit" })
+          .on("error", () => done(null))
+          .on("close", done),
+      ),
+  });
 }
 
 async function adapter(

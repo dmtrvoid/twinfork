@@ -9,7 +9,7 @@ import type { DataRoot } from "../data/types.js";
 import { isLineKind } from "../review/counting.js";
 import { AREA } from "../text/areas.js";
 import { NO_CHANGE } from "../text/no-change-words.js";
-import { ONE_VERSION, type OneVersionWhy } from "../text/one-version-words.js";
+import { ALIKE, ONE_VERSION, type OneVersionWhy } from "../text/one-version-words.js";
 import { PASSING_LIFE_MS, PASSING_RECHECK_MS } from "../text/rules.js";
 import { partDetail, partLabel } from "../text/uncompared-words.js";
 import { otherSide, SIDES, type Side } from "../types.js";
@@ -820,7 +820,12 @@ export function mergeVisit(
  * shows, explaining elements of several states.
  */
 export function markLeft(entries: Entry[], visit: Visit, keep: ReadonlySet<string>): Entry[] {
-  return entries.map((e) => {
+  const unable = notRepeatable(entries);
+  return entries.flatMap((e): Entry[] => {
+    if (unable.has(e.uid) && e.state !== null && !keep.has(e.uid) && !hereNow(e, visit)) return [];
+    return [marked(e)];
+  });
+  function marked(e: Entry): Entry {
     const away =
       (isElement(e) || e.kind === "diverged") &&
       e.state !== null &&
@@ -831,7 +836,22 @@ export function markLeft(entries: Entry[], visit: Visit, keep: ReadonlySet<strin
     if (away) return { ...e, left: true } as Entry;
     const { left: _l, ...rest } = e;
     return rest as Entry;
-  });
+  }
+}
+
+/**
+ * Steps in one version only that say nothing of the branch: Twinfork could not tell which of alike elements to press in the
+ * other (`ALIKE`), and the steps after such a one — by then the versions stood apart by that limit. Said while the person is
+ * there (they can do it in the other version themselves); the state left, there is nothing to decide about them.
+ */
+function notRepeatable(entries: readonly Entry[]): Set<string> {
+  const one = entries.flatMap((e) => (e.kind === "diverged" && e.oneVersion ? [e] : []));
+  const alike = one.filter((e) => e.oneVersion === "not-repeated" && e.reason.startsWith(ALIKE));
+  const steps = new Set(alike.map((e) => `${e.page}␟${JSON.stringify(e.step)}`));
+  const after = one.filter((e) =>
+    e.route?.steps.slice(0, -1).some((s) => steps.has(`${e.page}␟${JSON.stringify(s.step)}`)),
+  );
+  return new Set([...alike, ...after].map((e) => e.uid));
 }
 
 /** The in-memory state a route leads to (`Trail.signature`): a route never changes, its signature is read once. */
@@ -1211,12 +1231,11 @@ export class EntryList {
   ): boolean {
     const visit = this.visit;
     if (!visit) return false;
-    // A field the person marked «always differs — don't compare» : its root is no item, and the elements on screen that grew from it are none either.
-    const found = all.filter((f) => !f.root.noise?.marked);
-    const quiet = new Set([
-      ...network,
-      ...all.filter((f) => f.root.noise?.marked).flatMap((f) => f.items),
-    ]);
+    // A field the person marked «always differs — don't compare», or a value the server made anew (said in a quiet block):
+    // its root is no item, and the elements on screen that grew from it are none either.
+    const still = (f: Found) => !!(f.root.noise?.marked || f.root.noise?.minted);
+    const found = all.filter((f) => !still(f));
+    const quiet = new Set([...network, ...all.filter(still).flatMap((f) => f.items)]);
     const now = new Map(found.map((f) => [dataUid(f.root.key), f]));
     const under = new Map<string, string>();
     for (const [uid, f] of now) for (const id of f.items) under.set(id, uid);
@@ -1244,7 +1263,7 @@ export class EntryList {
     // An element is under a root while the root explains it here, or while its root is listed.
     const roots = new Set(out.filter((e) => e.kind === "data").map((e) => e.uid));
     // What grew from a marked field in an earlier state of the page goes with it: the mark is the field's, not the state's.
-    const marked = new Set(all.filter((f) => f.root.noise?.marked).map((f) => dataUid(f.root.key)));
+    const marked = new Set(all.filter(still).map((f) => dataUid(f.root.key)));
     const listed =
       quiet.size || marked.size
         ? out.filter(
@@ -1563,6 +1582,14 @@ export class EntryList {
       if (this.keep.has(uid)) this.put([{ ...had, gone: true }]);
       else this.put([], (e) => e.uid === uid);
     }
+  }
+
+  /** Entries as they read before (the versions' parting is over): each in its place, by uid. */
+  readBack(was: readonly Entry[]) {
+    if (!was.length) return;
+    const by = new Map(was.map((e) => [e.uid, e]));
+    this.entries = this.entries.map((e) => by.get(e.uid) ?? e);
+    this.repair();
   }
 
   /** Add entries, replacing those with the same uid — and those `replaces` says go. */

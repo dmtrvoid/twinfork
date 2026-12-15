@@ -200,7 +200,33 @@ function mergedNotes(mine: ReviewFile, theirs: ReviewFile): Pick<ReviewFile, "br
   return notes.length ? { branchNotes: notes as NonNullable<ReviewFile["branchNotes"]> } : {};
 }
 
-export function mergeReviews(mine: ReviewFile, theirs: ReviewFile): ReviewFile {
+/**
+ * `theirs` as the person's «Start over» of `mine` leaves it: what a copy says up to that moment is gone from it — the
+ * person's words by their time, the agent's answers to those (`re`). Else a return made earlier would bring every cleared
+ * accept and remark back at the next look at the agent's file.
+ */
+function afterStartOver(theirs: ReviewFile, at: string | undefined): ReviewFile {
+  if (at === undefined) return theirs;
+  const gone = new Set<string>();
+  for (const m of [...theirs.items.flatMap((i) => i.thread), ...(theirs.branchNotes ?? [])])
+    if (m.from === "person" && m.at <= at) gone.add(m.id);
+  const keep = (m: Message): boolean =>
+    m.from === "person" ? m.at > at : !gone.has(m.re) && m.at > at;
+  const notes = (theirs.branchNotes ?? []).filter(keep);
+  const { branchNotes: _notes, ...rest } = theirs;
+  return {
+    ...rest,
+    items: theirs.items.map((i) => ({ ...i, thread: i.thread.filter(keep) })),
+    ...(notes.length ? { branchNotes: notes } : {}),
+  };
+}
+
+export function mergeReviews(mine: ReviewFile, other: ReviewFile): ReviewFile {
+  const theirs = afterStartOver(other, mine.startedOverAt);
+  const startedOverAt = [mine.startedOverAt, other.startedOverAt]
+    .filter((t) => t !== undefined)
+    .sort()
+    .at(-1);
   const said = { ...(theirs.joined ?? {}), ...(mine.joined ?? {}) };
   let own = mine;
   for (const [from, into] of Object.entries(said)) own = joinInto(own, from, into);
@@ -213,9 +239,9 @@ export function mergeReviews(mine: ReviewFile, theirs: ReviewFile): ReviewFile {
     theirById.set(id, have ? { ...have, thread: mergeThreads(have.thread, i.thread) } : renamed);
   }
   const items: ReviewItem[] = own.items.map((i) => {
-    const other = theirById.get(i.id);
-    return other
-      ? { ...i, subject: mergedSubject(i, other), thread: mergeThreads(i.thread, other.thread) }
+    const their = theirById.get(i.id);
+    return their
+      ? { ...i, subject: mergedSubject(i, their), thread: mergeThreads(i.thread, their.thread) }
       : i;
   });
   const mineIds = new Set(own.items.map((i) => i.id));
@@ -229,6 +255,7 @@ export function mergeReviews(mine: ReviewFile, theirs: ReviewFile): ReviewFile {
     ...mergedNotes(mine, theirs),
     // The keeper's own: the branch's file says nothing of this machine's databases.
     ...(mine.filledAt !== undefined ? { filledAt: mine.filledAt } : {}),
+    ...(startedOverAt !== undefined ? { startedOverAt } : {}),
     ...(Object.keys(joined).length ? { joined } : {}),
   };
 }

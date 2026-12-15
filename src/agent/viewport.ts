@@ -2,8 +2,8 @@
 // (drawn by the Overlay on the Page's elements), the focus that scrolls an element into view,
 // and scroll following — this version's scroll is reported as an anchor element both versions
 // share, and the other version's anchor is followed. Scrolls we cause ourselves are muted.
-import type { AgentMessage, PortalMessage, ScrollAnchor } from "../compare/protocol.js";
-import { jump, scrollYOf } from "./dom.js";
+import type { AgentMessage, PortalMessage, Rect, ScrollAnchor } from "../compare/protocol.js";
+import { jump, parentOf, scrollYOf } from "./dom.js";
 import type { Overlay } from "./overlay.js";
 import type { Page } from "./page.js";
 import { textRects } from "./text-marks.js";
@@ -22,10 +22,27 @@ export function pinned(el: Element): boolean {
   return false;
 }
 
+/** The element's middle is past the edge of the window or of a box on the way up that scrolls or clips. */
+function outOfView(el: Element): boolean {
+  const r = el.getBoundingClientRect();
+  const [x, y] = [r.left + r.width / 2, r.top + r.height / 2];
+  if (x < 0 || x > innerWidth || y < 0 || y > innerHeight) return true;
+  for (let p = parentOf(el); p && p !== document.body; p = parentOf(p)) {
+    const s = getComputedStyle(p);
+    if (s.position === "fixed") return false;
+    if (s.overflowX === "visible" && s.overflowY === "visible") continue;
+    const b = p.getBoundingClientRect();
+    if (x < b.left || x > b.right || y < b.top || y > b.bottom) return true;
+  }
+  return false;
+}
+
 export class Viewport {
   private highlight: Highlight | null = null;
   private muteScrollUntil = 0;
   private scrollFrame = 0;
+  /** The element focused in the middle of the window, until the person scrolls or presses something in the page. */
+  private centred: { el: Element; place?: Rect } | null = null;
 
   constructor(
     private page: Page,
@@ -43,6 +60,31 @@ export class Viewport {
       },
       { passive: true },
     );
+    // The window changed under the selected element (the portal's panel folded away): it is in the middle of the new one.
+    addEventListener("resize", () => this.centre(), { passive: true });
+    for (const type of ["wheel", "touchmove", "pointerdown", "keydown"] as const)
+      addEventListener(type, (e) => e.isTrusted && this.freed(), { capture: true, passive: true });
+  }
+
+  /** The person acts in the page: where it is scrolled is theirs. */
+  private freed() {
+    this.centred = null;
+  }
+
+  /** The focused element in the middle of the window — and of whatever box of the page it scrolls in. */
+  private centre() {
+    const { el, place } = this.centred ?? {};
+    if (!el?.isConnected) return;
+    this.muteScrollUntil = performance.now() + 400;
+    // The place of an element this version does not have: nothing to scroll into view but the page itself.
+    if (place) return jump(scrollYOf(el, (innerHeight - place.h) / 2 - place.y));
+    jump(scrollYOf(el, (innerHeight - el.getBoundingClientRect().height) / 2));
+    if (outOfView(el))
+      el.scrollIntoView({
+        block: "center",
+        inline: "nearest",
+        behavior: "instant" as ScrollBehavior,
+      });
   }
 
   /**
@@ -70,6 +112,7 @@ export class Viewport {
   follow(m: Extract<PortalMessage, { type: "scrollTo" }>) {
     if (m.seq !== this.page.seq) return;
     const a = m.anchor;
+    this.freed();
     this.muteScrollUntil = performance.now() + 200;
     const el = a.i !== null ? this.page.refs[a.i] : undefined;
     jump(
@@ -117,23 +160,32 @@ export class Viewport {
       this.post({ type: "focused", seq: this.page.seq, i: m.i, rect: null });
       return;
     }
-    this.muteScrollUntil = performance.now() + 400;
-    const h = el.getBoundingClientRect().height;
-    jump(scrollYOf(el, m.align === "top" ? 12 : (innerHeight - h) / 2));
+    const { place } = m;
+    this.centred = m.align === "center" ? { el, ...(place ? { place } : {}) } : null;
+    if (this.centred) this.centre();
+    else {
+      this.muteScrollUntil = performance.now() + 400;
+      jump(scrollYOf(el, 12));
+    }
     const d = m.decor;
-    this.overlay.setFocus({
-      el,
-      decor:
-        d.kind === "task"
-          ? d
-          : {
-              kind: "entry",
-              callout: d.callout,
-              spotlightUntil: d.spotlight ? Date.now() + 1500 : 0,
-              decide: d.decide,
-              card: d.card,
-            },
-    });
+    this.overlay.setFocus(
+      place
+        ? null
+        : {
+            el,
+            decor:
+              d.kind === "task"
+                ? d
+                : {
+                    kind: "entry",
+                    callout: d.callout,
+                    spotlight: d.spotlight,
+                    ...(d.dim ? { dim: true as const } : {}),
+                    decide: d.decide,
+                    card: d.card,
+                  },
+          },
+    );
     // The page as the crop will show it: scrolled, and drawn with the marks the portal sent before this focus.
     this.overlay.flush();
     const r = el.getBoundingClientRect();
@@ -141,12 +193,15 @@ export class Viewport {
       type: "focused",
       seq: this.page.seq,
       i: m.i,
-      rect: { x: r.left, y: r.top, w: r.width, h: r.height },
+      rect: place
+        ? { x: r.left + place.x, y: r.top + place.y, w: place.w, h: place.h }
+        : { x: r.left, y: r.top, w: r.width, h: r.height },
       ...(m.text ? { words: textRects(el, m.text) } : {}),
     });
   }
 
   blur() {
+    this.centred = null;
     this.overlay.setFocus(null);
   }
 }

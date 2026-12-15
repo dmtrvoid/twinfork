@@ -34,6 +34,8 @@ import { DIALOG_ROLES } from "../text/rules.js";
 import type { Side } from "../types.js";
 import { brokenPage } from "./broken.js";
 import { here } from "./dom.js";
+import { type Inherited, lookInMotion, ownLook, svgColours } from "./look.js";
+import { openersOf } from "./opener.js";
 import { currentOwn } from "./own.js";
 import {
   attr,
@@ -53,6 +55,7 @@ import {
   textOf,
 } from "./own-dom.js";
 import { secretField } from "./step-rules.js";
+import { wideLayout } from "./wide.js";
 
 export const OVERLAY_ID = "__twinfork_overlay";
 
@@ -316,7 +319,14 @@ function attrsOf(el: Element, T: string, origin: string, times: Times): Record<s
   const attrs: Record<string, string> = {};
   for (const name of attrNamesOf(el).sort()) {
     if (NOT_ATTRS.has(name) || isGeneratedAttr(name) || isState(name, el, T)) continue;
+    // A frame's `srcdoc` is its content, and a frame's content is not compared (`uncompared.frames`): an embed writes a nonce
+    // into it per version, so its hash made a pair of items on every page.
+    if (name === "srcdoc" && (T === "IFRAME" || T === "FRAME")) continue;
     attrs[name] = attrValue(name, attr(el, name) ?? "", T, origin, times);
+  }
+  if (T === "SVG") {
+    const colours = svgColours(el);
+    if (colours) attrs.colours = colours;
   }
   // A button's value is its caption, whether the page wrote it or the browser's default.
   if (T === "INPUT" && ["submit", "button"].includes((el as HTMLInputElement).type)) {
@@ -603,6 +613,11 @@ export function capture(side: Side, seq: number, status: number, login: LoginSta
   if (taken.overflow && !keep && cut()) taken = walkPage(keep, origin, sx, sy);
   const { nodes, refs, roots, uncompared, drew } = taken;
   lastTaken = new WeakSet(refs);
+  // A hidden element's way: what opens the hidden thing it is in (opener.ts).
+  for (const [i, k] of openersOf(refs, (n) => nodes[n]?.visible !== false)) {
+    const node = nodes[i];
+    if (node) node.opener = k;
+  }
 
   const h1 = document.querySelector("h1")?.textContent ?? "";
   const notFound = /\b404\b|not found|не найден/i.test(`${documentTitle()} ${h1}`);
@@ -618,6 +633,8 @@ export function capture(side: Side, seq: number, status: number, login: LoginSta
     notFound,
     login,
     nodes,
+    viewport: { w: innerWidth, h: innerHeight },
+    ...(wideLayout() ? { wide: true as const } : {}),
     ...(truncated ? { truncated } : {}),
     ...(roots.length ? { shadowRoots: roots.length } : {}),
     ...(any ? { uncompared } : {}),
@@ -638,6 +655,7 @@ function walkPage(keep: Set<Element> | null, origin: string, sx: number, sy: num
   let drew = false;
   // What is left of the snapshot's room for the text kept past the 200th character (`TAIL_BUDGET`).
   let tailRoom = TAIL_BUDGET;
+  const moving = lookInMotion();
 
   type Ctx = {
     inAtomic: boolean;
@@ -645,6 +663,8 @@ function walkPage(keep: Set<Element> | null, origin: string, sx: number, sy: num
     shadow: boolean;
     /** What the element's `place` is measured from; null — the root has none. */
     box: Origin | null;
+    /** What the parent passes on: its text colour and font; null — the root has no parent. */
+    look: Inherited | null;
   };
   /** Whether `el` went into the snapshot (false: skipped or cut). */
   const walk = (el: Element, parent: number, c: Ctx): boolean => {
@@ -664,7 +684,8 @@ function walkPage(keep: Set<Element> | null, origin: string, sx: number, sy: num
     const boxed = r.width > 0 || r.height > 0;
     const place = c.box && boxed && !pinned(el) ? placeIn(c.box, r) : undefined;
     const testid = attr(el, "data-testid") ?? attr(el, "data-test-id") ?? undefined;
-    const name = attr(el, "name") ?? undefined;
+    // A name is an id of a field or a frame: one an embed generates (`apiproxy874e8e5…`) is no identity, as `id` (stableId).
+    const name = stableId(attr(el, "name"));
     // A text keeps its tail whole or not at all: a half would read as a text that ends there.
     const times: Times = {};
     const { text, tail, more, said } = shown(
@@ -687,6 +708,9 @@ function walkPage(keep: Set<Element> | null, origin: string, sx: number, sy: num
     if (closedHosts.has(el)) uncompared.closed++;
     const visible = isVisible(el, r);
     if (visible && (text !== "" || media || interactive)) drew = true;
+    // An svg says its colours by its shapes (`svgColours`); what is hidden paints nothing.
+    const { look, passes } = ownLook(getComputedStyle(el), c.look, moving.has(el));
+    if (visible && T !== "SVG") Object.assign(attrs, look);
     const i = nodes.length;
     const node: SnapNode = {
       i,
@@ -725,6 +749,7 @@ function walkPage(keep: Set<Element> | null, origin: string, sx: number, sy: num
       shadow: c.shadow,
       // A box of no size (display: contents) measures nothing: its children stand in the box above it.
       box: boxed ? originOf(el, r) : c.box,
+      look: passes,
     };
     let whole = true;
     // What is rendered first: an open shadow root's elements, then the light ones (slotted).
@@ -742,6 +767,7 @@ function walkPage(keep: Set<Element> | null, origin: string, sx: number, sy: num
     area: AREA.page,
     shadow: false,
     box: null,
+    look: null,
   });
   return { nodes, refs, roots, uncompared, overflow, drew };
 }

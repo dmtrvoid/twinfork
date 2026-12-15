@@ -9,6 +9,8 @@ import {
   ALL_ANSWERS,
   ANSWER_STATES,
   EDIT_KEYS,
+  isPageKey,
+  isStepKey,
   STEP_KEYS,
   STEP_KINDS,
   type Step,
@@ -16,6 +18,13 @@ import {
 import { NAME_MAX, NAME_RE } from "./names.js";
 
 export { defaultName, slugOf, validName } from "./names.js";
+
+/** Ctrl, ⌘, Alt held with a key (`Modifiers`). */
+const HELD = {
+  ctrl: z.literal(true).optional(),
+  meta: z.literal(true).optional(),
+  alt: z.literal(true).optional(),
+};
 
 export type ScenarioSource = "person" | "agent";
 
@@ -55,6 +64,7 @@ const AnchorSchema: z.ZodType<Anchor> = z
     tag: text.optional(),
     role: text.optional(),
     text: text.optional(),
+    data: z.record(z.string(), z.string()).optional(),
     get within() {
       return AnchorSchema.optional();
     },
@@ -106,12 +116,18 @@ const StepSchema: z.ZodType<Step> = z.discriminatedUnion(
       .refine((w) => w.target !== undefined || w.ms !== undefined, {
         message: "a wait without target or ms waits for nothing: set target or ms",
       }),
-    z.object({
-      type: z.literal("key"),
-      key: z.enum(STEP_KEYS, { error: `key — one of ${STEP_KEYS.join(", ")}` }),
-      target: AnchorSchema.optional(),
-      shift: z.literal(true).optional(),
-    }),
+    z
+      .object({
+        type: z.literal("key"),
+        key: z.string(),
+        target: AnchorSchema.optional(),
+        shift: z.literal(true).optional(),
+        ...HELD,
+      })
+      .refine((k) => isStepKey(k.key) || isPageKey(k), {
+        message: `key — one of ${STEP_KEYS.join(", ")}, Enter, Backspace, Delete or one character`,
+        path: ["key"],
+      }),
     z.object({
       type: z.literal("keys"),
       target: AnchorSchema,
@@ -121,6 +137,11 @@ const StepSchema: z.ZodType<Step> = z.discriminatedUnion(
           z.object({
             key: z.enum(EDIT_KEYS, { error: `key — one of ${EDIT_KEYS.join(", ")}` }),
             shift: z.literal(true).optional(),
+          }),
+          z.object({
+            chord: z.string().length(1, "chord — one character held with Ctrl or ⌘"),
+            shift: z.literal(true).optional(),
+            ...HELD,
           }),
         ]),
       ),

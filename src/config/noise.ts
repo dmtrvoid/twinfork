@@ -29,19 +29,29 @@ export function readMarks(mainRoot: string): NoisyField[] {
   try {
     const raw = JSON.parse(readFileSync(path, "utf8")) as { fields?: unknown };
     return Array.isArray(raw.fields)
-      ? raw.fields.filter(isField).map(({ request, field }) => ({ request, field }))
+      ? raw.fields.filter(isField).map(({ request, field, compare }) => ({
+          request,
+          field,
+          ...(compare === true ? { compare: true as const } : {}),
+        }))
       : [];
   } catch {
     return [];
   }
 }
 
-/** Marks `field` (`on`) or takes the mark off; the project's marks after it. */
+/**
+ * Marks `field` (`on`) or takes the mark off; the project's marks after it. A field has one mark: «always differs», or
+ * «Compare it» (`compare`) for a value the server makes anew — setting one takes the other off.
+ */
 export function setMark(mainRoot: string, field: NoisyField, on: boolean): NoisyField[] {
   const had = readMarks(mainRoot).filter((m) => !same(m, field));
-  const fields = (on ? [...had, { request: field.request, field: field.field }] : had).slice(
-    -MAX_MARKS,
-  );
+  const mark: NoisyField = {
+    request: field.request,
+    field: field.field,
+    ...(field.compare ? { compare: true as const } : {}),
+  };
+  const fields = (on ? [...had, mark] : had).slice(-MAX_MARKS);
   mkdirSync(dirname(noisePath(mainRoot)), { recursive: true });
   writeAtomic(noisePath(mainRoot), `${JSON.stringify({ fields }, null, 2)}\n`);
   return fields;

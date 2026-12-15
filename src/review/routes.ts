@@ -9,6 +9,8 @@
 //                        with others: 409 on a critical test item
 //                        objection to an Effect: {item: <root>, type: "objection", effect, text?};
 //                        its withdrawal: {item, type: "withdraw", re: <objection id>}
+//   POST review/start-over   {} every accept and remark of the person is taken back, the items are counted as new
+//                        → { review, readiness }; 409 on an older commit
 //   POST review/return   {updateFromMain?} the branch goes back to the agent → whatever `returnWork`
 //                        answers; `updateFromMain` — it is asked to take main in too
 //   GET  review/wake     { state: "waiting" | "none" } who would pick up what «Send back» sends (WakeState)
@@ -17,7 +19,7 @@
 //   GET  review/code     ?path=a&path=b → { files } the edit of those files, base..branch from git
 //   POST review/decide-log  one line of the «Decide» journal (src/compare/decide-log.ts `DecideLine`) → { ok }: appended
 //                        to `reviews/<folder>.decide.jsonl` next to the draft; never the review itself
-//   POST merge           {force?, seen?}
+//   POST merge           {force?, seen?, checked?}
 //   POST discard
 // A pair on an older commit (`Pair.older`) — `seen` writes nothing, `say`, `return` and `merge` answer 409.
 import { appendFileSync, mkdirSync } from "node:fs";
@@ -32,9 +34,9 @@ import { olderRefusal } from "../text/older-words.js";
 import type { Pair, Returned, WakeState } from "../types.js";
 import { codeOf } from "./code.js";
 import { mergedAway } from "./list-ready.js";
+import { readiness } from "./readiness.js";
 import { RemarkGroupSchema, SubjectSchema } from "./schema.js";
 import type { ReviewStore, SayInput, SeenUpdate } from "./store.js";
-import { readiness } from "./thread.js";
 import type { Subject } from "./types.js";
 
 export interface ReviewRoutesDeps {
@@ -59,7 +61,13 @@ export interface ReviewRoutesDeps {
   /** Open it in the agent's app; false — none, or the opener could not start. */
   openChat(pair: Pair): Promise<boolean>;
   /** `req` — the request it came in: where the review's compare screen opens is said by its socket (a refusal names it). */
-  merge(pair: Pair, force: boolean, req: IncomingMessage, seen?: string): Promise<unknown>;
+  merge(
+    pair: Pair,
+    force: boolean,
+    req: IncomingMessage,
+    seen?: string,
+    checked?: readonly string[],
+  ): Promise<unknown>;
   discard(pair: Pair): Promise<unknown>;
 }
 
@@ -126,6 +134,8 @@ const SayBody = z.discriminatedUnion(
 /** `seen` goes to git as a revision: a commit id, nothing else. */
 const MergeBody = z.object({
   force: z.boolean().optional(),
+  /** «I checked these N myself»: the files whose places the person checked (`Readiness.unproven` ids). */
+  checked: z.array(z.string().max(4096)).max(1000).optional(),
   seen: z
     .string()
     .regex(/^[0-9a-f]{7,64}$/i)
@@ -225,6 +235,16 @@ export function reviewRoutes(deps: ReviewRoutesDeps): Route<PairCtx>[] {
     },
     {
       method: "POST",
+      path: `${review}/start-over`,
+      handler: async (ctx) => {
+        latest(ctx.pair);
+        const store = await storeOf(ctx.pair);
+        store.startOver();
+        send(ctx.res, 200, snapshot(store, ctx.pair));
+      },
+    },
+    {
+      method: "POST",
       path: `${review}/return`,
       handler: async (ctx) => {
         latest(ctx.pair);
@@ -281,8 +301,8 @@ export function reviewRoutes(deps: ReviewRoutesDeps): Route<PairCtx>[] {
       path: "/api/pairs/:hash/merge",
       handler: async (ctx) => {
         latest(ctx.pair);
-        const { force, seen } = await body(ctx, MergeBody);
-        send(ctx.res, 200, await deps.merge(ctx.pair, force === true, ctx.req, seen));
+        const { force, seen, checked } = await body(ctx, MergeBody);
+        send(ctx.res, 200, await deps.merge(ctx.pair, force === true, ctx.req, seen, checked));
       },
     },
     {

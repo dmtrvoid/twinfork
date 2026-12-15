@@ -16,7 +16,7 @@ export const KEY_WORDS = {
   "toggle-side": { group: "Versions and view", label: "Switch version", note: "base ⇄ branch" },
   "toggle-mode": { group: "Versions and view", label: "Overlay / Side by side" },
   "toggle-highlight": { group: "Versions and view", label: "Highlights on / off" },
-  "toggle-mirror": { group: "Versions and view", label: "Mirror actions on / off" },
+  "toggle-mirror": { group: "Versions and view", label: "Mirror clicks on / off" },
   record: { group: "Scenarios", label: "Record scenario" },
   "fold-sidebar": { group: "Panels", label: "Fold the sidebar" },
   "fold-toolbar": { group: "Panels", label: "Fold the toolbar" },

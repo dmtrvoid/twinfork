@@ -176,6 +176,7 @@ const fields = {
   items: z.array(ItemSchema),
   conflict: z.looseObject({ at: str, main: str, sha: str, files: z.array(str) }).optional(),
   filledAt: z.number().optional(),
+  startedOverAt: str.optional(),
   branchNotes: z.array(BranchNoteSchema).optional(),
 };
 

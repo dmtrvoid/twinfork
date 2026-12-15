@@ -1,6 +1,7 @@
 // A fake keeper client for the compare screen's tests: the whole `KeeperClient` shape, so a change
 // to a method's answer turns the test red in `tsc` instead of leaving a stale `as unknown` fake
 // that still answers the old shape. What a test does not fake throws, naming the method.
+import { parseChoice } from "../../../compare/device-choice.js";
 import { noFileWaits } from "../../../review/counting.js";
 import { type Message, REVIEW_VERSION } from "../../../review/types.js";
 import type { Pair, Side, SideState } from "../../../types.js";
@@ -20,6 +21,10 @@ export type KeeperOverrides = {
 export function fakeKeeperClient(over: KeeperOverrides = {}): KeeperClient {
   return {
     meta: unfaked("meta"),
+    // The device of the project: desktop, nothing kept.
+    device: async () => parseChoice(null),
+    setDevice: async () => {},
+    mobileHint: async () => ({ reason: null }),
     branches: unfaked("branches"),
     branchKnown: unfaked("branchKnown"),
     view: unfaked("view"),
@@ -85,6 +90,7 @@ export function fakeKeeperClient(over: KeeperOverrides = {}): KeeperClient {
       get: unfaked("review.get"),
       seen: unfaked("review.seen"),
       say: unfaked("review.say"),
+      startOver: unfaked("review.startOver"),
       decideLog: async () => ({ ok: true as const }),
       returnWork: unfaked("review.returnWork"),
       wakeState: unfaked("review.wakeState"),
@@ -120,6 +126,9 @@ export function emptyReviewState(branch = "b"): ReviewState {
       total: 0,
       open: [],
       ready: false,
+      holds: ["not-compared"],
+      unproven: [],
+      unviewed: [],
       objections: 0,
       recheck: [],
       notes: 0,

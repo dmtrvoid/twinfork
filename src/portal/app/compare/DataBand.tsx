@@ -18,6 +18,7 @@ import { setCodeStepper } from "./code-step";
 import { elementsOf } from "./echo-elements";
 import { drop, escTop, raise } from "./esc-order";
 import { useCompare } from "./model";
+import { NoiseButton } from "./panel/NoisyFields";
 import { ItemActions } from "./review/ItemActions";
 
 const COL =
@@ -132,10 +133,25 @@ const presence = (p: ValuePair): string =>
 function ResponseColumn({ root, lit }: { root: DataRoot; lit: string | null }) {
   const t = root.table;
   const requests = root.path.request.facts;
-  const head = t?.field ?? (t?.counts ? DATA_BAND.rows(t.counts.base, t.counts.branch) : "");
+  // An input root of one address: what each version sent in it is the difference. Its answers' rows — when there are any.
+  const sent =
+    root.verdict === "input" && t?.asked.base === t?.asked.branch ? root.path.request.facts : [];
+  const rows = t?.counts ? t.counts.base + t.counts.branch > 0 : true;
+  const head =
+    t?.field ?? (t?.counts && rows ? DATA_BAND.rows(t.counts.base, t.counts.branch) : "");
   return (
     <div className={COL} data-testid="data-band-response">
-      {t && t.asked.base !== t.asked.branch && (
+      {sent.length > 0 && (
+        <>
+          <div className={HEAD}>{DATA_BAND.sent}</div>
+          <div data-testid="data-band-sent">
+            {sent.map((p) => (
+              <Row key={p.what} p={p} />
+            ))}
+          </div>
+        </>
+      )}
+      {t && sent.length === 0 && t.asked.base !== t.asked.branch && (
         <>
           <div className={HEAD}>{DATA_BAND.request}</div>
           <div
@@ -181,7 +197,8 @@ function ResponseColumn({ root, lit }: { root: DataRoot; lit: string | null }) {
           {t.more ? (
             <p className="m-0 text-meta text-muted-foreground">{DATA_BAND.more(t.more)}</p>
           ) : null}
-          {t.asked.base === t.asked.branch && (
+          {!rows && <p className="m-0 text-meta text-muted-foreground">{DATA_BAND.noList}</p>}
+          {sent.length === 0 && t.asked.base === t.asked.branch && (
             <p className="m-0 mt-1 text-meta text-muted-foreground">
               {DATA_BAND.sameRequest(`${t.asked.what} ${t.asked.base}`)}
             </p>
@@ -216,7 +233,15 @@ export function screenRows(root: DataRoot): ValuePair[] {
   });
 }
 
-function ScreenColumn({ rows, at }: { rows: ValuePair[]; at: number }) {
+function ScreenColumn({
+  rows,
+  at,
+  none = DATA_BAND.notDrawn,
+}: {
+  rows: ValuePair[];
+  at: number;
+  none?: string;
+}) {
   return (
     <div className={COL} data-testid="data-band-screen">
       <div className={HEAD}>
@@ -228,7 +253,7 @@ function ScreenColumn({ rows, at }: { rows: ValuePair[]; at: number }) {
         rows.map((p, i) => <Row key={`${p.what}␟${p.base}␟${p.branch}`} p={p} picked={i === at} />)
       ) : (
         <p className="m-0 text-meta text-muted-foreground" data-testid="data-band-not-drawn">
-          {DATA_BAND.notDrawn}
+          {none}
         </p>
       )}
     </div>
@@ -301,7 +326,12 @@ export function DataBand() {
       <div className="flex shrink-0 items-baseline gap-2 border-b px-3 py-1.5">
         <span className="text-ui font-semibold"># {HEAD_TITLE[root.verdict](label)}</span>
         <span className="min-w-0 flex-1 truncate text-meta text-muted-foreground">
-          {ORIGIN_WORD[root.verdict]} · {shown ? DATA_BAND.onScreen(shown) : DATA_BAND.notDrawnHead}
+          {ORIGIN_WORD[root.verdict]} ·{" "}
+          {shown
+            ? DATA_BAND.onScreen(shown)
+            : root.verdict === "input"
+              ? DATA_BAND.sameOnScreen
+              : DATA_BAND.notDrawnHead}
         </span>
         <Button size="22" variant="soft" aria-label="Close" onClick={() => actions.openData(null)}>
           <X /> esc
@@ -310,10 +340,17 @@ export function DataBand() {
       <div className="grid min-h-0 flex-1 grid-cols-3">
         <CodeColumn root={root} />
         <ResponseColumn root={root} lit={lit?.what ?? null} />
-        <ScreenColumn rows={rows} at={at} />
+        <ScreenColumn
+          rows={rows}
+          at={at}
+          {...(root.verdict === "input" ? { none: DATA_BAND.nothingOnScreen } : {})}
+        />
       </div>
       <div className="flex shrink-0 items-center gap-3 border-t px-3 py-1">
-        <ItemActions id={entry.uid} className="min-w-0 flex-1" />
+        <div className="min-w-0 flex-1">
+          <ItemActions id={entry.uid} />
+          <NoiseButton root={root} />
+        </div>
         {shown > 0 && <span className="text-meta text-muted-foreground">{DATA_BAND.walk}</span>}
       </div>
     </section>
