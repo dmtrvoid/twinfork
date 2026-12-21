@@ -42,6 +42,9 @@ export interface Point {
 /** "key" — one element has these features; "path" — found by within + nth or a first match. */
 export type AnchorFit = "key" | "path";
 
+/** How many elements up `wornBy` goes: a style further above is the page's, not this element's. */
+const WORN_DEPTH = 8;
+
 /** The words of the role + text tier: what a person reads on the element. */
 export const wordsOf = (x: SnapNode): string | null => {
   if (!x.meaningful) return null;
@@ -185,6 +188,17 @@ export class AnchorIndex {
     const within = scope >= 0 ? this.anchorOf(scope) : undefined;
     const nth = this.matches(self, scope).indexOf(i);
     return { ...self, ...(within ? { within } : {}), nth: Math.max(0, nth) };
+  }
+
+  /**
+   * What a style may name node `i` by, then each of its parents, nearest first: the tag, `.class`, `#id`. Generated classes are
+   * in no snapshot.
+   */
+  wornBy(i: number): string[][] {
+    const out: string[][] = [];
+    for (let x = this.nodes[i]; x && out.length < WORN_DEPTH; x = this.nodes[x.parent])
+      out.push([x.tag, ...x.classes.map((c) => `.${c}`), ...(x.id ? [`#${x.id}`] : [])]);
+    return out;
   }
 
   /** The one element that has these `data-*` attributes, of this tag and role; null — none, or several. */

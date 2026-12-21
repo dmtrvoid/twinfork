@@ -150,6 +150,7 @@ const ItemSchema = z.looseObject({
   id: str,
   subject: SubjectSchema,
   files: z.array(str),
+  edits: z.array(str).optional(),
   seenIn: num,
   gone: num.optional(),
   firstIn: num.optional(),
@@ -258,10 +259,12 @@ export function parseReview(json: unknown): ParsedReview {
       return wrong((e as Error).message);
     }
   }
-  if (typeof version === "number" && version !== REVIEW_VERSION) {
+  // Version 2 has the same shape: its edits come with the first map (types.ts `REVIEW_VERSION`).
+  if (version === 2) value = { ...(value as object), version: REVIEW_VERSION };
+  else if (typeof version === "number" && version !== REVIEW_VERSION) {
     return {
       ok: false,
-      error: `Review file is of version ${version}; this Twinfork reads versions 1 and ${REVIEW_VERSION}`,
+      error: `Review file is of version ${version}; this Twinfork reads versions 1 to ${REVIEW_VERSION}`,
     };
   }
   // Zod 4 leaves `input` out of an issue unless asked; `explain` needs it to tell missing from wrong.

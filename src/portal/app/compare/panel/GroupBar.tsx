@@ -27,6 +27,7 @@ import {
 import { capOf } from "../../../../compare/keytable.js";
 import { type Entry, isElement } from "../../../../compare/list.js";
 import { groupLines } from "../../../../compare/rework-words.js";
+import { pickedEntry } from "../../../../compare/rows.js";
 import { EXPLAIN } from "../../../../text/explain-words.js";
 import { GROUP } from "../../../../text/group-words.js";
 import { GROUP_LENS_WORDS } from "../../../../text/lens-words.js";
@@ -82,7 +83,7 @@ export function GroupBar({
   const view = useReviewView();
   const { state, actions } = useCompare();
   // The member selected (on its own, or inside the group's lens) — its chip says so; the card stays as it is.
-  const selectedUid = state.selection?.kind === "entry" ? state.selection.uid : null;
+  const selectedUid = pickedEntry(state.selection);
   // The group's lens open on its exemplar: «Lens» closes it. Gone into a member, «Lens» brings the exemplar back.
   const lensOpen =
     state.lensSubject?.kind === "group" &&

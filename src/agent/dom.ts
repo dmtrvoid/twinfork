@@ -5,6 +5,7 @@
 import type { Point } from "../compare/anchor.js";
 import type { EditKey, Modifiers, TypedKey } from "../compare/steps.js";
 import { rootOf, submitForm } from "./own-dom.js";
+import { captures } from "./pointer-capture.js";
 import { editableHost, focusableAt, hold, standing, tell as tellFocusMove } from "./stand-in.js";
 
 export type Field = HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement;
@@ -57,6 +58,15 @@ export function setFieldValue(el: Field, value: string, picked?: string[]) {
     if (el.checked !== (value === "true")) el.click();
     return;
   }
+  typeValue(el, value);
+  el.dispatchEvent(new Event("change", { bubbles: true }));
+}
+
+/**
+ * Put a value into a text field as typing does: `input` only — a person's `change` comes when they leave the field, and a
+ * page that saves or checks on `change` would do it at every key.
+ */
+export function typeValue(el: Field, value: string) {
   const proto =
     el instanceof HTMLTextAreaElement
       ? HTMLTextAreaElement.prototype
@@ -65,7 +75,6 @@ export function setFieldValue(el: Field, value: string, picked?: string[]) {
         : HTMLInputElement.prototype;
   Object.getOwnPropertyDescriptor(proto, "value")?.set?.call(el, value);
   el.dispatchEvent(new Event("input", { bubbles: true }));
-  el.dispatchEvent(new Event("change", { bubbles: true }));
 }
 
 /**
@@ -92,12 +101,13 @@ export function nodeUnder(el: Element, { x, y }: { x: number; y: number }): Elem
 /**
  * The pointer goes from one element to another as the browser tells it — out of `from` and over `to`, with
  * the other one as `relatedTarget` (React tells enter and leave by it), leave and enter on each element crossed, one
- * move. Null — it came from outside the page, or leaves it.
+ * move. Null — it came from outside the page, or leaves it. `buttons` — held as it moves (a drag): 1 — the main one.
  */
 export function pointerMove(
   from: Element | null,
   to: Element | null,
   { x, y }: { x: number; y: number },
+  buttons = 0,
 ) {
   const o = {
     bubbles: true,
@@ -106,6 +116,7 @@ export function pointerMove(
     clientX: x,
     clientY: y,
     view: window,
+    buttons,
   };
   const own = { ...o, bubbles: false, cancelable: false };
   const p = { pointerId: 1, isPrimary: true, pointerType: "mouse" };
@@ -124,8 +135,10 @@ export function pointerMove(
   };
   const pointer = (type: string, init: MouseEventInit) => new PointerEvent(type, { ...init, ...p });
   const mouse = (type: string, init: MouseEventInit) => new MouseEvent(type, init);
-  cross(["pointerout", "pointerleave", "pointerover", "pointerenter"], pointer);
-  cross(["mouseout", "mouseleave", "mouseover", "mouseenter"], mouse);
+  if (from !== to) {
+    cross(["pointerout", "pointerleave", "pointerover", "pointerenter"], pointer);
+    cross(["mouseout", "mouseleave", "mouseover", "mouseenter"], mouse);
+  }
   to?.dispatchEvent(pointer("pointermove", o));
   to?.dispatchEvent(mouse("mousemove", o));
 }
@@ -159,52 +172,22 @@ export function clickAt(el: Element, at: Point | undefined, count = 1) {
   // A click counts its number in the series, as the browser's does: an editor reads it from `detail` (0 — a third click
   // there: CodeMirror selected the whole line, and the next key replaced it).
   const m = { ...o, detail: count };
-  target.dispatchEvent(new PointerEvent("pointerdown", p));
-  const down = new MouseEvent("mousedown", { ...m, buttons: 1 });
-  target.dispatchEvent(down);
-  pressFocus(el, target, down.defaultPrevented);
-  target.dispatchEvent(new PointerEvent("pointerup", p));
-  target.dispatchEvent(new MouseEvent("mouseup", m));
-  target.dispatchEvent(new MouseEvent("click", m));
-  if (count === 2) target.dispatchEvent(new MouseEvent("dblclick", m));
-}
-
-/** How many moves a repeated drag makes between its press and its release, a frame apart. */
-const DRAG_MOVES = 10;
-
-/**
- * A drag the way the pointer makes one: the press at a point of `from`, moves over the page to a point of `to`, a frame
- * apart, each on whatever is under it (the page's handlers on the document hear them), and the release there. Pointer
- * and mouse events both: libraries listen to one or the other.
- */
-export async function dragAlong(
-  from: Element,
-  at: Point | undefined,
-  to: Element,
-  toAt: Point | undefined,
-) {
-  const a = pointIn(from, at);
-  const b = pointIn(to, toAt);
-  const base = { bubbles: true, cancelable: true, composed: true, view: window, button: 0 };
-  const under = ({ x, y }: { x: number; y: number }, fallback: Element) =>
-    document.elementFromPoint(x, y) ?? fallback;
-  const fire = (el: Element, kind: "down" | "move" | "up", { x, y }: { x: number; y: number }) => {
-    const o = { ...base, clientX: x, clientY: y, buttons: kind === "up" ? 0 : 1 };
-    const p = { ...o, pointerId: 1, isPrimary: true, pointerType: "mouse" };
-    el.dispatchEvent(new PointerEvent(`pointer${kind}`, p));
-    const m = new MouseEvent(`mouse${kind}`, kind === "move" ? o : { ...o, detail: 1 });
-    el.dispatchEvent(m);
-    return m;
-  };
-  const start = nodeUnder(from, a);
-  const down = fire(start, "down", a);
-  pressFocus(from, start, down.defaultPrevented);
-  for (let k = 1; k <= DRAG_MOVES; k++) {
-    const p = { x: a.x + ((b.x - a.x) * k) / DRAG_MOVES, y: a.y + ((b.y - a.y) * k) / DRAG_MOVES };
-    fire(under(p, start), "move", p);
-    await new Promise((r) => requestAnimationFrame(() => r(null)));
+  // A page that captures the pointer on its press (a slider's track) hears the release on what captured it.
+  const held = captures();
+  try {
+    target.dispatchEvent(new PointerEvent("pointerdown", p));
+    const down = new MouseEvent("mousedown", { ...m, buttons: 1 });
+    target.dispatchEvent(down);
+    pressFocus(el, target, down.defaultPrevented);
+    const up = held.element() ?? target;
+    up.dispatchEvent(new PointerEvent("pointerup", p));
+    up.dispatchEvent(new MouseEvent("mouseup", m));
+    held.release();
+    up.dispatchEvent(new MouseEvent("click", m));
+    if (count === 2) up.dispatchEvent(new MouseEvent("dblclick", m));
+  } finally {
+    held.restore();
   }
-  fire(under(b, to), "up", b);
 }
 
 /**
@@ -213,7 +196,7 @@ export async function dragAlong(
  * default is done for the page, held (stand-in.ts): a mousedown it did not cancel focuses the nearest element that can
  * have the focus, or takes the focus off — an editor that cancels it focuses its own field in its handler.
  */
-function pressFocus(el: Element, target: Element, cancelled: boolean) {
+export function pressFocus(el: Element, target: Element, cancelled: boolean) {
   if (!standing()) {
     if (el instanceof HTMLElement && el.tabIndex >= 0) el.focus({ preventScroll: true });
     return;
@@ -659,11 +642,25 @@ export function eventElement(e: Event): Element | null {
   return first instanceof Element ? first : null;
 }
 
+/** Where a box's content starts on the screen, its own scroll taken out. */
+export type Origin = { x: number; y: number };
+
+/** The page's own scroller rides its scroll already (its box moves up with it); a panel's content moves inside its box. */
+export function originOf(el: Element, r: DOMRect): Origin {
+  const page = el === document.documentElement || el === document.scrollingElement;
+  return page ? { x: r.left, y: r.top } : { x: r.left - el.scrollLeft, y: r.top - el.scrollTop };
+}
+
+/** Whether `el` scrolls its own content down and has more of it than it shows. */
+export function scrolls(el: Element): boolean {
+  const o = getComputedStyle(el).overflowY;
+  return (o === "auto" || o === "scroll") && el.scrollHeight > el.clientHeight;
+}
+
 /** The nearest ancestor that scrolls its own content, or null — the page scrolls it. */
 export function scroller(el: Element): Element | null {
   for (let p = parentOf(el); p && p !== document.body; p = parentOf(p)) {
-    const o = getComputedStyle(p).overflowY;
-    if ((o === "auto" || o === "scroll") && p.scrollHeight > p.clientHeight) return p;
+    if (scrolls(p)) return p;
   }
   return null;
 }

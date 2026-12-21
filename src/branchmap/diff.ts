@@ -60,13 +60,15 @@ export interface UnshownChange {
   kind: "test" | "doc";
   added: number;
   removed: number;
+  /** The branch deleted it. */
+  gone?: true;
 }
 
 /**
  * What kind of file `reviewable` leaves out that the screen still counts and names («3 tests, 1 doc not shown»): a test
  * or a doc. `null` — a file of code, a lockfile (told on its own) or Twinfork's own.
  */
-export function unshownKind(path: string, services: readonly string[] = []): "test" | "doc" | null {
+export function unshownKind(path: string, services: readonly string[]): "test" | "doc" | null {
   const parts = path.split("/");
   const name = parts[parts.length - 1] ?? "";
   if (isTwinforkOwn(path) || LOCKFILES.has(name)) return null;
@@ -91,7 +93,7 @@ export function unshownKind(path: string, services: readonly string[] = []): "te
  * `pnpm -F docs` (otherwise all its files would be dropped as documentation).
  */
 async function packageRoots(root: string, branch: string): Promise<string[]> {
-  const out = await git(root, ["ls-tree", "-r", "--name-only", "-z", branch]).catch(() => "");
+  const out = await git(root, ["ls-tree", "-r", "--name-only", "-z", branch]);
   return out
     .split("\0")
     .filter((p) => p.endsWith("/package.json") && !p.includes("node_modules/"))
@@ -130,13 +132,21 @@ export async function changedFiles(
   return (await readDiff(root, base, branch, services)).files;
 }
 
-/** What the branch changed against `base`: the files to review, and the lockfiles that are left out of them. */
+/**
+ * What the branch changed against `base`: the files to review, and the lockfiles that are left out of them. `roots` — the
+ * folders of the services and the packages: what kind a file is was read below them, and is to be by whoever asks again.
+ */
 export async function readDiff(
   root: string,
   base: string,
   branch: string,
   services: readonly string[] = [],
-): Promise<{ files: DiffFile[]; lockfiles: LockfileChange[]; unshown: UnshownChange[] }> {
+): Promise<{
+  files: DiffFile[];
+  lockfiles: LockfileChange[];
+  unshown: UnshownChange[];
+  roots: string[];
+}> {
   const numstat = await git(root, ["diff", "--numstat", "-z", "-M", base, branch]);
   const all = parseNumstat(numstat);
   const roots = [...services, ...(await packageRoots(root, branch))];
@@ -145,12 +155,14 @@ export async function readDiff(
   // nobody saw: these files hold the merge as any file not checked.
   const docsOnly = !all.some((f) => reviewable(f.path, roots));
   const kept = all.filter((f) => reviewable(f.path, roots, docsOnly));
-  const unshown = all.flatMap((f) => {
-    const kind = kept.includes(f) ? null : unshownKind(f.path, roots);
-    return kind ? [{ path: f.path, kind, added: f.added, removed: f.removed }] : [];
-  });
   const patch = await git(root, ["diff", "-U0", "--no-color", "--no-ext-diff", "-M", base, branch]);
   const hunks = parseHunks(patch);
+  const unshown = all.flatMap((f) => {
+    const kind = kept.includes(f) ? null : unshownKind(f.path, roots);
+    if (!kind) return [];
+    const gone = hunks.get(f.path)?.status === "deleted" ? { gone: true as const } : {};
+    return [{ path: f.path, kind, added: f.added, removed: f.removed, ...gone }];
+  });
   // A lockfile whose lines only change versions (the project's own, bumped by a release) is the package's housekeeping: not told.
   const lockfiles = all
     .filter((f) => isLockfile(f.path) && !versionsOnly(hunks.get(f.path)))
@@ -167,7 +179,7 @@ export async function readDiff(
       removedLines: h?.removedLines ?? [],
     };
   });
-  return { files, lockfiles, unshown };
+  return { files, lockfiles, unshown, roots };
 }
 
 type Numstat = Pick<DiffFile, "path" | "status" | "from" | "added" | "removed">;

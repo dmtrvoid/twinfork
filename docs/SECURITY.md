@@ -66,6 +66,42 @@ not `*`; `listenLoopback` in `src/ports.ts`), a version's Postgres — on `local
   do not take frames from each other.
 - `Location` to the dev server's address is rewritten to the proxy's address.
 
+## What Twinfork opens and presses by itself
+To find where a change shows, the portal opens the app's pages in hidden frames, in both versions, and presses buttons there
+(up to 300 presses in one walk). It starts when you select a change nobody has seen, and waits while you act. It works on
+the versions Twinfork started, not on your running app.
+
+In the frames where it opens pages and presses buttons, what the page keeps in the browser is its own and goes with the frame:
+`localStorage`, `sessionStorage`, IndexedDB and the cookies a script sets. They start with a copy of the cookies, and of the
+`localStorage` and `sessionStorage` of the version you look at: an app that keeps its sign-in there opens signed in. That copy
+holds the sign-in, so:
+- **It stays in memory.** The version's page hands it to an empty page on the hidden frames' own port, through a channel the
+  portal's code does not read, and it is gone when the search ends. Twinfork puts it in no file, log, address or request.
+- **Each version gets only its own.** The two are of different origins, and the browser keeps them apart.
+- **Nothing is written back** to the version you look at.
+
+IndexedDB is not copied. What the app itself writes to IndexedDB in a hidden frame, the browser keeps under a name of that frame's
+own, and it is deleted when the frame goes.
+
+In the frame where it presses buttons:
+- **Requests that would write are refused** — every method but `GET`, `HEAD` and `OPTIONS`, through `fetch` and
+  `XMLHttpRequest`; beacons, forms and messages to a WebSocket are not sent. The app sees a failed request.
+- **Questions are answered “no”** (`confirm`, `prompt`), and no other document is opened: a link, `window.open`, and
+  `location` where the browser has the Navigation API.
+- **A button whose words say “log out” or “sign out” is not pressed** (English and Russian). Another language is not recognised:
+  its button is pressed, and only a request that writes or a move to another page is stopped.
+- **Your code is not modified.** With a dev server such as Vite, the branch's changed modules get a call that says they ran; it is
+  added to the answer on its way to the hidden frame. Nothing is written to disk, and the page you look at gets the module as
+  the dev server gave it.
+
+What these rules do not stop:
+- **A `GET` that changes something.** A server that deletes, sends or signs out on a `GET` does it here too.
+- **Requests a Web Worker or a Service Worker makes**, writes included: the rules stand in the page, not in the worker.
+- **`Set-Cookie` in the answer to a `GET`**: the cookie reaches the version you look at.
+
+A review's Postgres is its own, so what gets through stays in a copy. A database of another kind and an outside service (mail,
+payments) are whatever the project's environment points at: give a review test keys, as for any run of the branch.
+
 ## What it trusts and what it does not — the boundary of trust
 - **The branch's code is not trusted for the snapshot, it is trusted for running.** The agent script works in the same
   page as the branch's code, which an agent wrote. The branch can fake the snapshot, hide an element from

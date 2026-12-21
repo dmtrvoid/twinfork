@@ -4,9 +4,10 @@
 import { isCriticalTest } from "../basetests/types.js";
 import { HttpError } from "../http-error.js";
 import { BASE_TESTS_WORDS } from "../text/basetests-words.js";
+import { lookedAt } from "./by-eye.js";
 import { fileWaitOf, rootsOf } from "./counting.js";
 import { partsOf, signatureOf, valuesOf } from "./signature.js";
-import { describeSubject } from "./subject.js";
+import { describeSubject, isEdit } from "./subject.js";
 import { effectAt, isOut, liveId, objectionAt, objectionsOf } from "./thread.js";
 import type { Message, ReviewFile, ReviewItem, SayInput, Subject } from "./types.js";
 import { BRANCH_UID } from "./uid.js";
@@ -109,7 +110,8 @@ export function sayTo(
           ? { sig: part.content, was: part.label }
           : {
               sig: signatureOf(item.subject),
-              ...onValues(valuesOf(item.subject)),
+              ...onValues(item.subject),
+              ...(isEdit(item.subject) ? { seen: lookedAt(item.subject) } : {}),
               was: describeSubject(item.subject).acceptedAs,
             };
     message = {
@@ -186,5 +188,11 @@ function sayToBranch(
 /** The change inside the item a word is about (a row of the lens), when it is about one. */
 const onPart = (part: string | undefined) => (part ? { part } : {});
 
-/** A cause's values, signed apart, only when it shows more than one: one alone is what `sig` already stands on. */
-const onValues = (vals: string[] | undefined) => (vals && vals.length > 1 ? { vals } : {});
+/**
+ * What the item shows, signed apart: a cause's values only when there is more than one (one alone is what `sig` already
+ * stands on); the results of an edit always — its `sig` is of its lines.
+ */
+const onValues = (s: Subject) => {
+  const vals = valuesOf(s);
+  return vals && vals.length > (s.kind === "edit" ? 0 : 1) ? { vals } : {};
+};

@@ -31,17 +31,18 @@ type Span = { t0: number; t1?: number };
 const MAX_LED = 50;
 
 /**
- * How long a version's auto login is the agent's business — from «trying» to the first
- * snapshot after it that is not «trying» (the app page after the redirect, or the form after a
- * failure); «failed» ends it at once. Kept as long as a window could still reach back to it.
+ * How long a version's auto login is the agent's business — from «trying» to where the page it led to began: what that page
+ * asks is compared as any page's. In one document the agent says when («ok»); a sign-in that ended its document is over at
+ * the new one's load (`next`), known by that document's first snapshot — it may be the form again. «failed» ends it at once.
+ * Kept as long as a window could still reach back to it.
  */
-type SignIn = { side: Side; from: number; to: number | null };
+type SignIn = { side: Side; from: number; to: number | null; next?: number };
 
 /**
- * A version's last document: the address it opened and when its load began (its page was asked
- * for, else served). `claimed` — a page load's window already has it: it begins no other.
+ * Where a version's last page began: the address, and when its load began (its page was asked for, else served).
+ * `claimed` — a page load's window already has it: it begins no other. `entered` — a sign-in led there.
  */
-type Doc = { path: string; at: number; claimed: boolean };
+type Doc = { path: string; at: number; claimed: boolean; entered?: true };
 
 /** A page load being observed; each version's span begins at its own document where it can. */
 interface Load {
@@ -51,6 +52,8 @@ interface Load {
   t0: Record<Side, number>;
   /** The version's document of this load is known (it began the span, or came within it). */
   has: Record<Side, boolean>;
+  /** When the load was heard of: a sign-in holds it open no longer than ACTION_MAX_MS. */
+  since: number;
 }
 
 interface Watched {
@@ -219,17 +222,48 @@ export class Observation {
 
   /**
    * What a version's agent says about its auto login (a «login» message, or the state a
-   * snapshot carries — `snapshot` true). Its requests and writes are not the person's action.
+   * snapshot carries — `snapshot` true). Its requests and writes are not the person's action. `page` — with «ok», the page it
+   * led to and when that began.
    */
-  login(side: Side, state: LoginState, now: number, snapshot = false) {
+  login(
+    side: Side,
+    state: LoginState,
+    now: number,
+    snapshot = false,
+    page?: { path: string; at: number },
+    /** The page in front was open to guests and is left for the sign-in: what it asked is of nobody's page. */
+    visit = false,
+  ) {
     const open = this.signIns.find((x) => x.side === side && x.to === null);
     if (state === "trying") {
-      if (!open) this.signIns.push({ side, from: now, to: null });
+      // The new document is the form again: the sign-in goes on.
+      if (open) delete open.next;
+      else this.signIns.push({ side, from: (visit && this.docs[side]?.at) || now, to: null });
+    } else if (open && state === "ok" && page) {
+      open.to = Math.max(open.from, page.at);
+      this.entered(side, page.path, open.to);
     } else if (open && (snapshot || state === "failed")) {
-      open.to = now;
+      open.to = open.next ?? now;
     }
     // Spans no window can reach any more are forgotten.
     this.signIns = this.signIns.filter((x) => x.to === null || now - x.to < ACTION_MAX_MS);
+  }
+
+  /** A sign-in led `side` to a page of the same document: it begins there, as a document's does. */
+  private entered(side: Side, path: string, at: number) {
+    this.docs[side] = { path, at, claimed: false, entered: true };
+    if (this.nav) this.take(this.nav, side);
+  }
+
+  /** Where `side`'s span of a page load begins: at the page its sign-in led to; null — the sign-in went on to the span's end. */
+  private pastSignIn(side: Side, { t0, t1 }: { t0: number; t1: number }): number | null {
+    let from = t0;
+    for (const x of this.signIns) {
+      if (x.side !== side || x.from > t1 || (x.to !== null && x.to < t0)) continue;
+      if (x.to === null || x.to >= t1) return null;
+      from = Math.max(from, x.to);
+    }
+    return from;
   }
 
   /** Was either version signing in at any moment of `t0`…`t1`, or is it still? */
@@ -237,11 +271,13 @@ export class Observation {
     return this.signIns.some((x) => x.from <= t1 && (x.to === null || x.to >= t0));
   }
 
-  /** A closed window goes to the keeper — unless a version's auto login fell into it. */
-  private observe(act: number, windows: Effect["windows"], oneSided: boolean, timedOut = false) {
-    const t0 = Math.min(windows.base.t0, windows.branch.t0);
-    const t1 = Math.max(windows.base.t1, windows.branch.t1);
-    if (this.signingIn(t0, t1)) {
+  /**
+   * A closed window goes to the keeper. An auto login is nobody's action: a step it fell into is not compared — what the step
+   * asked and what the sign-in did are not told apart; a page load is, from where each version was past its sign-in.
+   */
+  private observe(act: number, closed: Effect["windows"], oneSided: boolean, timedOut = false) {
+    const windows = oneSided ? this.withoutSignIn(closed) : this.afterSignIn(closed);
+    if (!windows) {
       this.routes.delete(act);
       return;
     }
@@ -252,6 +288,18 @@ export class Observation {
       oneSided,
       ...(timedOut ? { timedOut: true as const } : {}),
     });
+  }
+
+  private withoutSignIn(w: Effect["windows"]): Effect["windows"] | null {
+    const t0 = Math.min(w.base.t0, w.branch.t0);
+    const t1 = Math.max(w.base.t1, w.branch.t1);
+    return this.signingIn(t0, t1) ? null : w;
+  }
+
+  private afterSignIn({ base, branch }: Effect["windows"]): Effect["windows"] | null {
+    const t0 = { base: this.pastSignIn("base", base), branch: this.pastSignIn("branch", branch) };
+    if (t0.base === null || t0.branch === null) return null;
+    return { base: { ...base, t0: t0.base }, branch: { ...branch, t0: t0.branch } };
   }
 
   /**
@@ -278,6 +326,7 @@ export class Observation {
       until: now + NAV_WINDOW_MS,
       t0,
       has: { base: false, branch: false },
+      since: now,
     };
     for (const side of SIDES) this.take(load, side);
     this.lastStart = t0;
@@ -297,12 +346,14 @@ export class Observation {
   /**
    * Where `side`'s span of a load of `path` begins — at its own
    * document of that page, if it began before the leader's `start`: no window has it yet, it is
-   * newer than the side's last window, and no further back than a load is observed (NAV_WINDOW_MS).
+   * newer than the side's last window, and no further back than a load is observed (NAV_WINDOW_MS) — than a sign-in is
+   * remembered, when one led there: the versions sign in each at its own pace.
    */
   private ownStart(side: Side, path: string, start: number): number {
     const doc = this.docs[side];
     if (!doc || doc.claimed || doc.path !== path || doc.at >= start) return start;
-    if (doc.at <= this.lastStart[side] || start - doc.at > NAV_WINDOW_MS) return start;
+    const back = doc.entered ? ACTION_MAX_MS : NAV_WINDOW_MS;
+    if (doc.at <= this.lastStart[side] || start - doc.at > back) return start;
     return doc.at;
   }
 
@@ -311,19 +362,27 @@ export class Observation {
    * src/document.ts). The load being observed takes it if it is that page's and the first of the
    * version's there; otherwise it may begin the version's span of the next load (`navigated`). A
    * document no proxy stamped, or whose address is not a URL, begins no span of its own. `now` — when
-   * it is heard: the windows of steps still open are measured up to there (see `Led`) — its answers are read next, and the pair keeper is to know by then what those steps wrote.
+   * it is heard: the windows of steps still open are measured up to there (see `Led`) — its answers are read next, and the pair keeper is to know by then what those steps wrote. `posted` — the page answers a form the browser sent.
    */
   document(
     side: Side,
-    { path, loadFrom }: Pick<VersionDocument, "path" | "loadFrom">,
+    {
+      path,
+      loadFrom,
+      ...doc
+    }: Pick<VersionDocument, "path" | "loadFrom"> & Partial<Pick<VersionDocument, "since">>,
     now: number,
+    posted = false,
   ) {
     for (const l of this.led.filter((x) => x.t1 === undefined)) {
       l.seen = now;
       this.measureAlone(l, now);
     }
+    const signIn = this.signIns.find((x) => x.side === side && x.to === null);
+    // The form was sent and this page is its answer: the request it was asked by is the sign-in's own.
+    if (signIn) signIn.next = (posted ? doc.since : loadFrom) ?? now;
     if (path === null || loadFrom === null) return;
-    this.docs[side] = { path, at: loadFrom, claimed: false };
+    this.docs[side] = { path, at: loadFrom, claimed: false, ...(signIn ? { entered: true } : {}) };
     if (this.nav) this.take(this.nav, side);
   }
 
@@ -358,12 +417,23 @@ export class Observation {
     if (!w) return;
     const settled =
       !!at && SIDES.every((s) => at[s] === w.path) && now - this.lastSnapAt >= NAV_QUIET_MS;
+    if (!force && this.heldBySignIn(w, now)) return;
     if (!force && !settled && now < w.until) return;
     this.nav = null;
     const span = (side: Side) => ({ t0: w.t0[side], t1: Math.max(w.t0[side], end?.[side] ?? now) });
     // The versions reach a page by different means (router, reload): only requests both made
     // are compared for it.
     this.observe(w.act, { base: span("base"), branch: span("branch") }, false, !force && !settled);
+  }
+
+  /**
+   * A version is still signing in: the load waits for the page that leads to, and then for as long as any load is waited for.
+   */
+  private heldBySignIn(w: Load, now: number): boolean {
+    if (now - w.since >= ACTION_MAX_MS) return false;
+    const going = this.signIns.some((x) => x.to === null);
+    if (going) w.until = now + NAV_WINDOW_MS;
+    return going;
   }
 
   /** What the controller has to send to the pair keeper. */
@@ -410,6 +480,20 @@ export class Observation {
     return [...this.shapes]
       .filter(([, s]) => s.compared.size > 0 && [...s.uncompared].every((r) => s.compared.has(r)))
       .map(([page]) => page);
+  }
+
+  /** Asks the keeper of what both versions asked their servers from `since` to `now`: no action of the person's, no page load. */
+  look(act: number, since: number, now: number) {
+    const w = { t0: since, t1: now };
+    this.effects.push({ type: "observe", act, windows: { base: w, branch: w }, oneSided: false });
+  }
+
+  /** Of these requests (`requestKey`) one is `request`, as an entry on `page` names it. */
+  has(requests: readonly string[], request: string, page: string): boolean {
+    return requests.some((r) => {
+      const [method, path = ""] = r.split(" ");
+      return `${method} ${templateOf(path, page)}` === request;
+    });
   }
 
   /** The keeper's findings for an action, as list entries with the way to repeat it. */

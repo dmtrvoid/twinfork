@@ -19,7 +19,6 @@ import type { ElementEntry } from "../../../compare/list.js";
 import { LENS_WORDS } from "../../../text/lens-words.js";
 import { MARK_WORD } from "../../../text/review-words.js";
 import { PAUSED_ACCEPT_HINT } from "../../../text/unavailable-words.js";
-import { useAutoLens } from "./auto-lens";
 import { MarkSlot } from "./ChangeList";
 import { ItemTile } from "./ItemTile";
 import { LookText } from "./LookText";
@@ -80,7 +79,9 @@ export function useRowReview(entry: ElementEntry | undefined, rows: readonly Len
   const can = useCanDecide();
   const accepts = useCanAccept();
   const { refusal } = useLensView();
-  if (!entry || !view) return { mark: undefined, refusal: undefined };
+  // A difference of an edit is decided with the edit: its changes have no marks of their own.
+  if (!entry || !view || view.edits?.of.has(entry.uid))
+    return { mark: undefined, refusal: undefined };
   const mark = (r: LensRow) => {
     const at = rowActs(entry, rows, r);
     if (!at) return null;
@@ -165,7 +166,6 @@ export function LensRowList({
   className,
 }: LensRowListProps) {
   const box = useRef<HTMLUListElement>(null);
-  const auto = useAutoLens();
   // J / K bring the row they stand on into view: the list scrolls inside the band.
   useEffect(() => {
     if (!selected) return;
@@ -187,9 +187,7 @@ export function LensRowList({
             <span className="flex-1">
               <VersionTag side="branch" />
             </span>
-            <span className="font-mono text-caption">
-              {auto ? LENS_WORDS.keysAuto : LENS_WORDS.keys}
-            </span>
+            <span className="font-mono text-caption">{LENS_WORDS.keys}</span>
           </span>
         </div>
       )}

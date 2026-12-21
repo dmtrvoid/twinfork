@@ -77,12 +77,16 @@ export function read(path: string, text: string): File | null {
   return file;
 }
 
-function parsed(path: string, text: string) {
+export function parsed(path: string, text: string) {
   try {
     const r = parseSync(path, text);
     if (r.errors.length) return null;
     const comments = r.comments.map((c) => ({ start: c.start, end: c.end }));
-    return { program: r.program as unknown as Node, comments };
+    /** The names it gives out; what `export *` hands on is not among them. */
+    const exported = r.module.staticExports.flatMap((x) =>
+      x.entries.flatMap((e) => (e.exportName.name ? [e.exportName.name] : [])),
+    );
+    return { program: r.program as unknown as Node, comments, exported };
   } catch {
     return null;
   }

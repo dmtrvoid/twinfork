@@ -24,6 +24,12 @@ import { useSplitAxis } from "./split-axis";
 interface ViewZoom {
   zoom: Zoom;
   pan: Pan;
+  /** The person's own zoom while a smaller one stands for an element larger than the cell (`followSelection`). */
+  held?: Zoom;
+  /** The view glides to the selection: when it started (ms), 0 — it does not. */
+  glide?: number;
+  /** Counts the scales `followSelection` set: the stage follows once more at the new one, to place the element. */
+  refollow?: number;
 }
 
 const FIT: ViewZoom = { zoom: "fit", pan: { x: 0, y: 0 } };
@@ -50,12 +56,12 @@ export const viewZoom = {
   get: store.get,
   subscribe: store.subscribe,
   /** Back to «Fit» (⌘ 0): the pan with it. */
-  fit: () => store.set(FIT),
+  fit: () => store.set({ ...FIT, held: undefined }),
   /** To the scale `k` (clamped), the point `at` (the stage's px) staying where it is; none — the cell's centre. */
   to(l: ViewLayout, k: number, at?: { x: number; y: number }) {
     const next = clampZoom(k);
     if (Math.abs(next - l.k) < 1e-4) return;
-    store.set({ zoom: next, pan: panAround(l, next, at) });
+    store.set({ zoom: next, pan: panAround(l, next, at), held: undefined });
   },
   /** One step up or down (⌘ + / ⌘ −, the toolbar's + and −). */
   step(l: ViewLayout, dir: 1 | -1, at?: { x: number; y: number }) {
@@ -73,3 +79,55 @@ export const viewZoom = {
     });
   },
 };
+
+/** How long the view glides to the selection, ms (the stage animates the frames' place for that long). */
+export const GLIDE_MS = 260;
+/** An element fits its cell when it takes at most this share of it. */
+const FITS = 0.92;
+
+/**
+ * The selection moved to an element: where it ended up in the window (`r`, CSS px), in the view's cell `n`. The view zoomed
+ * past its cell glides so the element stands in the cell's middle when it is not wholly in view. An element larger than the
+ * cell at this scale gets the scale it fits at, never larger than the one on screen and never below «Fit» — for this element
+ * only: the next element that fits at the person's own scale gets that scale back. The scale is never raised past the person's:
+ * a small element has the lens.
+ */
+export function followSelection(
+  l: ViewLayout,
+  n: 0 | 1,
+  r: { x: number; y: number; w: number; h: number },
+) {
+  const now = store.get();
+  const cell = l.cells[n];
+  const fitsAt = (k: number) => r.w * k <= cell.w * FITS && r.h * k <= cell.h * FITS;
+  // The person's own scale back, once this element fits at it.
+  if (now.held !== undefined) {
+    const own = now.held === "fit" ? l.fit : now.held;
+    if (own > l.k + 1e-4 && fitsAt(own))
+      return store.set({ zoom: now.held, held: undefined, refollow: (now.refollow ?? 0) + 1 });
+  }
+  if (!fitsAt(l.k)) {
+    const k = Math.max(l.fit, Math.min(l.k, (cell.w * FITS) / r.w, (cell.h * FITS) / r.h));
+    if (k < l.k - 1e-4)
+      return store.set({ zoom: k, held: now.held ?? now.zoom, refollow: (now.refollow ?? 0) + 1 });
+  }
+  if (l.room.x <= 0 && l.room.y <= 0) return;
+  const f = l.frames[n];
+  const box = { x: f.left + r.x * l.k, y: f.top + r.y * l.k, w: r.w * l.k, h: r.h * l.k };
+  const inView =
+    box.x >= cell.left - 0.5 &&
+    box.x + box.w <= cell.left + cell.w + 0.5 &&
+    box.y >= cell.top - 0.5 &&
+    box.y + box.h <= cell.top + cell.h + 0.5;
+  if (inView) return;
+  const clamp = (v: number, most: number) => Math.min(most, Math.max(0, v));
+  const pan = {
+    x: clamp(l.pan.x + box.x + box.w / 2 - (cell.left + cell.w / 2), l.room.x),
+    y: clamp(l.pan.y + box.y + box.h / 2 - (cell.top + cell.h / 2), l.room.y),
+  };
+  if (Math.abs(pan.x - l.pan.x) < 0.5 && Math.abs(pan.y - l.pan.y) < 0.5) return;
+  store.set({ zoom: now.zoom === "fit" ? l.k : now.zoom, pan, glide: Date.now() });
+  setTimeout(() => {
+    if (Date.now() - (store.get().glide ?? 0) >= GLIDE_MS) store.set({ glide: 0 });
+  }, GLIDE_MS + 20);
+}

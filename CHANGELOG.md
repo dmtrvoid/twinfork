@@ -1,9 +1,54 @@
 # Changelog
 
 All notable changes to Twinfork are listed here. Pre-release versions are named exactly
-(`npx twinfork@0.1.0-beta.3`); a range such as `^0.1.0` does not pick them.
+(`npx twinfork@0.1.0-beta.4`); a range such as `^0.1.0` does not pick them.
 
 ## Unreleased
+
+## 0.1.0-beta.4 — 2026-12-21
+
+### Changed
+
+- **If a script merges with `twinfork merge`, it is now refused while a change was accepted without being seen: look at it in
+  the portal, or pass `--force`.** Accepting a change nobody saw is an act of its own, “Accept without seeing”. The panel, the
+  merge dialog and `twinfork status` count such changes apart and name them.
+- **The list is the branch's changes, read from its diff, and no longer the differences of the open page.** One change in the
+  code is one item, however many pages it shows on, and all of them are there before a page is opened. What differs on
+  screen stands inside the change it comes from; tests, comments and types are one folded line. A review begun on an earlier
+  version opens with the new list: a change stays accepted only if everything it was seen by was.
+- J, or a click on a card, takes you to the change: its page opens in both versions, the page glides to it and the lens opens
+  under it. The lens frames what was added or removed and names the neighbours that moved. While it is open, the page
+  above it is a picture; a click there brings the live page back.
+- A phone's app opens on a phone by itself (iPhone 15), with “Show desktop” to take it back. On a phone's or a tablet's screen a
+  finger is drawn instead of a mouse, in both versions at once.
+
+### Added
+
+- **Twinfork looks for a change you have not seen.** In hidden frames of both versions it opens the records it knows from links
+  and presses the app's buttons, then takes you to where the change shows: a page, a dialog, a tab, a screen only the branch
+  has. Requests that would write are stopped there; a button that writes, asks to confirm or opens another page is left to you. What it
+  presses, and what its rules do not stop, is in `docs/SECURITY.md`.
+- **A change that still shows nowhere has a next step.** Tests that reach the code and give the same results in both versions
+  confirm a refactoring. Otherwise the card asks the agent for a scenario, or shows how to connect one and lets you record the
+  way. A scenario can now add the rows it needs to the database of each version: its `data` step.
+
+### Fixed
+
+- Your actions reach the other version more surely: a press and drag of any length (painting cells, a slider, drawing) goes along
+  the same way, text typed into a plain field shows in the other version as you type it, and text typed right after a click
+  into an editor lands in the same line.
+- An accepted change stays accepted while its own lines are the same: another change's result on its screen no longer opens it again.
+- **Apps with a sign-in.** An app that shows its pages to guests is signed in to as well: Twinfork opens the page of `login.path`
+  itself and comes back to the page you were on; `/#/login` works too. “You are logged in” is said only when both versions are, and
+  a sign-in that failed is said on every page, with “Retry login”. The first page after it is compared by its API answers. The
+  pages Twinfork opens out of sight are signed in when the app keeps its sign-in in `localStorage` or `sessionStorage`.
+- **Differences only the server's answer shows.** One is tied to the change that makes it, through a router mounted in another
+  file and the constants a handler reads; when the code does not tell, the card says “may come from”. It no longer counts as
+  having seen a change that draws something on the page, “No difference found” no longer stands above it, and the way to it ends
+  with what the server answered. The cause of a changed number is found every time you open the review.
+- Fewer false differences: the words a router says to a screen reader, a chart both versions draw the same, the colour of an icon
+  while it is changing, and the queries of a page Twinfork opened by itself. The search by clicks no longer takes one version
+  still loading for a change. A change found earlier no longer drops out of the review when you leave its page or press Stop.
 
 ## 0.1.0-beta.3 — 2026-12-15
 

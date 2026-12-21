@@ -5,6 +5,7 @@
 // Nothing waits for them but the findings and the data requests of the window they belong to.
 // The check of a request only the branch made — base asked the same GET — goes the same way
 // (`check`), its answer to who asked, nothing learned of it.
+import { isNoise } from "../http-shape/pairing.js";
 import { REPEAT_QUIET_MS } from "../text/rules.js";
 import type { Span } from "./counter-timeline.js";
 import type { AskAgain, Reanswer, Trace } from "./types.js";
@@ -88,6 +89,8 @@ export class Repeats {
    * result says it ended; said again, nothing.
    */
   aside(method: string, path: string): () => void {
+    // A file of the page reaches no database: hundreds of them would push the requests that do out of `asked`.
+    if (isNoise({ path })) return () => {};
     this.busy();
     const span = this.note(method, path);
     return () => {

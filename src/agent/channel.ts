@@ -11,7 +11,10 @@ import {
 } from "../compare/protocol.js";
 
 export type PortalHandlers = {
-  [T in PortalMessage["type"]]: (m: Extract<PortalMessage, { type: T }>) => void;
+  [T in PortalMessage["type"]]: (
+    m: Extract<PortalMessage, { type: T }>,
+    ports: readonly MessagePort[],
+  ) => void;
 };
 
 export interface Channel {
@@ -32,7 +35,7 @@ export function openChannel(cfg: Pick<AgentConfig, "pair" | "side" | "portalOrig
         const m = e.data as unknown as PortalMessage;
         // A type this agent does not know (a newer portal) is ignored.
         if (!Object.hasOwn(handlers, m.type)) return;
-        (handlers[m.type] as (m: PortalMessage) => void)(m);
+        (handlers[m.type] as (m: PortalMessage, ports: readonly MessagePort[]) => void)(m, e.ports);
       });
     },
   };

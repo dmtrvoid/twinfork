@@ -8,16 +8,17 @@
 // (`pointDecision`).
 
 import { isCriticalTest } from "../../../basetests/types.js";
-import { groupByKey, groupIndex, groupsOf, tally } from "../../../compare/groups.js";
+import { alikeIn, editIndex, editRows } from "../../../compare/edit-rows.js";
+import { type Group, groupByKey, groupIndex, groupsOf, tally } from "../../../compare/groups.js";
 import type { KeyId } from "../../../compare/keytable.js";
 import { hasLens } from "../../../compare/list.js";
+import { pickedEdit, pickedEntry } from "../../../compare/rows.js";
 import { outcomeStep } from "../../../compare/step-cause.js";
-import { holding, refactoringOf } from "../../../review/refactoring.js";
 import { verdictOf } from "../../../review/thread.js";
 import { BRANCH_UID, fileUid } from "../../../review/uid.js";
 import { foldKey, isShellKey } from "../shell/fold-keys";
 import type { PanelLink } from "../shell/folds";
-import { groupHasLens, isAutoLens } from "./auto-lens";
+import { groupHasLens } from "./auto-lens";
 import { stepCode } from "./code-step";
 import { groupMembersStep, insideMember, lensEntry, lensRows, patternRowIds } from "./lens-rows";
 import { openGroupLens, openLens, stepRow } from "./lens-view";
@@ -29,6 +30,7 @@ import { movePanel } from "./panel/layout";
 import { stepFile } from "./panel/off-page-files";
 import { askStepWrong } from "./panel/step-wrong";
 import { isOpenMark, markIn, nextUnseen, viewOf } from "./review/state";
+import { unseenOf } from "./review/unseen";
 import { stepRows } from "./row-step";
 
 /** The review panel as F folds it: the compare store's `panelOpen` (L), not a fold of its own. */
@@ -45,35 +47,51 @@ export const panelLink = (state: CompareState, actions: CompareActions): PanelLi
 function toggleLens(state: CompareState, actions: CompareActions) {
   if (state.lensSubject) return openLens(actions, null);
   if (state.openFile !== null) return actions.openFile(null);
-  if (state.codePanel) return actions.openCode(false);
   if (state.dataBand) return actions.openData(null);
   // On a test item Z is card B (the whole failure and diff over the canvas), and closes it.
   if (state.testCard) return actions.openTestCard(null);
-  const picked = state.selection?.kind === "entry" ? state.selection.uid : null;
+  const picked = pickedEntry(state.selection);
   if (state.entries.some((e) => e.uid === picked && e.kind === "test")) {
     return actions.openTestCard(picked);
   }
   const key = decide.get().chosen;
   const group = groupByKey(state.entries, key);
   if (group && groupHasLens(group, state.entries)) return openGroupLens(actions, group.key);
-  const uid = state.selection?.kind === "entry" ? state.selection.uid : null;
+  const alike = alikeAt(state);
+  if (alike) return openGroupLens(actions, alike.key);
+  const uid = picked;
   const entry = state.entries.find((e) => e.uid === uid);
   if (entry && hasLens(entry)) return openLens(actions, entry.uid);
   // On a data item Z is its band «Data» over the canvas.
   if (entry?.kind === "data") return actions.openData(entry.uid);
-  // Nothing with a lens in hand — Z is the panel of code of «Refactoring».
-  const view = viewOf(state.review, state.branchmap?.round);
-  const section = view && refactoringOf([...view.byId.values()], view.round);
-  if (section && holding(section).length > 0) actions.openCode(true);
+}
+
+/** The elements the chosen edit changed alike on the page in front: its card's «Lens» is over all of them. */
+function alikeAt(state: CompareState): Group | undefined {
+  const uid = pickedEdit(state.selection);
+  const review = state.review?.review;
+  const index = review && editIndex(review.items, review.rounds.at(-1)?.n ?? 0);
+  if (!uid || !index) return undefined;
+  const row = editRows(
+    state.entries,
+    index,
+    state.path,
+    undefined,
+    state.alone,
+    state.landed,
+  ).here.find((r) => r.uid === uid);
+  return row && alikeIn(row);
 }
 
 /**
- * J / K in an open lens walk its rows; false — no lens is open, they walk the list. A group's lens:
- * J / K go member to member (into each; the exemplar — back), Shift+↓ / ↑ (`rows`) walk the rows of what is shown — the
- * pattern's lines on the exemplar, the member's own changes inside it; frames (C) — the pattern's lines either way.
+ * Shift+↓ / ↑ (`rows`) in an open lens walk its rows; false — no lens is open, they walk the list. J / K (not `rows`) stay on the
+ * items: in an item's lens they are not taken here; in a group's lens — opened by hand, it never opens by itself — they
+ * go member to member, the group's items (into each; the exemplar — back). A group's rows are what is shown — the pattern's lines
+ * on the exemplar, the member's own changes inside it; frames (C) — the pattern's lines.
  */
 function walkLens(state: CompareState, actions: CompareActions, by: 1 | -1, rows = false): boolean {
   const group = state.lensGroup;
+  if (group?.shape === "frames" && !rows) return false;
   if (group?.shape === "frames" || (group && rows && !insideMember(group))) {
     stepRow(patternRowIds(group), by);
     return true;
@@ -83,6 +101,7 @@ function walkLens(state: CompareState, actions: CompareActions, by: 1 | -1, rows
     if (uid) actions.pickInGroupLens(uid);
     return true;
   }
+  if (!rows) return false;
   const entry = lensEntry(state);
   if (!entry) return false;
   stepRow(
@@ -115,24 +134,22 @@ export function navigate(key: KeyId, state: CompareState, actions: CompareAction
     case "move-panel":
       movePanel();
       return true;
-    // The lens opening by itself leaves J / K (and ↓ ↑) to the items; Shift+↓ / ↑ walk its rows then.
+    // J / K (and ↓ ↑) stay on the items whatever lens is open; Shift+↓ / ↑ walk its rows.
     // «Decide» on screen (decide.ts): J / K walk its decisions — a group is one.
     case "next":
       // A file open in the strip — J / K go to the next file of «Off the page» (stopping at its ends).
       if (state.openFile !== null) return goFile(state, actions, 1);
-      // The panel of code open — J / K walk its changes.
-      if ((state.codePanel || state.dataBand) && stepCode(1)) return true;
+      // The band «Data» open — J / K walk its changes.
+      if (state.dataBand && stepCode(1)) return true;
       // The selected data item's rows first, then the list.
       if (stepRows(1)) return true;
-      if ((isAutoLens() || !walkLens(state, actions, 1)) && !stepDecision(1, state, actions))
-        actions.next();
+      if (!walkLens(state, actions, 1) && !stepDecision(1, state, actions)) actions.next();
       return true;
     case "prev":
       if (state.openFile !== null) return goFile(state, actions, -1);
-      if ((state.codePanel || state.dataBand) && stepCode(-1)) return true;
+      if (state.dataBand && stepCode(-1)) return true;
       if (stepRows(-1)) return true;
-      if ((isAutoLens() || !walkLens(state, actions, -1)) && !stepDecision(-1, state, actions))
-        actions.prev();
+      if (!walkLens(state, actions, -1) && !stepDecision(-1, state, actions)) actions.prev();
       return true;
     // With no lens open Shift+↓ / ↑ walk what J / K do, the tab on screen's list.
     case "row-next":
@@ -166,7 +183,9 @@ export function pressKey(key: KeyId, state: CompareState, actions: CompareAction
       // A decides what the lens shows whole — a group's lens on its exemplar: the group's members not
       // accepted yet; else the element (a change alone is the row's «⋯»).
       const group = state.lensGroup;
-      const shown = group?.shape === "exemplar" && !insideMember(group) ? group : null;
+      // Of one edit they are one decision: A is the edit's, below.
+      const apart = pickedEdit(state.selection) === null;
+      const shown = apart && group?.shape === "exemplar" && !insideMember(group) ? group : null;
       const whole = shown ? groupByKey(state.entries, shown.key) : undefined;
       if (whole) {
         // the open members, as the card's and the band's «✓ Accept N» take them (`tally`)
@@ -185,8 +204,9 @@ export function pressKey(key: KeyId, state: CompareState, actions: CompareAction
       }
       // Under «Round N» A goes on to the tab's next open item.
       if (acceptInRound(item, (uid) => isOpenMark(markIn(view, uid)), actions)) return true;
-      // Already accepted: A only goes on to the next item nobody has looked at.
-      if (accepted) {
+      // Already accepted: A only goes on to the next item nobody has looked at — one accepted without seeing it and on screen
+      // since is accepted again, as its button does.
+      if (accepted && unseenOf(state, item) !== "seen-since") {
         const next = nextUnseen(state.entries, state.review, item, state);
         if (next) actions.select(next);
       } else void actions.accept(item).catch(() => {});
@@ -201,6 +221,8 @@ export function pressKey(key: KeyId, state: CompareState, actions: CompareAction
         new Map(state.entries.map((e) => [e.uid, e])),
         groupIndex(groups),
         1,
+        editIndex(state.review.review.items, state.review.review.rounds.at(-1)?.n ?? 0) ??
+          undefined,
       )[0];
       if (top) void takeBack(top, actions).catch(() => {});
       return true;

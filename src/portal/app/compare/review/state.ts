@@ -3,15 +3,16 @@
 // Pure functions over the compare state.
 import { useMemo } from "react";
 import { addressesFor, matches, type ScreenLink } from "../../../../branchmap/templates.js";
-import type {
-  BranchMap,
-  FileGroup,
-  MapFile,
-  RoundCode,
-  SeenBy,
-  ServedBy,
-} from "../../../../branchmap/types.js";
+import type { BranchMap, MapFile, RoundCode } from "../../../../branchmap/types.js";
 import { neitherAnswers } from "../../../../compare/answering.js";
+import {
+  type EditIndex,
+  type EditRow,
+  editIndex,
+  editRows,
+  isBeingTold,
+  leadOf,
+} from "../../../../compare/edit-rows.js";
 import { decisionsOf, groupsOf, type Standing } from "../../../../compare/groups.js";
 import {
   type Entry,
@@ -20,10 +21,9 @@ import {
   isLive,
   isOffPage,
   isStateLine,
-  pagesOf,
 } from "../../../../compare/list.js";
 import { playsSteps, type QueueView } from "../../../../compare/replay.js";
-import { screenEntries } from "../../../../compare/rows.js";
+import { rowUid, screenRows } from "../../../../compare/rows.js";
 import { stepCauses } from "../../../../compare/step-cause.js";
 import { acceptsOf, type ByEye } from "../../../../review/by-eye.js";
 import {
@@ -31,17 +31,18 @@ import {
   countsItem,
   fileWait,
   fileWaitOf,
-  fileWaits,
   noFileWaits,
   rootsOf,
 } from "../../../../review/counting.js";
 import { saysReadyToMerge } from "../../../../review/list-ready.js";
+import { isEdit } from "../../../../review/subject.js";
 import {
   acceptOf,
   agentStateOf,
   allOut,
   conversationOf,
   fixOf,
+  isOpenVerdict,
   isQuestion,
   isTaskWords,
   lastRemark,
@@ -49,6 +50,7 @@ import {
   notesOfRound,
   notTaken,
   type Owed,
+  objectionsByEdit,
   objectionsOf,
   openObjections,
   owed,
@@ -68,7 +70,6 @@ import type {
 import { fileUid } from "../../../../review/uid.js";
 import { type RoundKind, type RoundSlice, roundSlice, toDecide } from "../../../../round/slice.js";
 import { pathname, samePage } from "../../../../text/address.js";
-import { OFF_PAGE_NOTE } from "../../../../text/review-words.js";
 import type { Side } from "../../../../types.js";
 import type { CompareState } from "../model";
 import { canDecide, useCompare } from "../model";
@@ -167,6 +168,8 @@ export interface PartsView {
 /** `PartsView` of an entry on screen; null — no review, not an element, nothing inside to mark one by one. */
 export function partsIn(view: ReviewView | null, entry: Entry | undefined): PartsView | null {
   if (!view || !entry || !isElement(entry)) return null;
+  // Inside an edit nothing is accepted piece by piece: the edit is the one thing to accept.
+  if (view.edits?.of.has(entry.uid)) return null;
   const kids = entry.item.children ?? [];
   if (!kids.length || kids.some((c) => !c.part)) return null;
   const item = view.byId.get(entry.uid);
@@ -186,8 +189,7 @@ export type ItemFilter = "all" | "unseen" | "remarks" | "accepted" | "round";
  * Nobody has decided on it now: never looked at, accepted and changed since, or commented and fixed by the agent since
  * (the comment is the person's again).
  */
-export const isOpenMark = (mark: Mark): boolean =>
-  mark.verdict === "unseen" || mark.verdict === "changed" || mark.verdict === "fixed";
+export const isOpenMark = (mark: Mark): boolean => isOpenVerdict(mark.verdict);
 
 /** A remark the agent has not fixed, or an open objection to an Effect: what the agent is to answer. */
 export const isRemarkMark = (mark: Mark): boolean => mark.verdict === "remark" || !!mark.objections;
@@ -218,6 +220,10 @@ export interface ReviewView {
   slice?: RoundSlice | null;
   /** The comments on the whole branch, every round's (`ReviewFile.branchNotes`); absent — none. */
   branchNotes?: BranchNoteRecord[];
+  /** The edits the review is made of, and which each difference comes from; null or absent — not made of edits. */
+  edits?: EditIndex | null;
+  /** The open objections each edit holds through its differences (`objectionsByEdit`); absent — none. */
+  objected?: ReadonlyMap<string, number>;
 }
 
 /**
@@ -235,6 +241,11 @@ export function useReviewView(): ReviewView | null {
   return viewOf(state.review, state.branchmap?.round);
 }
 
+/** The record is an item of a review made of edits, or was one: not something inside an edit, nor beside the items. */
+const isItself = (i: ReviewItem, edits: EditIndex): boolean =>
+  edits.counted.has(i.id) ||
+  (i.gone !== undefined && isEdit(i.subject) && i.subject.tier !== "basket");
+
 /** `useReviewView` of a review in hand (the keys read it outside a drawing); `code` — the branch map's round. */
 export function viewOf(review: CompareState["review"], code?: RoundCode): ReviewView | null {
   if (!review) return null;
@@ -242,8 +253,13 @@ export function viewOf(review: CompareState["review"], code?: RoundCode): Review
   if (had && had.code === code) return had.view;
   const byId = new Map(review.review.items.map((i) => [i.id, i]));
   const round = review.review.rounds.at(-1)?.n ?? 1;
+  const edits = editIndex(review.review.items, round);
   const view: ReviewView = {
     byId,
+    edits,
+    ...(edits
+      ? { objected: objectionsByEdit(review.review.items, new Set(edits.edits.map((i) => i.id))) }
+      : {}),
     readiness: review.readiness,
     round,
     branch: review.review.branch,
@@ -252,7 +268,12 @@ export function viewOf(review: CompareState["review"], code?: RoundCode): Review
     toTell: withdrawalsToTell(review.review),
     conflict: review.review.conflict?.files.length ?? 0,
     branchNotes: review.review.branchNotes ?? [],
-    slice: roundSlice(byId.values(), round, code),
+    // Of a review made of edits the round brought edits: the differences and the files are inside them.
+    slice: roundSlice(
+      [...byId.values()].filter((i) => !edits || isItself(i, edits)),
+      round,
+      code,
+    ),
   };
   views.set(review, { code, view });
   return view;
@@ -265,9 +286,20 @@ export function viewOf(review: CompareState["review"], code?: RoundCode): Review
  * `useMarkOf`.
  */
 export function markIn(view: ReviewView | null, uid: string | null | undefined): Mark {
-  const mark = markOf(uid ? view?.byId.get(uid) : undefined, view?.round);
+  // A difference is decided with its edit: of several, the one still to decide says it.
+  const of = (uid && view?.edits?.of.get(uid)) || [];
+  const marks = of.map((e) => markIn(view, e));
+  const told = marks.find(isRemarkMark) ?? marks.find(isOpenMark) ?? marks[0];
+  if (told) return told;
+  const mark = withObjected(view, uid, markOf(uid ? view?.byId.get(uid) : undefined, view?.round));
   const round = uid ? view?.slice?.kinds.get(uid) : undefined;
   return round ? { ...mark, round } : mark;
+}
+
+/** The mark of an edit with the objections made at its differences: they hold it as one's own do. */
+function withObjected(view: ReviewView | null, uid: string | null | undefined, mark: Mark): Mark {
+  const n = uid ? (view?.objected?.get(uid) ?? 0) : 0;
+  return n ? { ...mark, objections: (mark.objections ?? 0) + n } : mark;
 }
 
 /** Of `uids`, the ones still open — what a group's «Accept» takes, what «Decide» and J / K count. */
@@ -309,7 +341,7 @@ export function fixTurnOf(view: ReviewView | null): FixTurn | null {
   const items = [...view.byId.values()];
   const roots = rootsOf(items, view.round);
   const fixes = items.flatMap((i) => {
-    const fix = countsItem(i, roots.ids, roots.files) ? fixOf(i) : undefined;
+    const fix = countsItem(i, roots) ? fixOf(i) : undefined;
     return fix ? [{ id: i.id, done: fix.done }] : [];
   });
   const at = fixes.reduce((t, f) => (f.done.at > t ? f.done.at : t), "");
@@ -340,6 +372,10 @@ export interface ListCounts {
 const standingOf = (mark: Mark): Standing =>
   isOpenMark(mark) ? "open" : isRemarkMark(mark) ? "remark" : "accepted";
 
+/** The groups of changes the count folds; none in a list of the branch's edits. */
+const groupsIn = (entries: Entry[], view: ReviewView | null) =>
+  view?.edits ? [] : groupsOf(entries);
+
 /**
  * The chips' numbers: the records of the review that count (src/review/counting.ts — the one table the head's
  * «N of M» and the foot read too), each by its mark: tasks of every app, files by their group, never a line of
@@ -351,7 +387,7 @@ export function listCounts(entries: Entry[], view: ReviewView | null): ListCount
   const by = { open: 0, remark: 0, accepted: 0 };
   for (const s of held.values()) by[s]++;
   // The members of a group count once (`decisionsOf`): their marks give way to the group's.
-  for (const d of decisionsOf(groupsOf(entries), (uid) => held.get(uid) ?? null)) {
+  for (const d of decisionsOf(groupsIn(entries, view), (uid) => held.get(uid) ?? null)) {
     for (const s of ["open", "remark", "accepted"] as const) by[s] -= d.counts[s];
     by[d.standing]++;
   }
@@ -397,7 +433,7 @@ export function decideUnits(
 ): DecideUnit[] {
   const out: DecideUnit[] = [];
   const folded = new Set<string>();
-  for (const g of groupsOf(entries)) {
+  for (const g of groupsIn(entries, view)) {
     const members = g.members.filter((uid) => held.has(uid));
     if (members.length < 2) continue;
     for (const uid of members) folded.add(uid);
@@ -415,7 +451,7 @@ export function heldBy(view: ReviewView): Map<string, Standing> {
   const roots = rootsOf(items, view.round);
   const held = new Map<string, Standing>();
   for (const i of items)
-    if (countsItem(i, roots.ids, roots.files)) held.set(i.id, standingOf(markOf(i)));
+    if (countsItem(i, roots)) held.set(i.id, standingOf(withObjected(view, i.id, markOf(i))));
   return held;
 }
 
@@ -567,17 +603,32 @@ export function nextUnseen(
   entries: Entry[],
   review: CompareState["review"],
   from: string,
-  on: Pick<CompareState, "tasks" | "app"> = { tasks: [], app: null },
+  on: Pick<CompareState, "tasks" | "app"> &
+    Partial<Pick<CompareState, "path" | "walk" | "alone" | "landed">> = {
+    tasks: [],
+    app: null,
+  },
 ): string | null {
-  const list = screenEntries(entries, on.tasks, on.app);
+  const index = editsOf(review);
+  const rows = screenRows(
+    entries,
+    on.tasks,
+    on.app,
+    index && { index, path: on.path ?? "", walk: on.walk?.on, alone: on.alone, landed: on.landed },
+  );
+  const list = rows.flatMap((r) => ("task" in r ? [] : [rowUid(r)]));
   const byId = new Map(review?.review.items.map((i) => [i.id, i]));
-  const at = list.findIndex((e) => e.uid === from);
+  const at = list.indexOf(from);
   for (let k = 1; k <= list.length; k++) {
-    const e = list[(at + k) % list.length];
-    if (e && e.uid !== from && isOpenMark(markOf(byId.get(e.uid)))) return e.uid;
+    const uid = list[(at + k) % list.length];
+    if (uid && uid !== from && isOpenMark(markOf(byId.get(uid)))) return uid;
   }
   return null;
 }
+
+/** Which edit each difference comes from, as the going round has it; null — no review. */
+export const editsOf = (review: CompareState["review"]): EditIndex | null =>
+  review ? editIndex(review.review.items, review.review.rounds.at(-1)?.n ?? 0) : null;
 
 /**
  * What the screen does as it opens: select the first item nobody has looked at of the page in
@@ -585,11 +636,15 @@ export function nextUnseen(
  * by replaying clicks into a dialog — and, `landed` there, select one of its items on screen.
  */
 export function openingStep(
-  s: Pick<CompareState, "entries" | "review" | "selection" | "path">,
+  s: Pick<CompareState, "entries" | "review" | "selection" | "path"> &
+    Partial<Pick<CompareState, "alone" | "landed">>,
   landed: boolean,
+  leads: Leads = () => false,
 ): { select: string } | { open: string } | null {
   // A task the person picked is a choice too.
   if (s.selection) return null;
+  const index = editsOf(s.review);
+  if (index) return openingEdit(s, index, landed, leads);
   const onPages = s.entries.filter((e) => !isOffPage(e) && !isStateLine(e));
   const live = onPages.filter(isLive);
   if (live.length) {
@@ -602,23 +657,74 @@ export function openingStep(
   return page && page !== s.path ? { open: page } : null;
 }
 
+/** Choosing the edit opens another page: the one its code is on (edit-way.ts). */
+export type Leads = (row: EditRow) => boolean;
+
+/**
+ * The same in a list of edits: the first one this page shows nobody has looked at; it shows none — the first such edit of the list,
+ * gone to as one chosen there is: to the page it was seen on, else to the one its code is on (`leads`). That one is on this very
+ * page, after an action, or nothing leads to it — the page where another was seen; none was — the screen stays, its list says the
+ * ways.
+ */
+function openingEdit(
+  s: Pick<CompareState, "entries" | "review" | "path"> &
+    Partial<Pick<CompareState, "alone" | "landed">>,
+  index: EditIndex,
+  landed: boolean,
+  leads: Leads,
+): { select: string } | { open: string } | null {
+  const byId = new Map(s.review?.review.items.map((i) => [i.id, i]));
+  const { here, next } = editRows(s.entries, index, s.path, undefined, s.alone, s.landed);
+  const left = (r: EditRow) => isOpenMark(markOf(byId.get(r.uid)));
+  const first = here.find(left);
+  if (first) return { select: first.uid };
+  if (landed || here.length) return null;
+  const open = next.filter(left);
+  if (open[0] && !leadOf(open[0]) && leads(open[0])) return { select: open[0].uid };
+  const page = open.flatMap((r) => leadOf(r)?.page || [])[0];
+  return page && page !== s.path ? { open: page } : null;
+}
+
 type OpeningView = Pick<
   CompareState,
   "entries" | "review" | "selection" | "path" | "status" | "diff" | "requests" | "held"
 >;
 
 /** The page the screen opens on, and what plays in the versions meanwhile. */
-type OpeningScreen = OpeningView & { scenarios: Pick<QueueView, "active" | "current"> };
+type OpeningScreen = OpeningView & {
+  scenarios: Pick<QueueView, "active" | "current">;
+  openFile?: CompareState["openFile"];
+  /**
+   * The keeper's places of the review's edits are here (or could not be read): where an edit's records are is known. false —
+   * on their way; absent — a screen that has none to wait for.
+   */
+  placesKnown?: boolean;
+} & Partial<Pick<CompareState, "branchmap" | "failed" | "alone" | "landed">>;
+
+/**
+ * The edits of the branch are not in the review yet, or the map that knows their pages is not here, or the places that know their
+ * records: a new review's come with the keeper's first map, a moment after the page is compared, its places right after it. A map
+ * that could not be read brings nothing more.
+ */
+const editsComing = (s: OpeningScreen): boolean =>
+  s.branchmap === null
+    ? !s.failed?.includes("branchmap")
+    : (!editsOf(s.review) && !!s.branchmap?.edits?.length) || s.placesKnown === false;
 
 /**
  * The page in front is compared and its list stands: the review and the page are there and — on a page with React
  * facts — its requests read (until then an element may still go under a data root; what
  * waits for base's second open too), the list does not hold and no entry waits for its data item. The screen
  * opens on its first item from then (`Opening`), and tells the keeper the round's page was compared (`SeenUpdate.opened`).
- * A page a version did not draw (`not-drawn`) is not compared: the screen stays on it and tells the keeper nothing.
+ * A page a version did not draw (`not-drawn`) is not compared: the screen stays on it and tells the keeper nothing. Nor is the
+ * sign-in page a version is stuck on (`login-failed`): led away from it, the screen would review a guest's pages and say nothing.
  */
 export const pageCompared = (s: OpeningView): boolean =>
-  !!s.review && s.status === "ready" && s.diff.state !== "not-drawn" && !comparingNow(s);
+  !!s.review &&
+  s.status === "ready" &&
+  s.diff.state !== "not-drawn" &&
+  s.diff.state !== "login-failed" &&
+  !comparingNow(s);
 
 /**
  * The screen opening on its first item nobody has looked at, once per screen (openingStep): it
@@ -634,13 +740,13 @@ export const pageCompared = (s: OpeningView): boolean =>
  */
 export class Opening {
   private at:
-    | { phase: "wait" }
+    | { phase: "wait"; from?: string }
     | { phase: "landing"; from: string; to: string }
     | { phase: "chosen"; uid: string }
     | null = { phase: "wait" };
 
   /** What to do now; null — nothing yet, or nothing any more. */
-  next(s: OpeningScreen): { select: string } | { open: string } | null {
+  next(s: OpeningScreen, leads?: Leads): { select: string } | { open: string } | null {
     // A scenario plays — the agent's, walked on opening (scenarios/autoplay.ts), or the person's: its last step is where
     // the screen stands, the opening is over. The screen's own way to the first item's page is no scenario (`playsSteps`).
     if (playsSteps(s.scenarios)) this.at = null;
@@ -655,7 +761,25 @@ export class Opening {
         return null;
       }
     }
-    const step = openingStep(s, at.phase === "landing");
+    // Which edit a difference on screen comes from the keeper tells a moment later: until then no edit is «on this page».
+    const index = editsOf(s.review);
+    if (index && s.entries.some((e) => isBeingTold(e, index))) {
+      if (at.phase === "wait") at.from ??= s.path;
+      return null;
+    }
+    // While it waited a file's lines were opened: the person is at them.
+    if (s.openFile) {
+      this.at = null;
+      return null;
+    }
+    // Another page came while it waited — the person's, or the app's own redirect: an item of that page, never away from it.
+    const moved = at.phase === "wait" && at.from !== undefined && at.from !== s.path;
+    const step = openingStep(s, at.phase === "landing" || moved, leads);
+    // This page shows nothing, and what would say where to go is on its way.
+    if (!step && at.phase === "wait" && !s.selection && editsComing(s)) {
+      at.from ??= s.path;
+      return null;
+    }
     this.at = !step
       ? null
       : "open" in step
@@ -672,10 +796,14 @@ export class Opening {
   /** After its choice `uid`: still the screen's, gone with its item (open again), or the person's (over). */
   private follow(uid: string, s: OpeningView): void {
     const sel = s.selection;
-    if (sel?.kind === "entry" && sel.uid === uid) return;
-    const had = s.entries.find((e) => e.uid === uid);
+    if (sel && sel.kind !== "task" && sel.uid === uid) return;
+    // An entry the screen chose went into its edit: the choice is the screen's still.
+    if (sel?.kind === "edit" && sel.entry === uid) this.at = { phase: "chosen", uid: sel.uid };
+    if (sel?.kind === "edit" && sel.entry === uid) return;
+    const had =
+      s.entries.find((e) => e.uid === uid) ?? editsOf(s.review)?.edits.find((i) => i.id === uid);
     if (!sel && !had) this.at = { phase: "wait" };
-    else if (sel?.kind === "entry" && had && isElement(had) && had.under === sel.uid)
+    else if (sel?.kind === "entry" && had && "under" in had && had.under === sel.uid)
       this.at = { phase: "chosen", uid: sel.uid };
     else this.at = null;
   }
@@ -683,92 +811,10 @@ export class Opening {
 
 /**
  * A file the screen has not shown and that waits for a card of its own: not seen yet (the files
- * «not checked»; the unlinked ones are their own group), or a component drawn there only on hover (`passing`). The table's answer (`fileWait`), not a rule of its own; the rest of those that wait
- * have the blocks of LookFiles.tsx.
+ * «not checked»; the unlinked ones are their own group), or a component drawn there only on hover (`passing`). The table's answer (`fileWait`), not a rule of its own.
  */
 export const isNotChecked = (f: MapFile): boolean =>
   fileWait(f.at) === "not-checked" && (f.at.group === "unseen" || f.at.group === "behind-action");
-
-/**
- * The files of a server's page
- * seen by its route with no item of their own — the block «Seen — its page is open» (with an item, under the item).
- */
-export const seenByRoute = (files: readonly MapFile[]): MapFile[] =>
-  files.filter((f) => f.at.group === "seen" && f.at.by && !f.entries.length);
-
-/** The line under such a file: what route showed it, and how. */
-export function seenByLine(by: SeenBy): string {
-  if (by.kind === "view") return OFF_PAGE_NOTE.drawnBy(by.route, by.call, by.name);
-  if (by.kind === "handler") {
-    if (by.outside) return OFF_PAGE_NOTE.allRoutes(by.routes.length + (by.requests?.length ?? 0));
-    const parts = [
-      by.routes.length ? OFF_PAGE_NOTE.routeOpen(by.routes) : null,
-      by.requests?.length ? OFF_PAGE_NOTE.sentInBoth(by.requests) : null,
-    ];
-    return parts.filter(Boolean).join(" · ");
-  }
-  if (by.kind === "endpoint") return OFF_PAGE_NOTE.endpointSeen(by.endpoints, by.pages);
-  return OFF_PAGE_NOTE.sharedSeen(by.every, by.routes.length);
-}
-
-/**
- * What to open for a file not seen — its
- * page's address, else its route, else (an API file) the page known to request its endpoint, else a page that would; null
- * — the map knows no such state (a state of a page opened already).
- */
-export function wayToOpen(at: FileGroup): string | null {
-  if (at.group === "unseen") {
-    const left = at.requests?.endpoints.find((e) => !at.requests?.done.includes(e));
-    return at.open ?? at.template ?? (left ? OFF_PAGE_NOTE.pageSending(left) : null);
-  }
-  if (at.group !== "unlinked" || !at.endpoints?.length) return null;
-  return at.open ?? OFF_PAGE_NOTE.pageRequesting(at.endpoints[0] as string);
-}
-
-/** A module the handlers use, not every page of it open: «Not checked — used by every page: N of M pages open…». */
-/** After the recheck: a server file changed in handlers no page opens by address — «… the edit is in POST /notes …». */
-export const requestsLine = (
-  r: NonNullable<Extract<FileGroup, { group: "unseen" }>["requests"]>,
-): string =>
-  r.outside
-    ? OFF_PAGE_NOTE.outsideHandlers(r.changed ?? [], r.done.length, r.endpoints.length)
-    : OFF_PAGE_NOTE.requestsLeft(
-        r.endpoints.filter((e) => !r.done.includes(e)),
-        r.done.length,
-        r.endpoints.length,
-      );
-
-/** `found` — the file gave items on some of them: then «no difference» is not true of those open. */
-export const servedLine = (s: ServedBy, found = false): string =>
-  OFF_PAGE_NOTE.sharedOpen(s.every, s.open.length, s.routes.length, found);
-
-/** The next page of such a module to open: the keeper's, else a link on screen of a page it waits for; null — by hand. */
-export function nextServed(
-  at: { open: string | null; template: string | null; served?: ServedBy },
-  links: Record<Side, ScreenLink[]>,
-): string | null {
-  const { served } = at;
-  if (at.open || !served?.pages) return at.open;
-  const visited = { pages: [], templates: served.pages };
-  const left = served.routes.filter((t) => !served.open.includes(t));
-  return left.flatMap((t) => addressesFor(t, links, visited).map((l) => l.path))[0] ?? null;
-}
-
-/**
- * Loaded on a compared page with nothing differing there, and its lines touch nothing: the quiet
- * block. Only of pages with no item —
- * a file checked on a page that has one (`entries`: the screen's) is checked with that page and not under «Off the page».
- */
-export function isQuietFile(f: MapFile, entries: readonly Entry[]): boolean {
-  if (f.at.group !== "behind-action" || fileWaits(f.at)) return false;
-  const on = new Set(f.at.on);
-  return !entries.some(
-    (e) =>
-      !isOffPage(e) &&
-      !isStateLine(e) &&
-      (isElement(e) ? pagesOf(e).some((p) => on.has(p.page)) : on.has(e.page)),
-  );
-}
 
 /**
  * Files of the branch that wait for a verdict of their own (`fileWaits`: not seen, behind an action,
@@ -777,6 +823,8 @@ export function isQuietFile(f: MapFile, entries: readonly Entry[]): boolean {
  */
 export function unseenFiles(files: MapFile[], view: ReviewView | null): MapFile[] {
   const roots = rootsOfView(view);
+  // In a review made of edits no file waits: its lines are in the edits.
+  if (roots.byEdit) return [];
   return files.filter(
     (f) =>
       fileWaitOf(f.at, f.path, roots.files, roots.same) !== null &&
@@ -792,7 +840,15 @@ export function unseenFiles(files: MapFile[], view: ReviewView | null): MapFile[
 export const rootsOfView = (view: ReviewView | null): ReturnType<typeof rootsOf> =>
   view
     ? rootsOf([...view.byId.values()], view.round)
-    : { ids: new Set(), files: new Set(), same: true };
+    : {
+        ids: new Set(),
+        files: new Set(),
+        same: true,
+        byEdit: false,
+        steps: new Set<string>(),
+        itself: new Set(),
+        values: new Set(),
+      };
 
 /**
  * The pages of the branch nobody has opened yet: the routes of the cards «not viewed» left without
@@ -901,10 +957,6 @@ export function cardAddresses(file: MapFile, links: Record<Side, ScreenLink[]>):
     fromLinks: shown.length > 0,
   };
 }
-
-/** Files the branch tab still waits a verdict on (the tab's badge): `unseenFiles`, counted. */
-export const openFiles = (files: MapFile[], view: ReviewView | null): number =>
-  unseenFiles(files, view).length;
 
 /**
  * What the decision at the foot rests on: accepted of all, what is left, whether there is anything to

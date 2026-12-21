@@ -55,6 +55,7 @@ import { DeviceMenu } from "./DeviceMenu";
 import { type SplitAxis, ZOOM_MAX, ZOOM_MIN, ZOOM_STEPS } from "./geometry";
 import { LoginMenu } from "./LoginMenu";
 import { type CompareState, useCompare } from "./model";
+import { NothingChangedTag } from "./NothingChanged";
 import { FixTurnTag } from "./panel/FixTurn";
 import { ResetDbsButton, useHasDbs } from "./ResetDbs";
 import { useCount, useReviewView } from "./review/state";
@@ -280,7 +281,7 @@ function MoreTools({ view }: { view: PairView | null }) {
               >
                 <MoreItem
                   name="Open the lens automatically"
-                  says="Zoom in on every item you pick"
+                  says="On every element with a change; a small one ×4"
                 />
               </DropdownMenuCheckboxItem>
               {view && (
@@ -458,7 +459,15 @@ export function Toolbar() {
       data-crowded={crowded || undefined}
       className="group/toolbar @container flex h-8.5 shrink-0 items-center gap-1.5 border-b pr-1.25 pl-1.5"
     >
-      {state.mode === "split" ? <Leader /> : <VersionSwitch />}
+      {state.mode === "split" ? (
+        <Leader />
+      ) : (
+        <>
+          <VersionSwitch />
+          {/* One version over the other: the versions are named here, not on a line over the site. */}
+          <NothingChangedTag className="h-5 shrink-0" />
+        </>
+      )}
       <ModeSwitch />
       <MirrorToggle />
       <DeviceMenu />

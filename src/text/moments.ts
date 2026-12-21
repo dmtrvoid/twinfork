@@ -279,8 +279,11 @@ export function sameMoments(a: string, b: string): boolean {
 /** One thing a page said at a mark of its words. */
 export interface Said {
   raw: string;
-  /** Within the hour of the capture, by the clock of the page or of UTC. */
-  near?: true;
+  /**
+   * Within the hour of the capture, by the clock of the page or of UTC: when the capture was taken, in ms since the epoch.
+   * A page that only ticks sends no new capture (`sameTimes`), so the two versions' captures may be minutes apart.
+   */
+  near?: number;
 }
 
 /** What a page said at the marks of one text, in order: at those that are shown and, past the cut, at those of its tail. */
@@ -320,7 +323,7 @@ export function wordsAt(text: string, now: number): { text: string; said: Said[]
   const out = fill(h.skeleton, (k) => {
     const f = h.fragments[k] as Fragment;
     if (isDate(f)) return f.raw;
-    said.push({ raw: f.raw, ...(isNear(f, now) ? { near: true as const } : {}) });
+    said.push({ raw: f.raw, ...(isNear(f, now) ? { near: now } : {}) });
     return TIME_MARK;
   });
   return { text: out, said };
@@ -329,11 +332,24 @@ export function wordsAt(text: string, now: number): { text: string; said: Said[]
 /** How many whole marks a text holds. */
 export const marksIn = (text: string): number => text.split(TIME_MARK).length - 1;
 
-/** What two versions said at one mark: one moment. A mark with nothing beside it (a snapshot saved before) tells nothing. */
+/** Moved by about as much as the time went: `elapsed` ms between the two readings. */
+function ticked(a: Fragment, b: Fragment, elapsed: number): boolean {
+  const gap = gapOf(a, b);
+  if (gap === null) return false;
+  const slack = a.kind === "ago" || precision(a.raw) !== "seconds" ? MINUTE : 2 * SECOND;
+  return Math.abs(gap - elapsed) <= slack;
+}
+
+/**
+ * What two versions said at one mark: one moment, or a clock read as much later as its capture was taken later. A mark with
+ * nothing beside it (a snapshot saved before) tells nothing.
+ */
 function sameSaid(a: Said | undefined, b: Said | undefined): boolean {
   if (!a || !b || a.raw === b.raw) return true;
   const [x, y] = [kindOf(a.raw), kindOf(b.raw)];
-  return !!x && !!y && sameMoment(x, y, !!(a.near && b.near));
+  if (!x || !y) return false;
+  if (a.near === undefined || b.near === undefined) return sameMoment(x, y, false);
+  return sameMoment(x, y, true) || (sameForm(x, y) && ticked(x, y, Math.abs(a.near - b.near)));
 }
 
 /**
@@ -380,10 +396,7 @@ export function onlyTicked(was: readonly Said[], is: readonly Said[], elapsed: n
       const n = is[i] as Said;
       if (w.raw === n.raw) return true;
       const [x, y] = [kindOf(w.raw), kindOf(n.raw)];
-      const gap = x && y ? gapOf(x, y) : null;
-      if (!x || gap === null) return false;
-      const slack = x.kind === "ago" || precision(x.raw) !== "seconds" ? MINUTE : 2 * SECOND;
-      return Math.abs(gap - elapsed) <= slack;
+      return !!x && !!y && ticked(x, y, elapsed);
     })
   );
 }

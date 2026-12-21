@@ -101,7 +101,7 @@ export interface DimPlan {
 /** The width of a number. */
 const labelW = (value: number) => Math.ceil(`${value}`.length * CH + 4);
 
-const hit = (a: Box, b: Box) =>
+export const hit = (a: Box, b: Box) =>
   a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
 const inCrop = (a: Box, crop: { w: number; h: number }) =>
   a.x >= 0 && a.y >= 0 && a.x + a.w <= crop.w && a.y + a.h <= crop.h;

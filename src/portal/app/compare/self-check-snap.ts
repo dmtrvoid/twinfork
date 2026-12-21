@@ -1,7 +1,10 @@
 // The screen as the self-checks see it (src/compare/self-check.ts): read only, nothing of the screen changes. The
 // portal hangs it on `window.__twinforkSelfCheck` (controller.ts); the probe (scripts/self-check.ts) reads it after
 // each step of its walk.
-import type { SelfCheckEntry, SelfCheckSnap } from "../../../compare/self-check.js";
+import { codeOfEntry } from "../../../branchmap/entry-code.js";
+import { type EditIndex, editRows, isBeingTold } from "../../../compare/edit-rows.js";
+import type { SelfCheckEntry, SelfCheckFile, SelfCheckSnap } from "../../../compare/self-check.js";
+import { fileWaitOf, rootsOf } from "../../../review/counting.js";
 import { verdictOf } from "../../../review/thread.js";
 import type { CompareState } from "./model";
 import {
@@ -15,7 +18,7 @@ import {
 } from "./review/state";
 
 /** Why the list may still move by itself: a snapshot taken then is not compared. */
-function unstableOf(s: CompareState): string[] {
+function unstableOf(s: CompareState, edits: EditIndex | null | undefined): string[] {
   const out: string[] = [];
   if (s.status !== "ready") out.push(`status ${s.status}`);
   if (s.diff.state === "loading") out.push("loading");
@@ -26,7 +29,22 @@ function unstableOf(s: CompareState): string[] {
   if (s.requests === "reading") out.push("reading requests");
   if (s.run?.status.state === "running") out.push("run");
   if (!s.review) out.push("no review yet");
+  if (edits && s.entries.some((e) => isBeingTold(e, edits))) out.push("edits not told");
   return out;
+}
+
+/** The changed files as the panel judges them: the one rule of what waits for the person, with the round's roots. */
+function filesOf(s: CompareState, round: number): SelfCheckFile[] | undefined {
+  if (!s.branchmap) return undefined;
+  const roots = rootsOf(s.review?.review.items ?? [], round);
+  return s.branchmap.files.map((f) => ({
+    path: f.path,
+    group: f.at.group,
+    wait: fileWaitOf(f.at, f.path, roots.files, roots.same),
+    ...("unshown" in f.at && f.at.unshown?.length
+      ? { unshown: f.at.unshown.map((u): [number, number] => [u.line, u.end]) }
+      : {}),
+  }));
 }
 
 export function selfCheckSnap(s: CompareState, step = ""): SelfCheckSnap {
@@ -38,6 +56,13 @@ export function selfCheckSnap(s: CompareState, step = ""): SelfCheckSnap {
   // The records the chip counts, read once: the units and the records of «Decide» both stand on them.
   const held = countedStandings(s.entries, view);
   const byUid = new Map(s.entries.map((e) => [e.uid, e]));
+  const here = new Set(
+    view?.edits
+      ? editRows(s.entries, view.edits, s.path, undefined, s.alone, s.landed).here.flatMap((r) =>
+          r.here === "sure" ? r.uid : [],
+        )
+      : [],
+  );
   const entries: SelfCheckEntry[] = s.entries
     // A stand-in for a data item still to be found («Checking the page’s requests…») is not an item of the review.
     .filter((e) => !("checking" in e && e.checking))
@@ -48,6 +73,7 @@ export function selfCheckSnap(s: CompareState, step = ""): SelfCheckSnap {
         uid: e.uid,
         kind: e.kind,
         label: e.label,
+        ...(e.detail ? { detail: e.detail } : {}),
         page: e.page,
         state: e.state,
         ...("live" in e && e.live ? { live: true } : {}),
@@ -55,6 +81,9 @@ export function selfCheckSnap(s: CompareState, step = ""): SelfCheckSnap {
         ...(verdict && verdict !== "unseen" ? { verdict } : {}),
         open: matchesMark("unseen", markIn(view, e.uid)),
         ...(word ? { said: word } : {}),
+        code: codeOfEntry(e, s.branchmap?.files ?? []),
+        ...("under" in e && e.under ? { under: e.under } : {}),
+        ...(view?.edits?.itself.has(e.uid) ? { itself: true as const } : {}),
       };
     });
   const sha = (side: "base" | "branch") => s.view?.sides[side]?.sha.slice(0, 12) ?? "?";
@@ -65,8 +94,12 @@ export function selfCheckSnap(s: CompareState, step = ""): SelfCheckSnap {
     path: s.path,
     app: s.app,
     epoch: `${sha("base")}…${sha("branch")}·r${round}`,
-    unstable: unstableOf(s),
+    unstable: unstableOf(s, view?.edits),
     entries,
+    ...(view?.edits ? { byEdit: true as const } : {}),
+    files: filesOf(s, round),
+    ...(s.branchmap?.edits ? { edits: s.branchmap.edits } : {}),
+    ...(s.branchmap?.loose ? { loose: s.branchmap.loose } : {}),
     decide: listCounts(s.entries, view).unseen,
     decideSet: {
       records: [...held].map(([uid, standing]) => {
@@ -86,6 +119,8 @@ export function selfCheckSnap(s: CompareState, step = ""): SelfCheckSnap {
           standing,
           ...(verdict && verdict !== "unseen" ? { verdict } : {}),
           ...(word ? { said: word } : {}),
+          ...(here.has(uid) ? { here: true as const } : {}),
+          ...(subject?.kind === "edit" ? { detail: subject.detail } : {}),
         };
       }),
       units: decideUnits(s.entries, view, held).map((u) => ({ id: u.id, uids: u.members })),

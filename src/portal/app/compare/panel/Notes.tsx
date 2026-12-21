@@ -10,6 +10,7 @@ import { type ReactNode, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
 import { cn } from "@/lib/utils";
+import { matches } from "../../../../branchmap/templates.js";
 import { neitherAnswers, pageNotOpened } from "../../../../compare/answering.js";
 import type { Entry, UnrepeatedEntry } from "../../../../compare/list.js";
 import { tasksElsewhere } from "../../../../compare/rows.js";
@@ -20,7 +21,7 @@ import { PAGE_NOT_OPENED, PAUSED, PAUSED_ACCEPT } from "../../../../text/unavail
 import { SIDE_NAMES } from "../../pairs/format";
 import { ItemTile } from "../ItemTile";
 import { useCompare } from "../model";
-import { unseenFiles, useReviewView } from "../review/state";
+import { isOpenMark, markIn, unseenFiles, useReviewView } from "../review/state";
 import { listSays } from "../screenSays";
 import {
   ELSEWHERE_HOW,
@@ -248,17 +249,22 @@ export function HeldRow() {
 
 /**
  * Beside the decision, from any page, what
- * was compared only in part. The louder colour while a file of the branch on it waits for a person, the quiet one
- * when none does (the page was not touched, or the person has looked).
+ * was compared only in part. The louder colour while a change of the branch on it waits for a person, the quiet one
+ * when none does (the page was not touched, or the person has decided).
  */
 export function PartLines({ className }: { className?: string }) {
   const { state, actions } = useCompare();
   const view = useReviewView();
   const parts = state.entries.filter((e) => e.kind === "uncompared" && !e.gone);
   if (!parts.length) return null;
-  const held = new Set(
+  const waits = new Set(
     unseenFiles(state.branchmap?.files ?? [], view).flatMap((f) => partPagesOf(f.at)),
   );
+  // Of a review made of the branch's edits — the pages of those still to decide.
+  const places = (view?.edits?.edits ?? []).flatMap((i) =>
+    i.subject.kind === "edit" && isOpenMark(markIn(view, i.id)) ? i.subject.places : [],
+  );
+  const holds = (page: string) => waits.has(page) || places.some((r) => matches(r, page));
   return (
     <div className={cn("flex max-h-28 flex-col gap-1 overflow-y-auto", className)}>
       {parts.map((e) => (
@@ -266,10 +272,10 @@ export function PartLines({ className }: { className?: string }) {
           key={e.uid}
           data-testid="part-line"
           data-page={e.page}
-          data-holds={held.has(e.page)}
+          data-holds={holds(e.page)}
           className={cn(
             "m-0 min-w-0 rounded-sm px-1.75 py-1 text-meta break-words",
-            held.has(e.page)
+            holds(e.page)
               ? "bg-kind-changed-soft text-kind-changed-ink"
               : "bg-sunk text-muted-foreground",
           )}

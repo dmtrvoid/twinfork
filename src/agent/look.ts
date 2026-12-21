@@ -5,6 +5,7 @@ import {
   LOOK_COLOURS,
   LOOK_FONT,
   LOOK_MOVING,
+  MOTION_MAX_MS,
   SVG_COLOUR_SHAPES,
   SVG_COLOURS,
 } from "../text/rules.js";
@@ -25,9 +26,16 @@ function hexOf(v: string): string | undefined {
  * What an svg paints in: its shapes' fills and strokes as the browser computes them, whatever set them (an attribute, a class, a
  * stylesheet), one each, in one order — «fill #9ca3af, stroke #000000». An svg is one element and what is inside it stays out,
  * so a chart recoloured by its stylesheet was «no difference found». At most SVG_COLOUR_SHAPES shapes are read (a chart
- * of thousands) and SVG_COLOURS kept; undefined — it paints nothing.
+ * of thousands) and SVG_COLOURS kept; undefined — it paints nothing. `moving` — what it is in is changing its colour (a button
+ * whose icon is drawn in `currentColor`), `ink` — what else is: a paint on its way is a moment of it, unknown as an element's
+ * own look is (`LOOK_MOVING`).
  */
-export function svgColours(svg: Element): string | undefined {
+export function svgColours(
+  svg: Element,
+  moving: boolean,
+  ink: ReadonlySet<Element>,
+): string | undefined {
+  if (moving || [...ink].some((el) => svg.contains(el))) return LOOK_MOVING;
   const seen = new Set<string>();
   const shapes = svg.querySelectorAll(SVG_SHAPES);
   for (let i = 0; i < shapes.length && i < SVG_COLOUR_SHAPES; i++) {
@@ -63,19 +71,44 @@ export type Inherited = { color: string; font: string };
 const PAINTED =
   /^(all|color|background|backgroundColor|border|border(Top|Right|Bottom|Left)?(Color)?|font|fontSize|fontWeight)$/;
 
-/** The elements whose colours or font a running transition or animation moves now. */
-export function lookInMotion(): Set<Element> {
-  const out = new Set<Element>();
+/** The properties an svg's shapes take their paint from: inherited, so the motion of any of them above reaches the shape. */
+const INKED = /^(all|color|fill|stroke|strokeWidth)$/;
+
+/** The properties whose motion makes a place, a size or a visibility unknown. */
+const PLACED =
+  /^(all|opacity|visibility|display|transform|translate|rotate|scale|offset\w*|zoom|((min|max)(Width|Height|BlockSize|InlineSize))|width|height|blockSize|inlineSize|top|left|right|bottom|inset\w*|margin\w*|padding\w*|gap|rowGap|columnGap|flex\w*|grid\w*|font|fontSize|lineHeight|letterSpacing|border\w*Width)$/;
+
+/** What transitions and animations move as the page is captured. */
+export interface Motion {
+  /** The elements whose colours or font move now. */
+  look: Set<Element>;
+  /** Those whose colour, fill or stroke moves: what an svg in them, and they in an svg, paints in is on its way. */
+  ink: Set<Element>;
+  /** Those whose place, size or visibility is on its way to where it ends soon (`MOTION_MAX_MS`). */
+  spot: Set<Element>;
+  /** The ends of these. */
+  ends: Promise<unknown>[];
+}
+
+export function inMotion(): Motion {
+  const out: Motion = { look: new Set(), ink: new Set(), spot: new Set(), ends: [] };
   for (const a of document.getAnimations?.() ?? []) {
     const effect = a.effect as KeyframeEffect | null;
     const target = effect?.target;
     if (!target || effect.pseudoElement) continue;
-    const props =
+    const props = (
       "transitionProperty" in a
         ? [String((a as CSSTransition).transitionProperty)]
-        : effect.getKeyframes().flatMap((k) => Object.keys(k));
-    const camel = (p: string) => p.replace(/-([a-z])/g, (_, x: string) => x.toUpperCase());
-    if (props.some((p) => PAINTED.test(camel(p)))) out.add(target);
+        : effect.getKeyframes().flatMap((k) => Object.keys(k))
+    ).map((p) => p.replace(/-([a-z])/g, (_, x: string) => x.toUpperCase()));
+    if (props.some((p) => PAINTED.test(p))) out.look.add(target);
+    if (props.some((p) => INKED.test(p))) out.ink.add(target);
+    // One that has ended and holds its last frame (`forwards`) is where it was going; an endless one is how the page is.
+    const ends = Number(effect.getComputedTiming().endTime);
+    if (a.playState !== "running" || !(ends <= MOTION_MAX_MS)) continue;
+    if (!props.some((p) => PLACED.test(p))) continue;
+    out.spot.add(target);
+    out.ends.push(a.finished);
   }
   return out;
 }
@@ -95,7 +128,8 @@ export function ownLook(
   const family = (cs.fontFamily.split(",")[0] ?? "").trim().replace(/^["']|["']$/g, "");
   const style = cs.fontStyle === "normal" ? "" : ` ${cs.fontStyle}`;
   const passes = { color: cs.color, font: `${cs.fontSize} ${cs.fontWeight}${style} ${family}` };
-  if (moving) return { look: { [LOOK_COLOURS]: LOOK_MOVING }, passes };
+  // The font too: left out, it would read as gone («font: 16px → none») beside a version already still.
+  if (moving) return { look: { [LOOK_COLOURS]: LOOK_MOVING, [LOOK_FONT]: LOOK_MOVING }, passes };
   const look: Record<string, string> = {};
   const parts: string[] = [];
   const text = up?.color === passes.color ? undefined : paintOf(passes.color);

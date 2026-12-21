@@ -22,7 +22,7 @@ import { BRANCH_UID } from "../../../../review/uid.js";
 import { rowsIn, unshownFilesOf } from "../../../../review/unshown-rows.js";
 import { shellQuote } from "../../../../shell.js";
 import { updateAsked } from "../../../../text/behind-words.js";
-import { HOLD_WORDS } from "../../../../text/hold-words.js";
+import { HOLD_WORDS, unviewedList } from "../../../../text/hold-words.js";
 import { counted } from "../../../../text/labels.js";
 import {
   AGENT_WORD,
@@ -925,6 +925,16 @@ export function MergeBody() {
             ? pausedMergeReason(pausedSubject(state.unavailable) ?? "")
             : held?.box(unviewed.length)}
           {standing === "unviewed" && <PathList paths={unviewed} />}
+        </div>
+      )}
+      {/* Beside another hold, or before everything is decided: what was accepted without seeing it is named all the same. */}
+      {unviewed.length > 0 && standing !== "unviewed" && (
+        <div
+          data-testid="merge-unseen"
+          className="rounded-lg border border-kind-changed/35 bg-kind-changed-soft px-2.5 py-2 text-ui font-semibold text-kind-changed-ink"
+        >
+          {unviewedList(unviewed.length)}
+          <PathList paths={unviewed} />
         </div>
       )}
       <div className="text-ui">

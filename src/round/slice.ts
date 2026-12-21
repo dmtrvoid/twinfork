@@ -76,7 +76,8 @@ export function roundSlice(
 
 /**
  * What «↶ Undo K» takes back: the accepts the round's code touched precisely that still stand. An accept the round
- * changed on screen has come off by itself; one only a file of its page touched is the person's to judge, one by one.
+ * changed on screen has come off by itself, or (an edit whose own lines are the same) stands (its accept is of its lines); one
+ * only a file of its page touched is the person's to judge, one by one.
  */
 export function undoableIn(
   slice: RoundSlice | null,

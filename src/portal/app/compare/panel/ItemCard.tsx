@@ -13,6 +13,8 @@ import { Kbd } from "@/components/ui/kbd";
 import { ItemMark } from "@/components/work";
 import { cn } from "@/lib/utils";
 import { isCriticalTest } from "../../../../basetests/types.js";
+import type { linesOf } from "../../../../compare/edit-rows.js";
+import type { Group } from "../../../../compare/groups.js";
 import { capOf } from "../../../../compare/keytable.js";
 import {
   differsByPage,
@@ -24,7 +26,6 @@ import {
   isElement,
   isOffPage,
   onScreen,
-  pagesOf,
 } from "../../../../compare/list.js";
 import { pickedEntry } from "../../../../compare/rows.js";
 import { GONE } from "../../../../review/subject.js";
@@ -44,7 +45,7 @@ import { ItemTile } from "../ItemTile";
 import { press } from "../key-hint";
 import { CardStates } from "../LensStates";
 import { LookText } from "../LookText";
-import { openLens } from "../lens-view";
+import { openGroupLens, openLens } from "../lens-view";
 import { useCompare } from "../model";
 import { AcceptMark } from "../review/AcceptMark";
 import { CardComposer } from "../review/Composer";
@@ -53,7 +54,7 @@ import { ItemActions, NoChangeActions } from "../review/ItemActions";
 import { HintAt, useHeldHere } from "../review/KeyHint";
 import { AgentWord, ChangedNote, RecheckNote } from "../review/marks";
 import { POINTED } from "../review/pointed";
-import { type Mark, markIn, partsIn, useMarkOf, useReviewView } from "../review/state";
+import { type Mark, partsIn, useMarkOf, useReviewView } from "../review/state";
 import { Thread } from "../review/Thread";
 import { BaseTestBody, CriticalChip } from "./BaseTests";
 import { CheckNote } from "./CheckNote";
@@ -68,7 +69,6 @@ import { Card, CardHead, type CardMode, Line, opens } from "./RowParts";
 import { usePanelRows } from "./rows";
 import { ByPageRows, ElementSeenOn } from "./SeenOn";
 import { StepsUnder } from "./StepsUnder";
-import { TaskRow } from "./TaskRow";
 
 /**
  * The card of an entry; `under` — of a task: a row on its card's sunk level, no card of its own. The data item to
@@ -299,14 +299,41 @@ function CheckingRow({
   );
 }
 
+/**
+ * What opens over an entry in front: the lens of an element — of several changed alike (`alike`), all of them —, the card of a
+ * test; null — nothing does.
+ */
+export function LensOf({ entry, alike }: { entry: Entry; alike?: Group }) {
+  if (alike) return <AlikeLensButton group={alike} />;
+  if (hasLens(entry)) return <LensButton uid={entry.uid} />;
+  return entry.kind === "test" ? <TestCardButton uid={entry.uid} /> : null;
+}
+
 /** The selected item opened: its own parts, then its buttons. */
 function ItemDetail({ entry }: { entry: Entry }) {
+  return <EntryDetail entry={entry} own />;
+}
+
+/**
+ * What a difference shows when it is in front: the way of its number, the changes inside, where it comes from, its pages.
+ * `own` — it is an item, with buttons of its own; inside an edit's card the buttons are the edit's. `made` — inside an edit's
+ * card, the lines of a reworked element: those of the edit, and those that follow from several.
+ */
+export function EntryDetail({
+  entry,
+  own = false,
+  made = null,
+}: {
+  entry: Entry;
+  own?: boolean;
+  made?: ReturnType<typeof linesOf>;
+}) {
   const view = useReviewView();
   const parts = partsIn(view, entry);
   // With the «Comments» filter a lens element shows only the change its comment is about; the rest in one fold.
   const [allChanges, setAllChanges] = useState(false);
   // A reworked element with lines says them; its per-change rows are behind a toggle, closed.
-  const [inside, setInside] = useState(false);
+  const [unfolded, setUnfolded] = useState<boolean | null>(null);
   const only = useItemFilter() === "remarks" && !allChanges;
   const on = (() => {
     const item = view?.byId.get(entry.uid);
@@ -317,23 +344,40 @@ function ItemDetail({ entry }: { entry: Entry }) {
   const hiddenChanges = changes.length - shownChanges.length;
   // The data item to come: nothing to accept yet.
   if (isChecking(entry)) return null;
-  const lines = explainOf(entry);
+  const lines = made ? made.own : explainOf(entry);
+  // With no line of its own, what it may be among is all the card has to say.
+  const inside = unfolded ?? (!!made && !made.own.length);
+  const toggle = (id: string, words: string) => (
+    <button
+      type="button"
+      data-testid={id}
+      aria-expanded={inside}
+      className="mt-1.75 flex cursor-pointer items-center gap-1 border-0 bg-transparent p-0 text-left text-meta text-muted-foreground"
+      onClick={() => setUnfolded(!inside)}
+    >
+      {inside ? <ChevronDown className="size-3" /> : <ChevronRight className="size-3" />}
+      {words}
+    </button>
+  );
   return (
     <div data-item-detail>
       {lines.length > 0 && <ExplainLines lines={lines} className="mt-1.75" />}
-      {lines.length > 0 && changes.length > 0 && (
-        <button
-          type="button"
-          data-testid="changes-inside-toggle"
-          aria-expanded={inside}
-          className="mt-1.75 flex cursor-pointer items-center gap-1 border-0 bg-transparent p-0 text-meta text-muted-foreground"
-          onClick={() => setInside(!inside)}
-        >
-          {inside ? <ChevronDown className="size-3" /> : <ChevronRight className="size-3" />}
-          {EXPLAIN.inside(changes.length)}
-        </button>
+      {made && !made.own.length && !made.shared.length && (
+        <p data-no-own-lines className="m-0 mt-1.75 text-meta text-muted-foreground">
+          {EXPLAIN.noneOwn}
+        </p>
       )}
-      {isElement(entry) && entry.kind === "reworked" && (lines.length === 0 || inside) && (
+      {made && made.shared.length > 0 && (
+        <div data-shared-lines>
+          {toggle("shared-lines-toggle", EXPLAIN.shared(made.shared.length))}
+          {inside && <ExplainLines lines={made.shared} className="mt-1.25 text-muted-foreground" />}
+        </div>
+      )}
+      {!made &&
+        lines.length > 0 &&
+        changes.length > 0 &&
+        toggle("changes-inside-toggle", EXPLAIN.inside(changes.length))}
+      {!made && isElement(entry) && entry.kind === "reworked" && (lines.length === 0 || inside) && (
         <ChangeList
           changes={shownChanges}
           className="mt-1.75"
@@ -363,7 +407,7 @@ function ItemDetail({ entry }: { entry: Entry }) {
         <FoldRows rows={entry.item.repeat.values} oneEdit={entry.item.repeat.oneEdit === true} />
       )}
       {entry.kind === "data" ? (
-        <DataDetail entry={entry} />
+        <DataDetail entry={entry} own={own} />
       ) : isOneVersion(entry) ? (
         <OneVersionCard entry={entry} />
       ) : entry.kind === "no-change" ? (
@@ -383,56 +427,13 @@ function ItemDetail({ entry }: { entry: Entry }) {
       {isElement(entry) && <ElementSeenOn entry={entry} />}
       {isElement(entry) && <CheckNote uid={entry.uid} />}
       {/* A data item's buttons are its card's own row (`DataDetail`). */}
-      {entry.kind === "no-change" ? (
+      {!own ? null : entry.kind === "no-change" ? (
         <NoChangeActions id={entry.uid} scenario={entry.scenario} />
       ) : (
-        entry.kind !== "data" && (
-          <ItemActions
-            id={entry.uid}
-            pages={isElement(entry) ? pagesOf(entry).length : 1}
-            lens={
-              hasLens(entry) ? (
-                <LensButton uid={entry.uid} />
-              ) : (
-                entry.kind === "test" && <TestCardButton uid={entry.uid} />
-              )
-            }
-          />
-        )
+        entry.kind !== "data" && <ItemActions id={entry.uid} lens={<LensOf entry={entry} />} />
       )}
       {entry.kind === "data" && <NoiseButton root={entry.root} />}
     </div>
-  );
-}
-
-/**
- * The selected item beside the list (from 768 px up): its card — an entry's or a task's — the
- * panel's selected row; nothing selected — how to pick one.
- */
-export function SelectedCard() {
-  const { picked } = usePanelRows();
-  const view = useReviewView();
-  if (picked && "entry" in picked)
-    return (
-      <ul className="m-0 p-1.5" data-selected-card>
-        <EntryCard entry={picked.entry} mode="aside" />
-      </ul>
-    );
-  if (picked)
-    return (
-      <ul className="m-0 p-1.5" data-selected-card>
-        <TaskRow
-          view={picked.task}
-          n={picked.n}
-          mark={markIn(view, picked.task.uid)}
-          selected
-          mode="aside"
-          review={!!view}
-        />
-      </ul>
-    );
-  return (
-    <p className="px-3 py-3 text-ui text-muted-foreground">Pick an item on the left — or J / K.</p>
   );
 }
 
@@ -468,6 +469,28 @@ function LensButton({ uid }: { uid: string }) {
         </Kbd>
       </Button>
     </HintAt>
+  );
+}
+
+/** «Lens Z» over the elements one edit changed alike: the pattern, and what each of them has of its own. */
+function AlikeLensButton({ group }: { group: Group }) {
+  const { state, actions } = useCompare();
+  const open = state.lensSubject?.kind === "group" && state.lensSubject.key === group.key;
+  return (
+    <Button
+      variant="soft"
+      size="22"
+      aria-keyshortcuts={capOf("lens")}
+      aria-pressed={open}
+      data-testid="alike-lens"
+      onClick={() => openGroupLens(actions, open ? null : group.key)}
+    >
+      <Search />
+      {LENS_WORDS.button}
+      <Kbd variant="quiet" aria-hidden>
+        {capOf("lens")}
+      </Kbd>
+    </Button>
   );
 }
 

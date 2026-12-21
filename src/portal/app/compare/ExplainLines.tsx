@@ -15,6 +15,19 @@ const INK: Record<ExplainLine["sign"], string> = {
   "↔": lookNamed("moved").ink,
 };
 
+/** One line of them in a closed card, cut at its width, and how many more there are. */
+export function ExplainBrief({ line, more }: { line: ExplainLine; more: number }) {
+  return (
+    <span data-explain-brief className="mt-1 flex gap-1.25 text-meta" title={line.text}>
+      <span className={cn("w-2 shrink-0 text-center font-semibold", INK[line.sign])}>
+        {line.sign}
+      </span>
+      <span className="min-w-0 truncate">{line.text}</span>
+      {more > 0 && <span className="shrink-0 text-muted-foreground">{EXPLAIN.more(more)}</span>}
+    </span>
+  );
+}
+
 export function ExplainLines({
   lines,
   members,
@@ -30,7 +43,7 @@ export function ExplainLines({
     <ul className={cn("m-0 flex list-none flex-col gap-1 p-0 text-ui text-foreground", className)}>
       {lines.map((l) => (
         <li
-          key={`${l.sign}${l.shape}`}
+          key={`${l.sign}${l.shape} ${l.text}`}
           data-explain-line
           data-sign={l.sign}
           className="flex gap-1.75"

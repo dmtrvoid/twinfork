@@ -50,7 +50,8 @@ import {
   tooLarge,
   unmeasured,
 } from "./compare.js";
-import { CounterTimeline, inWindow, reaches, type Sample } from "./counter-timeline.js";
+import { CounterTimeline, inWindow, reaches, type Sample, type Span } from "./counter-timeline.js";
+import { crowdedBy } from "./crowded.js";
 import { NoiseBook, noisePlaces } from "./noise.js";
 import { Repeats } from "./repeats.js";
 import { grown, growth, ofTables, opRows, type PartedTables, ReadBook } from "./tables.js";
@@ -70,6 +71,8 @@ import type {
 export const NOTHING_FOUND: ActionFindings = { findings: [], unmeasured: false };
 
 const RING_SIZE = 2000;
+/** Requests of the search kept to tell whose time ran beside them: a few seconds of it. */
+const SEARCHED_KEPT = 1000;
 /** How often a wait for a version's slow page looks again. */
 const PAGE_POLL_MS = 50;
 /** The last this many answers with a value keep it; older ones drop it to save memory. */
@@ -213,6 +216,10 @@ export class PairObserver {
    * Base's requests in the session, and what base says to a GET only the branch made — a page
    * load's request base never made is an item; base is asked it beside its page, as its second asks are.
    */
+  /** What runs on each version out of sight: no action's (`Repeats.spans`). */
+  private readonly asides: Record<Side, Repeats>;
+  /** When the records opened out of sight asked a version for something (`onSearch`). */
+  private readonly searched: Span[] = [];
   private readonly baseSeen = new BaseRequestsSeen((trace, ask) => this.repeats.check(trace, ask));
   private readonly settleMs: number;
   private readonly idleSampleMs: number;
@@ -249,6 +256,16 @@ export class PairObserver {
       },
       opts.repeatQuietMs,
     );
+    this.asides = {
+      base: this.repeats,
+      // The branch is never asked again: only what its hidden page asks runs aside.
+      branch: new Repeats({
+        idle: () => this.sides.branch.counters.isIdle,
+        started: () => this.started("branch"),
+        ended: () => this.ended("branch"),
+        learn: () => {},
+      }),
+    };
     // A baseline, so that the very first action has a «before» value.
     const reads: Promise<void>[] = [];
     for (const s of ["base", "branch"] as const) {
@@ -301,11 +318,27 @@ export class PairObserver {
   }
 
   /**
-   * Hook of base's proxy: a request of base's second open of a page. No request of the page on screen, so no
-   * trace of it: as a second ask, it is counted in flight and what it does in the database is no action's.
+   * Hook of the proxies: a request of a page Twinfork opened out of sight — base's second open, the branch's with its
+   * data moved (the probe port). No request of the page on screen, so no trace of it: as a second ask, it is counted in
+   * flight and what it does in the database is no action's.
    */
-  onLook(method: string, path: string): () => void {
-    return this.repeats.aside(method, path);
+  onLook(side: Side, method: string, path: string): () => void {
+    return this.asides[side].aside(method, path);
+  }
+
+  /**
+   * Hook of the search ports: a request of a record opened out of sight — a hidden page's (`onLook`), and one of many: the
+   * times of the person's requests beside it are not the code's (`crowdedOf`).
+   */
+  onSearch(side: Side, method: string, path: string): () => void {
+    const ended = this.onLook(side, method, path);
+    const span: Span = { t0: Date.now(), end: Number.POSITIVE_INFINITY };
+    this.searched.push(span);
+    if (this.searched.length > SEARCHED_KEPT) this.searched.shift();
+    return () => {
+      ended();
+      span.end = Math.min(span.end, Date.now());
+    };
   }
 
   /** Hook of the proxy: that request is a stream — no longer in flight for us. */
@@ -510,13 +543,13 @@ export class PairObserver {
   }
 
   /**
-   * The requests `side` served in `w` — the page's and, for base, its second asks: what each
+   * The requests `side` served in `w` — the page's and those that ran aside (base's second asks, a hidden page's): what each
    * writes whatever a step did is not the step's (tables.ts, `WriteNoise`).
    */
   private served(side: Side, w: Windows[Side]): Array<{ method: string; path: string }> {
     const within = inWindow(w);
     const own = this.sides[side].traces.filter((t) => within(t) && reaches(t));
-    return side === "base" ? [...own, ...this.repeats.spans().filter(within)] : own;
+    return [...own, ...this.asides[side].spans().filter(within)];
   }
 
   /** What each version's database grew by while no request ran — the pair keeps it. */
@@ -734,9 +767,10 @@ export class PairObserver {
     const all = this.sides[side].traces;
     const traces = all.filter(inWindow(w));
     const nearby = all.filter((t) => t.t0 >= w.t0 - NEARBY_MS && t.t0 <= w.t1 + NEARBY_MS);
+    const crowded = this.crowdedOf(traces);
     // A version without counters: nothing measured, nothing to say.
-    if (!this.opts.readCounters[side]) return { traces, nearby, db: null };
-    const asked = side === "base" ? this.repeats.spans() : [];
+    if (!this.opts.readCounters[side]) return { traces, nearby, db: null, ...crowded };
+    const asked = this.asides[side].spans();
     const db = await this.sides[side].counters.delta(
       w,
       all,
@@ -744,8 +778,14 @@ export class PairObserver {
       asked,
     );
     return "unmeasured" in db
-      ? { traces, nearby, db: null, unmeasured: true }
-      : { traces, nearby, db };
+      ? { traces, nearby, db: null, unmeasured: true, ...crowded }
+      : { traces, nearby, db, ...crowded };
+  }
+
+  /** The requests whose time may be that of the pages opened out of sight. */
+  private crowdedOf(traces: readonly Trace[]): Pick<ActionObservation, "crowded"> {
+    const crowded = crowdedBy(traces, this.searched);
+    return crowded.size ? { crowded } : {};
   }
 
   /** The first sample taken at or after `t`; waits for the settle sample, else reads now. */

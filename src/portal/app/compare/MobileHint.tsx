@@ -1,26 +1,21 @@
-// «This looks like a phone's app»: over the top of the canvas, once per project, while the versions are shown at the
-// desktop's width. The app's own signs decide (src/compare/mobile-hint.ts: its manifest asks for a portrait screen, or it
-// is an installed app with the pinch zoom off) — unless its page has rules for a desktop's width (`state.wide`, from the
-// agent: a site that also installs on a phone); the person decides what to do — show it on a phone, or say it is not one.
-// Either answer, and any choice made in the device menu, is kept for the project (device.ts `asked`) and the hint never
-// comes back.
+// «This looks like a phone's app»: such an app opens on a phone by itself, once per project, with a line over the top of
+// the canvas that says so and takes it back («Show desktop»). The app's own signs decide (src/compare/mobile-hint.ts) —
+// unless its page has rules for a desktop's width (`state.wide`, from the agent: a site that also installs on a phone),
+// so nothing is chosen before both versions' pages have been read (`state.compared`). Any choice made before — in the
+// device menu or here — is kept for the project (device.ts `asked`) and is never chosen over.
 import { Smartphone, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
-import type { MobileReason } from "../../../compare/mobile-hint.js";
 import { keeper } from "../../keeper.js";
-import { deviceChoice, useDeviceChoice, useDeviceReady } from "./device";
+import { DEVICES, deviceChoice, useDeviceChoice, useDeviceReady } from "./device";
 import { useCompare } from "./model";
 
-/** The phone the hint offers. */
-const OFFER = { id: "iphone-15", name: "iPhone 15" };
+/** The phone such an app is shown on. */
+const PHONE = "iphone-15";
+const PHONE_NAME = DEVICES.find((d) => d.id === PHONE)?.name;
 
-const WHY: Record<MobileReason, string> = {
-  orientation: "Its manifest asks for a portrait screen.",
-  "app-like": "It is an installed app and its page turns the pinch zoom off.",
-};
-
-export function MobileHint() {
+/** The choice itself, apart from the line: asked for by the screen whatever it draws over the canvas. */
+export function useAutoPhone(): void {
   const { state } = useCompare();
   const choice = useDeviceChoice();
   const ready = useDeviceReady();
@@ -29,21 +24,29 @@ export function MobileHint() {
   // A page laid out for a desktop's width too is a site that also installs on a phone (`state.wide`).
   const wanted =
     ready && !choice.asked && choice.id === "desktop" && !!hash && !!service && !state.wide;
-  const [reason, setReason] = useState<MobileReason | null>(null);
+  const [phone, setPhone] = useState(false);
+  const read = state.compared !== null;
 
   useEffect(() => {
     if (!wanted || !hash || !service) return;
     let live = true;
     keeper
       .mobileHint(hash, service)
-      .then((r) => live && setReason(r.reason))
+      .then((r) => live && setPhone(r.reason !== null))
       .catch(() => {});
     return () => {
       live = false;
     };
   }, [wanted, hash, service]);
 
-  if (!wanted || !reason) return null;
+  useEffect(() => {
+    if (wanted && phone && read) deviceChoice.set({ id: PHONE, auto: true });
+  }, [wanted, phone, read]);
+}
+
+export function MobileHint() {
+  const choice = useDeviceChoice();
+  if (!choice.auto || choice.id === "desktop") return null;
   return (
     <div
       data-testid="mobile-hint"
@@ -52,14 +55,11 @@ export function MobileHint() {
     >
       <Smartphone className="size-5 shrink-0 text-muted-foreground" />
       <p className="min-w-0 flex-1 leading-snug">
-        <b className="font-semibold">This looks like a phone’s app.</b>{" "}
-        <span className="text-muted-foreground">{WHY[reason]} Show it on a phone?</span>
+        <b className="font-semibold">Shown on {PHONE_NAME}.</b>{" "}
+        <span className="text-muted-foreground">This looks like a phone’s app.</span>
       </p>
-      <Button variant="pri" size="24" onClick={() => deviceChoice.set({ id: OFFER.id })}>
-        Show on {OFFER.name}
-      </Button>
-      <Button variant="soft" size="24" onClick={() => deviceChoice.set({})}>
-        No, it’s a site
+      <Button variant="soft" size="24" onClick={() => deviceChoice.set({ id: "desktop" })}>
+        Show desktop
       </Button>
       <button
         type="button"

@@ -199,6 +199,30 @@ export interface CodeDiff {
   diff: string;
 }
 
+/** What the tests of both versions say of an edit (proof.ts). */
+export type TestsProof =
+  /** Every test that reaches its code gives the same in both versions, and at least one does: it is a refactoring. */
+  | { kind: "same"; tests: string[] }
+  /** A test that reaches it gives another result in the branch (A ≠ B), or a new one fails on base (D ✗): behaviour changed. */
+  | { kind: "differs"; tests: string[] }
+  /** The run goes on: nothing is said yet, the item waits. */
+  | { kind: "running" }
+  /** No test reaches it, the run did not happen or failed, or what reaches it said nothing (skipped, not judged). */
+  | { kind: "none" };
+
+/** A test file of a run that reaches code the branch changed, through imports. */
+export interface TestReach {
+  /** The changed files of code (not tests) it imports, directly or through others. */
+  code: string[];
+  /**
+   * Of the run its verdict stands on — B for base's version, C for a file only the branch has —, the cases that passed, skipped ones
+   * not counted; absent — the run has no report to count by.
+   */
+  passed?: number;
+  /** D — the branch's version on base's code — was green; absent — it was not run. */
+  d?: boolean;
+}
+
 /** What the keeper knows of the tests of base on one pair's branch code: the line of state, and the judgement once it is made. */
 export interface BaseTestsState {
   /** The commits it is about (`base branch`): a state of other commits is out of date. */
@@ -221,6 +245,8 @@ export interface BaseTestsState {
   auto?: boolean;
   /** The code the branch changed that the items' tests reach, per test file (for «locked», «loosened»). */
   codeDiffs?: Record<string, CodeDiff[]>;
+  /** Done: the test files of the run that reach code the branch changed, by path — what says a change is a refactoring (proof.ts). */
+  reach?: Record<string, TestReach>;
   /** While running: where it is; once failed: where it stopped. */
   stage?: RunStage;
   startedAt: number;

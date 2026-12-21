@@ -4,16 +4,31 @@
 // of it can carry one. A decision is born only of a trusted event in the
 // portal's own document. A new message of the agent gets its line in FRAME_MESSAGES first — ask
 // what happens when the branch's code sends it.
-import type { AgentMessage, DecisionKey, DownMessage, HotKey } from "./protocol.js";
+
+import type {
+  AgentMessage,
+  DecisionKey,
+  DownMessage,
+  DrawnComponent,
+  DrawnElement,
+  HotKey,
+} from "./protocol.js";
+import { isKeeperStep, type Step } from "./steps.js";
 
 export type FrameIntent =
   /** Files a document loaded on a page: data for the keeper, which keeps only what the proxy served. */
   | { kind: "loaded"; path: string; urls: string[] }
   /**
-   * Files of the React components a document drew on a page: the same. `passing` —
+   * The React components a document drew on a page: the same. `passing` —
    * drawn in a passing snapshot only (a hover).
    */
-  | { kind: "drawn"; path: string; urls: string[]; passing?: true }
+  | {
+      kind: "drawn";
+      path: string;
+      components: DrawnComponent[];
+      elements?: DrawnElement[];
+      passing?: true;
+    }
   /** The proxy's own 502 page (no agent there): the version's server did not answer. */
   | { kind: "down"; status: number; error: string }
   /** A panel key pressed in the site: it moves around the screen. */
@@ -28,10 +43,15 @@ export type FrameIntent =
    * the page's code can say it too, and all it can do is zoom the portal's view.
    */
   | ({ kind: "view" } & Omit<Extract<AgentMessage, { type: "view" }>, "type">)
+  /**
+   * The window drawn as a picture for the lens (src/agent/snapshot.ts): the stage shows it where the live frame stood. Only an
+   * image's data address is taken — the page's code can say it too, and all it can do is show a picture of its own.
+   */
+  | { kind: "snap"; seq: number; url: string | null; w: number; h: number }
   /** What the frame saw and did: the session's to compare (src/compare/session.ts, onAgent). */
   | { kind: "session"; msg: AgentMessage };
 
-type Route = "loaded" | "drawn" | "down" | "hotkey" | "view" | "session";
+type Route = "loaded" | "drawn" | "down" | "hotkey" | "view" | "snap" | "session";
 
 /** Every message a frame sends, and where it goes. `down` is the proxy's error page's own line. */
 export const FRAME_MESSAGES: Record<AgentMessage["type"] | DownMessage["type"], Route> = {
@@ -41,6 +61,11 @@ export const FRAME_MESSAGES: Record<AgentMessage["type"] | DownMessage["type"], 
   look: "session",
   // Only the branch's unseen probe frame is heard saying it (the controller routes it by the frame's window).
   "data-look": "session",
+  // Only a record's unseen frame says it, to the search that opened it (src/places/frames.ts): no session has a case for it.
+  "place-look": "session",
+  // Heard from the unseen frame alone (src/places/page/frames.ts).
+  pressed: "session",
+  stored: "session",
   modules: "loaded",
   drawn: "drawn",
   facts: "session",
@@ -53,6 +78,7 @@ export const FRAME_MESSAGES: Record<AgentMessage["type"] | DownMessage["type"], 
   login: "session",
   tint: "session",
   focused: "session",
+  snapped: "snap",
   step: "session",
   action: "session",
   unrepeated: "session",
@@ -61,6 +87,8 @@ export const FRAME_MESSAGES: Record<AgentMessage["type"] | DownMessage["type"], 
   cursor: "session",
   "cursor-out": "session",
   caret: "session",
+  // The branch's code can say it: the session sends only the value to the other version's field of the person's typing.
+  echo: "session",
   // The branch's code can say them: what they move is only whether a hover's snapshot is compared, and it can post any snapshot.
   "caret-out": "session",
   repeat: "session",
@@ -90,6 +118,37 @@ export type NavKey = {
   [K in keyof typeof KEYS]: (typeof KEYS)[K] extends "navigate" ? K : never;
 }[keyof typeof KEYS];
 
+/** The components a message or a request names, nothing else of them taken; null — of another shape. */
+export function componentsOf(said: unknown): DrawnComponent[] | null {
+  if (!Array.isArray(said)) return null;
+  const out: DrawnComponent[] = [];
+  for (const c of said as unknown[]) {
+    const { file, name, line } = (c ?? {}) as Record<string, unknown>;
+    if (typeof file !== "string" || typeof name !== "string") return null;
+    if (line !== undefined && !Number.isInteger(line)) return null;
+    out.push({ file, name, ...(line === undefined ? {} : { line: line as number }) });
+  }
+  return out;
+}
+
+/** The same of the elements; none said — none. */
+export function elementsOf(said: unknown): DrawnElement[] | null {
+  if (said === undefined) return [];
+  if (!Array.isArray(said)) return null;
+  const out: DrawnElement[] = [];
+  for (const e of said as unknown[]) {
+    const { file, line, column } = (e ?? {}) as Record<string, unknown>;
+    if (typeof file !== "string" || !Number.isInteger(line)) return null;
+    if (column !== undefined && !Number.isInteger(column)) return null;
+    out.push({
+      file,
+      line: line as number,
+      ...(column === undefined ? {} : { column: column as number }),
+    });
+  }
+  return out;
+}
+
 const own = <T extends object>(table: T, key: unknown): key is keyof T =>
   typeof key === "string" && Object.hasOwn(table, key);
 
@@ -106,9 +165,9 @@ const LAST_WORDS: ReadonlySet<string> = new Set<AgentMessage["type"]>([
 
 export const isLastWord = (type: string): boolean => LAST_WORDS.has(type);
 
-/** A message's `step` is a scenario's answer step (whatever message carries it: a step, an action, a repeat). */
-const isAnswerStep = (step: unknown): boolean =>
-  typeof step === "object" && step !== null && (step as { type?: unknown }).type === "answer";
+/** A message's `step` is one only the portal does — an answer, rows of data — whatever message carries it: a step, an action, a repeat. */
+const isPortals = (step: unknown): boolean =>
+  typeof step === "object" && step !== null && isKeeperStep(step as Step);
 
 /**
  * What the portal itself knows of where the person's keys go: `holdsFocus` — the frame the message comes from holds the
@@ -134,14 +193,24 @@ export function frameIntent(
   if (!own(FRAME_MESSAGES, type)) return null;
   const route = FRAME_MESSAGES[type];
   switch (route) {
-    case "loaded":
-    case "drawn": {
+    case "loaded": {
       const { path, urls } = data;
       if (typeof path !== "string" || !Array.isArray(urls)) return null;
       if (!urls.every((u): u is string => typeof u === "string")) return null;
-      if (route === "drawn" && data.passing === true)
-        return { kind: route, path, urls, passing: true };
       return { kind: route, path, urls };
+    }
+    case "drawn": {
+      const { path } = data;
+      const components = componentsOf(data.components);
+      const elements = elementsOf(data.elements);
+      if (typeof path !== "string" || !components || !elements) return null;
+      return {
+        kind: route,
+        path,
+        components,
+        ...(elements.length ? { elements } : {}),
+        ...(data.passing === true ? { passing: true as const } : {}),
+      };
     }
     case "down":
       return { kind: "down", status: Number(data.status), error: String(data.error) };
@@ -167,10 +236,17 @@ export function frameIntent(
         return { kind: "view", wheel: { dy: w.dy as number, x: w.x as number, y: w.y as number } };
       return null;
     }
+    case "snap": {
+      const { seq, url, w, h } = data;
+      if (typeof seq !== "number" || typeof w !== "number" || typeof h !== "number") return null;
+      if (url !== null && !(typeof url === "string" && url.startsWith("data:image/jpeg;base64,")))
+        return null;
+      return { kind: "snap", seq, url, w, h };
+    }
     default:
       // An answer step is the scenario player's alone (it sets the pair's answer rules through the
       // keeper). No agent records one; a frame saying it is the branch's code — repeated, it would set base's answers.
-      if (isAnswerStep(data.step)) return null;
+      if (isPortals(data.step)) return null;
       return { kind: "session", msg: data as unknown as AgentMessage };
   }
 }

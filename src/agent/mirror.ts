@@ -68,19 +68,35 @@ export class Mirror {
     });
     // A real page load ends this document before the action's window does: report it now,
     // or the other version never hears of the click that led away.
-    addEventListener("pagehide", () => this.actionWindow.leave());
+    addEventListener("pagehide", () => {
+      this.recorder.settleTyping();
+      this.actionWindow.leave();
+    });
   }
 
   perform(m: Extract<PortalMessage, { type: "perform" }>): Promise<void> {
     return this.performer.perform(m);
   }
 
+  /** The leading version's field as the person types it, shown here (Performer.echo). */
+  echo(m: Extract<PortalMessage, { type: "echo" }>) {
+    this.performer.echo(m.target, m.value);
+  }
+
   /**
-   * The page is ahead of the steps the portal knows — the person is typing, or an action
-   * is not reported yet. A snapshot taken now says so; the one after the report does not.
+   * The page is ahead of the steps the portal knows — the person is typing or holds the pointer
+   * down, or an action is not reported yet. A snapshot taken now says so; the one after the report does not.
    */
   get ahead(): boolean {
-    return this.recorder.typingNow || this.actionWindow.busy;
+    return this.recorder.typingNow || this.recorder.holding || this.actionWindow.busy;
+  }
+
+  /**
+   * The page is about to stand at another address: typing not settled yet becomes its step here, on the page it was typed
+   * on, and its window closes — the move is no doing of the typing (it is told on its own, or with the step that made it).
+   */
+  leaving() {
+    if (this.recorder.settleTyping()) this.actionWindow.cut();
   }
 
   /** The page's network is quiet (Page.drawn). */
@@ -91,6 +107,12 @@ export class Mirror {
   /** A request of the page has no answer yet (Snapshot.unanswered). */
   get unanswered(): boolean {
     return this.net.unanswered;
+  }
+
+  /** The auto login begins: what the page does from now on is no doing of the step open here, which is told as it stands. */
+  signingIn() {
+    this.actionWindow.cut();
+    this.performer.cut();
   }
 
   /**

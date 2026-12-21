@@ -34,6 +34,8 @@ export interface Seg {
 
 export function kindOf(s: Step): StepKind {
   if (s.type === "input") return s.enter ? "enter" : "input";
+  // Both set the case up, and touch no element.
+  if (s.type === "data") return "answer";
   // Keys typed into an editor are typing, as a field's value is.
   if (s.type === "keys") return "input";
   // A drag is a press of the pointer, as a click is.

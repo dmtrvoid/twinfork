@@ -80,7 +80,8 @@ export const crossAsked = (files: ChangedTestFile[], runs: Pick<Runs, "branch">)
 
 const failingOf = (r: FileRun | undefined): TestCase[] =>
   r ? r.cases.filter((c) => !c.ok && !c.fileLevel) : [];
-const passingOf = (r: FileRun | undefined): TestCase[] =>
+/** The cases of a run that passed, skipped ones and the file's own record not counted. */
+export const passingOf = (r: FileRun | undefined): TestCase[] =>
   r ? r.cases.filter((c) => c.ok && !c.fileLevel && !c.skipped) : [];
 /** The run failed on a test, not only on loading the file. */
 const failsOnATest = (r: FileRun | undefined): boolean => !!r && !r.ok && failingOf(r).length > 0;

@@ -13,7 +13,7 @@
 import { join } from "node:path";
 import type { PairBackend } from "../backend/pair-backend.js";
 import { pageAnswer, serviceSide } from "../compare/answering.js";
-import type { AppView, PairView, ProbeApp, WaitingService } from "../compare/view.js";
+import type { AppView, PairView, ProbeApp, SearchApp, WaitingService } from "../compare/view.js";
 import type { Config } from "../config/schema.js";
 import type { SwapVariant } from "../data/perturb.js";
 import { decide, type ProxyCommand, type RoundMemory } from "../round/round.js";
@@ -23,8 +23,9 @@ import { pagesFolder } from "../static-site/index.js";
 import { clusterName, type Pair, type Side } from "../types.js";
 import { answersHtml, pageMark } from "../web-service.js";
 import { type AnswerRule, AnswerRules } from "./answers.js";
-import { DataSwap, keysOf, type SwapFile, swapFilesOf } from "./data-swap.js";
+import { DataSwap, keysOf, type SwapFile, servedAt, swapFilesOf } from "./data-swap.js";
 import { startSideProxy } from "./index.js";
+import type { MarkedLines } from "./marks.js";
 import { ownOf, sameOwn } from "./own.js";
 import { TraceRing } from "./trace.js";
 import type { DocumentAnswer, SideProxy, SideProxyOptions } from "./types.js";
@@ -34,6 +35,13 @@ export class NotReadyError extends Error {}
 interface Probe {
   upstream: number;
   proxy: SideProxy;
+}
+
+/** A version's search port: the page config it hands out is the version's own, with this port among what the version is. */
+interface Searcher extends Probe {
+  agent: SideProxyOptions["agent"];
+  /** The branch's changed lines by the address of their module; of base — none. */
+  marks: Map<string, readonly MarkedLines[]>;
 }
 
 interface Running {
@@ -134,6 +142,8 @@ export class ProxyRegistry {
   /** Per pair and web service, the branch's probe proxy (`probeView`); per pair, its swap. Gone with the proxies. */
   private probes = new Map<string, Probe>();
   private swaps = new Map<string, DataSwap>();
+  /** The search ports of both versions by the key of their proxy (`searchView`). Gone with the proxies. */
+  private searchers = new Map<string, Searcher>();
 
   /**
    * Per pair and version: the standing trace of its proxies (src/proxy/trace.ts). It outlives a
@@ -262,7 +272,7 @@ export class ProxyRegistry {
               this.running.get(this.key(pair.hash, "base", service))?.proxy.ask(url) ?? null,
           }
         : // Only base is opened again: the branch's code cannot hide a request of its own by this.
-          { onLook: (method: string, path: string) => hooks.onLook(method, path) }),
+          { onLook: (method: string, path: string) => hooks.onLook("base", method, path) }),
     });
     this.running.set(key, { upstream, absent, proxy, agent, secret });
     this.framedBy.set(pair.hash, portalOrigin);
@@ -400,7 +410,11 @@ export class ProxyRegistry {
       apps,
       waiting,
       routes: config.routes,
-      login: config.login && { user: config.login.user, on: this.loginOn(pair.hash) },
+      login: config.login && {
+        user: config.login.user,
+        on: this.loginOn(pair.hash),
+        path: config.login.path,
+      },
       sides: { base: sideView("base"), branch: sideView("branch") },
       secondLook: true,
     };
@@ -429,6 +443,7 @@ export class ProxyRegistry {
   async probeView(pair: Pair, config: Config, changed: string[]): Promise<ProbeApp[]> {
     return this.inLine(pair.hash, async () => {
       const swap = this.swapOf(pair.hash);
+      const hooks = this.backend.hooksFor(pair, config);
       const all: SwapFile[] = [];
       const out: ProbeApp[] = [];
       for (const [k, running] of this.running) {
@@ -456,6 +471,8 @@ export class ProxyRegistry {
             loginPassword: () => running.secret.password,
             answers: this.rulesOf(pair.hash),
             swap,
+            // A page nobody sees: the database's work for it is no step of the person's.
+            onHidden: (method, path) => hooks.onLook("branch", method, path),
             // A port the machine gave out may have served another pair before: its first page starts the origin clean.
             clearSite: () => {
               const was = fresh;
@@ -474,6 +491,73 @@ export class ProxyRegistry {
       }
       swap.setFiles(all);
       return out;
+    });
+  }
+
+  /**
+   * The search ports (src/places/): each web service of both versions once more, behind a proxy of its own origin, for records
+   * opened out of sight. The page on screen shares nothing with them but the server and the cookies (the same prefix: signed in
+   * as the version is). What they ask is told to the observer as a hidden page's and to nobody else — no trace, no page of the
+   * branch map. The pair's proxies must be up (`view`).
+   */
+  async searchView(
+    pair: Pair,
+    config: Config,
+    /** The branch's changed lines by file (repository path): marked in the branch's modules (`SideProxyOptions.marks`). */
+    lines: ReadonlyMap<string, readonly MarkedLines[]> = new Map(),
+  ): Promise<SearchApp[]> {
+    return this.inLine(pair.hash, async () => {
+      const hooks = this.backend.hooksFor(pair, config);
+      const origins = new Map<string, Partial<Record<Side, string>>>();
+      for (const [k, running] of [...this.running]) {
+        const [hash, side, service] = this.partsOf(k);
+        if (hash !== pair.hash || running.absent) continue;
+        const have = this.searchers.get(k);
+        let s = have?.upstream === running.upstream ? have : null;
+        if (!s) {
+          if (have) await have.proxy.close();
+          const agent = { ...running.agent };
+          const marks = new Map<string, readonly MarkedLines[]>();
+          let fresh = true;
+          const proxy = await startSideProxy({
+            target: `http://localhost:${running.upstream}`,
+            port: 0,
+            agentScript: this.agentScript,
+            agent,
+            answers: this.rulesOf(pair.hash),
+            onHidden: (method, path) => hooks.onSearch(side, method, path),
+            marks: (path) => marks.get(path),
+            vault: true,
+            // A port the machine gave out may have served another pair before.
+            clearSite: () => {
+              const was = fresh;
+              fresh = false;
+              return was;
+            },
+          });
+          s = { upstream: running.upstream, proxy, agent, marks };
+          this.searchers.set(k, s);
+        }
+        // The lines of the commit the branch is on now, by the address its dev server gives each file.
+        s.marks.clear();
+        const folder = config.services[service]?.cwd ?? ".";
+        if (side === "branch")
+          for (const [path, of] of lines) {
+            const url = servedAt(path, folder);
+            if (url) s.marks.set(url, of);
+          }
+        // The version as it is now — its login mode, its ports —, and this port: a page may print its own address.
+        const { own } = running.agent;
+        Object.assign(s.agent, running.agent, {
+          login: null,
+          ...(own ? { own: { ...own, ports: [...own.ports, s.proxy.port] } } : {}),
+        });
+        origins.set(service, { ...origins.get(service), [side]: s.proxy.origin });
+      }
+      if (!origins.size) throw new NotReadyError("the pair's proxies are not up");
+      return [...origins].flatMap(([service, { base, branch }]) =>
+        base && branch ? [{ service, base, branch }] : [],
+      );
     });
   }
 
@@ -559,6 +643,8 @@ export class ProxyRegistry {
       for (const [k] of mine) this.running.delete(k);
       const probes = [...this.probes].filter(([k]) => k.startsWith(`${hash}:`));
       for (const [k] of probes) this.probes.delete(k);
+      const searchers = [...this.searchers].filter(([k]) => k.startsWith(`${hash}:`));
+      for (const [k] of searchers) this.searchers.delete(k);
       this.swaps.delete(hash);
       // No scenario outlives the proxies it played through: the pair comes back with real answers.
       this.answerRules.delete(hash);
@@ -567,7 +653,7 @@ export class ProxyRegistry {
       const settled = await Promise.allSettled([
         this.backend.closePair(hash, removed),
         ...mine.map(([, r]) => r.proxy.close()),
-        ...probes.map(([, p]) => p.proxy.close()),
+        ...[...probes, ...searchers].map(([, p]) => p.proxy.close()),
       ]);
       const failed = settled.find((r) => r.status === "rejected");
       if (failed) throw failed.reason;
@@ -589,9 +675,11 @@ export class ProxyRegistry {
 
   async closeAll() {
     const all = [...this.running.values()].map((r) => r.proxy);
-    all.push(...[...this.probes.values()].map((p) => p.proxy));
+    for (const kept of [this.probes, this.searchers])
+      all.push(...[...kept.values()].map((p) => p.proxy));
     this.running.clear();
     this.probes.clear();
+    this.searchers.clear();
     await Promise.all(all.map((p) => p.close()));
   }
 }

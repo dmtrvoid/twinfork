@@ -12,9 +12,8 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { StateIcon } from "@/components/work";
 import { cn } from "@/lib/utils";
 import { notCheckedOf } from "../../../../review/counting.js";
-import { toAccept } from "../../../../review/refactoring.js";
 import { AGENT_WAY } from "../../../../text/agent-way-words.js";
-import { HOLD_WORDS } from "../../../../text/hold-words.js";
+import { HOLD_WORDS, withoutSeeing } from "../../../../text/hold-words.js";
 import { plural } from "../../../../text/labels.js";
 import {
   BRANCH_NOTES,
@@ -42,7 +41,6 @@ import { useUnshownOpen } from "../review/unshown-view";
 import { useWalking } from "../scenarios/useAgentAutoplay";
 import { TestsNote } from "./BaseTests";
 import { filterOptions } from "./filter-options";
-import { useRefactoring } from "./Refactoring";
 
 /** The review's state as the sidebar's row draws it: the pair's status, the ring filled by the share accepted. */
 export function ReviewState() {
@@ -142,7 +140,6 @@ export function Progress({
   const view = useReviewView();
   const count = useCount();
   const { actions } = useCompare();
-  const refactoring = useRefactoring();
   const unshown = useUnshownOpen();
   // Pages of the config's `routes` nobody opened: pages to look at, as a page compared in part is — they hold no
   // merge, and are said in place of «ready to merge», as files accepted unseen are.
@@ -165,7 +162,18 @@ export function Progress({
   const blind = count.standing === "unviewed";
   const unviewedWord =
     unviewed > 0 && (short ? QUIET.toLookShort(unviewed) : QUIET.pagesToLook(unviewed));
-  const readyWord = standingWord(count) ?? (unviewedWord || DECISION.readyToMerge);
+  // What was accepted without seeing it is said with the count, decided or not; alone it is also what holds the merge.
+  const unseenWord = count.blind.length > 0 && withoutSeeing(count.blind.length);
+  const readyWord =
+    unseenWord && blind ? false : (standingWord(count) ?? (unviewedWord || DECISION.readyToMerge));
+  const unseenNode = unseenWord && (
+    <>
+      {" · "}
+      <b className="font-medium text-kind-changed-ink" data-testid="unseen-count">
+        {unseenWord}
+      </b>
+    </>
+  );
   const byEye = eyes && (
     <>
       {" · "}
@@ -209,11 +217,9 @@ export function Progress({
   // the files the screen has not shown: «Nothing to accept · 12 files not checked», then «· ready to merge».
   const { files } = count;
   const filesLeft = files.total - files.accepted;
-  // The section's answer's shape is no item of the list either. What of it is left, with the files seen by
-  // their route whose edit may not have run — «1 code change to look at», said first.
-  const refApi = refactoring?.api.length ?? 0;
-  const code = (refactoring ? toAccept(refactoring).length : 0) + files.byWait["may-not-run"];
-  if (total - earlier === files.total + refApi && objections === 0 && recheck === 0) {
+  // The files seen by their route whose edit may not have run — «1 code change to look at», said first.
+  const code = files.byWait["may-not-run"];
+  if (total - earlier === files.total && objections === 0 && recheck === 0) {
     // The files to look at are not «not checked»: nothing would check them.
     const toLook = files.byWait["cannot-see"];
     const notChecked = notCheckedOf(files.byWait);
@@ -254,6 +260,7 @@ export function Progress({
                   ? `${accepted} of ${total} accepted`
                   : QUIET.nothing)}
         </span>
+        {blind && unseenNode}
         {rest && <span className="text-muted-foreground">{` · ${rest}`}</span>}
         {byEye}
         {!short && <TestsNote />}
@@ -263,6 +270,7 @@ export function Progress({
   if (short) {
     const whole = [
       `${accepted} / ${total} ${left} left`,
+      unseenWord,
       recheck > 0 && RECHECK.count(recheck),
       held,
       objections > 0 && `${OBJECTION.count(objections)} — ${OBJECTION.notReady}`,
@@ -285,6 +293,7 @@ export function Progress({
           {rechecks}
           {held && ` · ${held}`}
         </span>
+        {unseenNode}
         {objected}
       </span>
     );
@@ -292,6 +301,7 @@ export function Progress({
   const whole = cut
     ? [
         `${accepted} of ${total} accepted`,
+        unseenWord,
         ...(done
           ? [readyWord, eyes]
           : [
@@ -319,9 +329,10 @@ export function Progress({
       {...data}
     >
       {accepted} of {total} accepted
+      {unseenNode}
       {done ? (
         <>
-          {` · ${readyWord}`}
+          {readyWord && ` · ${readyWord}`}
           {byEye}
         </>
       ) : (

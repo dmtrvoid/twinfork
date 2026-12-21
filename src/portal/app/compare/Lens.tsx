@@ -14,6 +14,7 @@
 // the maintainer.
 import { X } from "lucide-react";
 import {
+  Fragment,
   type PointerEvent,
   type ReactNode,
   useEffect,
@@ -30,7 +31,7 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { SIDE_RING, VersionTag } from "@/components/work";
 import { cn } from "@/lib/utils";
 import { type ElementEntry, explainOf } from "../../../compare/list.js";
-import { isGeometryKind } from "../../../compare/protocol.js";
+import { isGeometryKind, type Rect } from "../../../compare/protocol.js";
 import { explainDetail } from "../../../compare/rework-words.js";
 import { isTypingTarget } from "../../../compare/typing.js";
 import { describeSubject } from "../../../review/subject.js";
@@ -51,16 +52,17 @@ import {
   type LensTarget,
   type LensZoom,
   lensAxis,
-  lensBandTop,
   lensColumns,
   lensCropHeight,
   lensKidBox,
   lensPlace,
   lensRevealScroll,
+  lensRoomAbove,
   lensRoomTop,
   lensScrollMax,
   lensScrollMaxX,
   lensSpan,
+  lensUnderTop,
   OVER_FRAMES,
   overBand,
   useStageSize,
@@ -77,13 +79,16 @@ import {
   insideMember,
   type LensRow,
   type LensShape,
-  lackWord,
   lensEntry,
   lensRows,
   lensShape,
   patternRowIds,
+  placeWord,
+  shiftLine,
 } from "./lens-rows";
-import { screenBox, setLensTargets } from "./lens-slots";
+import { ownIn, pictureLifts, pictureSigns, type Sign, shiftSigns, signTags } from "./lens-signs";
+import { lensTarget, screenBox, setLensTargets } from "./lens-slots";
+import { askSnaps, dropSnaps, lateSnaps, useSnaps } from "./lens-snap";
 import { lensView, moveCurtain, openLens, useLensView } from "./lens-view";
 import { type CompareState, useCompare } from "./model";
 import { PathStrip } from "./panel/DataItem";
@@ -92,6 +97,14 @@ import { ItemActions } from "./review/ItemActions";
 import { partsIn, useReviewView } from "./review/state";
 import { useSplitAxis } from "./split-axis";
 import { useViewLayout } from "./view-zoom";
+
+/** The band's head before it is measured, and what it keeps under its crops at least: three rows and the decision's buttons. */
+const LENS_HEAD = 44;
+const LENS_TAIL = 150;
+/** The least the band's list keeps: three rows. */
+const LENS_ROWS = 96;
+/** The same for each of two crops one over the other. */
+const STACKED_CROP = 0.3;
 
 /** A crop with nothing to show yet, and the most of the band a crop may take. */
 const EMPTY_CROP = 90;
@@ -103,10 +116,6 @@ const EMPTY_CROP = 90;
 const spanOf = (state: Pick<CompareState, "lensRects" | "lensSelf">): number =>
   lensSpan(state.lensRects, state.lensSelf);
 const CROP_SHARE = 0.5;
-/** The same for each of two crops one over the other. */
-const STACKED_CROP = 0.3;
-/** A page drawn larger than this under the crops is no place to read the crop by: the room stays plain. */
-const PAGE_NEAR = 1.1;
 
 /** The lens's shape on screen now: the band (wide window), the sheet (narrow) or none — for the stage and the lens. */
 export function useLensShape(): LensShape {
@@ -214,7 +223,12 @@ function Head({
   // removed element — says its own «was → now» on the line under the head, where a reworked one lists its changes.
   const simple = !isGeometryKind(entry.kind) && !item.children?.length;
   const own = simple ? ownChange(entry) : null;
-  const said = lines.length ? explainDetail(lines) : (own?.said ?? "");
+  // An added or removed element that moved its neighbours says so after its own words.
+  const { state } = useCompare();
+  const moved = shiftLine(entry, state.lensShift);
+  const said = [lines.length ? explainDetail(lines) : (own?.said ?? ""), moved]
+    .filter(Boolean)
+    .join(" · ");
   const tail = isGeometryKind(entry.kind)
     ? item.detail
     : simple
@@ -249,7 +263,14 @@ function Head({
             title={said}
             className="min-w-0 truncate text-meta text-muted-foreground"
           >
-            {own?.node ?? said}
+            {own ? (
+              <>
+                {own.node}
+                {moved && ` · ${moved}`}
+              </>
+            ) : (
+              said
+            )}
           </div>
         )}
       </div>
@@ -307,6 +328,7 @@ function Crop({
   onWheel,
   layered = false,
   stateTag = null,
+  signs = [],
 }: {
   side: Side;
   height: number;
@@ -343,10 +365,18 @@ function Crop({
   layered?: boolean;
   /** A state the crop shows its element in, in words: the crop says it in its corner. */
   stateTag?: string | null;
+  /** The added or removed element and the neighbour it moved (`shiftSigns`). */
+  signs?: Sign[];
 }) {
   const own = useRef<HTMLDivElement | null>(null);
   const [at, setAt] = useState<Box | null>(null);
-  const marked = kids.length > 0 || holes.length > 0 || words.length > 0 || max > 0 || !!stateTag;
+  const marked =
+    kids.length > 0 ||
+    holes.length > 0 ||
+    words.length > 0 ||
+    signs.length > 0 ||
+    max > 0 ||
+    !!stateTag;
   const picked = kids.some((k) => k.on);
   useLayoutEffect(() => {
     if (!layered || !marked) return;
@@ -370,18 +400,29 @@ function Crop({
       }
     >
       {/* The other version's place is not the element: dimmed whole, its outline only says where. */}
-      {(holes.length > 0 || lack !== null) && (
-        <Dim side={side} height={height} holes={lack === null ? holes : []} />
-      )}
+      {lack !== null && <Dim side={side} height={height} holes={[]} />}
+      {/* The element (or the change picked in its rows) is not dimmed round: its place
+          is only marked out, unseen, for what measures the crop. */}
+      {lack === null &&
+        holes.map((b) => (
+          <span
+            key={`${b.x},${b.y},${b.w},${b.h}`}
+            aria-hidden
+            data-testid={`lens-hole:${side}`}
+            className="pointer-events-none absolute"
+            style={{ left: b.x, top: b.y, width: b.w, height: b.h }}
+          />
+        ))}
       {lack !== null &&
         holes.map((box) => (
           <span
             key={`${box.x},${box.y}`}
             data-testid={`lens-place:${side}`}
-            className="absolute rounded-sm border-2 border-dashed border-white outline-1 outline-black/60"
+            className={PLACE_OUTLINE}
             style={boxStyle(box)}
           />
         ))}
+      <Signs side={side} signs={signs} area={{ w: own.current?.clientWidth ?? 0, h: height }} />
       {stateTag && lack === null && (
         <span
           data-testid={`lens-state:${side}`}
@@ -660,7 +701,18 @@ function litKids(
  * the lens's own frame.
  */
 function cropMarks(
-  state: Pick<CompareState, "lensRects" | "lensKids" | "lensWords" | "lensSelf" | "highlight">,
+  state: Pick<
+    CompareState,
+    | "lensRects"
+    | "lensKids"
+    | "lensWords"
+    | "lensSelf"
+    | "lensShift"
+    | "lensOwn"
+    | "lensPlace"
+    | "highlight"
+  >,
+  kind: ElementEntry["kind"] | undefined,
   side: Side,
   ids: readonly string[],
   selected: string | null,
@@ -675,7 +727,7 @@ function cropMarks(
     page?: { w: number; h: number };
   },
   dims?: LensDims,
-): { kids: LitKid[]; holes: Box[]; words: Box[]; dims?: DimPlan } {
+): { kids: LitKid[]; holes: Box[]; words: Box[]; dims?: DimPlan; signs?: Sign[] } {
   const r = state.lensRects[side];
   if (!r) return { kids: [], holes: [], words: [] };
   const t = {
@@ -688,8 +740,9 @@ function cropMarks(
     side: slot.side,
     page: slot.page,
   };
-  const el = lensKidBox(t, r, { x: 0, y: 0, w: r.w, h: r.h });
+  const el = lensKidBox(t, r, ownIn(state, side, r));
   if (!state.highlight) return { kids: [], holes: [el], words: [] };
+  const signs = shiftSigns(state, side, kind, (rel) => lensKidBox(t, r, rel));
   // The changed words, placed as the changes inside are.
   const words = state.lensWords[side].map((w) => lensKidBox(t, r, w));
   const kids = litKids(state, side, ids, selected, t, r);
@@ -708,7 +761,67 @@ function cropMarks(
     holes: [lit ? pad(lit.box) : el],
     words,
     dims: dims?.plan(side, kids, t, r, selected),
+    signs,
   };
+}
+
+/** The place an element has in the version without it: dashed, on the crop and on the picture alike. */
+const PLACE_OUTLINE =
+  "absolute rounded-sm border-2 border-dashed border-white outline-1 outline-black/60";
+
+const SIGN_RING = {
+  added: "ring-2 ring-kind-added",
+  removed: "ring-2 ring-kind-removed",
+  moved: "ring-2 ring-kind-moved",
+} as const;
+const SIGN_FILL = {
+  added: "bg-kind-added",
+  removed: "bg-kind-removed",
+  moved: "bg-kind-moved",
+} as const;
+/** The frames and words of `signs` in `area` (`signTags`). */
+function Signs({
+  side,
+  signs,
+  area,
+}: {
+  side: Side;
+  signs: readonly Sign[];
+  area: { w: number; h: number };
+}) {
+  const tags = signTags(signs, area);
+  return signs.map((s) => {
+    const tag = tags.get(s.key);
+    return (
+      <Fragment key={s.key}>
+        {!s.bare && (
+          <span
+            data-testid={`lens-sign:${side}:${s.key}`}
+            className={cn("absolute rounded-sm", SIGN_RING[s.tone])}
+            style={boxStyle(s.box)}
+          />
+        )}
+        {tag && (
+          <span
+            data-testid={`lens-sign-tag:${side}:${s.key}`}
+            className={cn(
+              "absolute -translate-x-1/2 truncate rounded-md px-1.5 text-meta font-medium text-kind-glyph",
+              SIGN_FILL[s.tone],
+            )}
+            style={{
+              left: tag.x + tag.w / 2,
+              top: tag.y,
+              maxWidth: tag.w,
+              height: tag.h,
+              lineHeight: `${tag.h}px`,
+            }}
+          >
+            {s.tag}
+          </span>
+        )}
+      </Fragment>
+    );
+  });
 }
 
 /** How far the light round a picked change reaches past it, screen px — its ring and a little air. */
@@ -927,14 +1040,28 @@ export function LensBand() {
     width: number;
     high: number;
     crop: number;
+    fixed: number;
   } | null>(null);
   useLayoutEffect(() => {
-    const b = band.current?.getBoundingClientRect();
+    const el = band.current;
+    const b = el?.getBoundingClientRect();
     const s = screenBox(slots.current[swipe ? "swipe" : (over ?? "base")]);
-    if (!b || !s) return;
-    const next = { head: s.y - b.top, width: s.w, high: b.height, crop: s.h };
+    if (!el || !b || !s) return;
+    // What the band holds that does not give way: all but the lists that fill what is left (`flex-1`), its gaps and padding.
+    const kids = Array.from(el.children) as HTMLElement[];
+    const css = getComputedStyle(el);
+    const gap = Number.parseFloat(css.rowGap) || 0;
+    const shown = kids.filter((k) => k.offsetParent !== null || k.offsetHeight > 0);
+    const fixed =
+      shown.reduce((h, k) => h + (k.classList.contains("flex-1") ? 0 : k.offsetHeight), 0) +
+      gap * Math.max(0, shown.length - 1) +
+      (Number.parseFloat(css.paddingTop) || 0) +
+      (Number.parseFloat(css.paddingBottom) || 0);
+    const next = { head: s.y - b.top, width: s.w, high: b.height, crop: s.h, fixed };
     const same = (x: typeof next) =>
-      (["head", "width", "high", "crop"] as const).every((k) => Math.abs(x[k] - next[k]) < 0.5);
+      (["head", "width", "high", "crop", "fixed"] as const).every(
+        (k) => Math.abs(x[k] - next[k]) < 0.5,
+      );
     setMeasure((m) => (m && same(m) ? m : next));
   });
   const roomTop = lensRoomTop(state);
@@ -944,6 +1071,7 @@ export function LensBand() {
     view.band === null
       ? null
       : Math.min(size.h - Math.min(size.h, LENS_MIN_BAND), Math.max(roomTop, size.h - view.band));
+  const count = state.mode === "split" ? 2 : 1;
   const [column] = lensColumns(size, axis);
   const width = column?.width ?? 0;
   const crops = { zoom: view.zoom, width, room, span, side: sideRoom };
@@ -959,21 +1087,23 @@ export function LensBand() {
   // round it shows on the canvas — a small one's crop no longer takes the rest of the canvas.
   const both = fit;
   const cropOf = (side: Side) => (stacked ? crop([state.lensRects[side]]) : both);
-  const cut = { mode: state.mode, top: state.top, axis: split, layout };
   const pageOf = useMemo(() => ({ w: page.w, h: page.h }), [page.w, page.h]);
-  const top =
-    hand ??
-    lensBandTop(
-      size,
-      cut,
-      state.lensRects,
-      measure ? { ...crops, ...measure, crop: swipe ? both : cropOf(over ?? "base") } : undefined,
-    );
+  // Under the site's window, or over its lower part when there is no room there: always at the stage's foot, as tall as
+  // its head, its crops and a little of what follows them need — at least `LENS_UNDER_MIN`.
+  const crops2 = swipe ? both : stacked ? cropOf("base") + GAP + cropOf("branch") : both;
+  // As much as what does not give way needs, and a few rows of the list; before it is measured — its head and crops.
+  const need = measure
+    ? Math.max(measure.fixed + LENS_ROWS, measure.head + crops2 + LENS_TAIL)
+    : LENS_HEAD + crops2 + LENS_TAIL;
+  const top = hand ?? lensUnderTop(size, layout, count, roomTop, need);
+  const snaps = useSnaps();
+  // A version whose page could not be drawn as a picture: the page above the element shows at the crop's scale, as before.
+  const unpictured = useRef(snaps);
+  unpictured.current = snaps;
   const slotWidth = measure?.width ?? width;
   const scrolling = useLensScroll(state, view, slotWidth, cropOf, room, sideRoom);
   // Where each version goes: its slot (the swipe — its share of the one frame); the page above the element too, for
   // the versions over the band — from the room's top (in split view, under the labels).
-  const frameH = page.h;
   const { lensRects } = state;
   useEffect(() => {
     setLensTargets((side) => {
@@ -1009,23 +1139,16 @@ export function LensBand() {
         page: pageOf,
       };
       const r = lensRects[side];
-      if (!stage || !own || !r) return target;
-      // The page goes on over the band and under it only where it fills that room: an iframe shows its window alone, and
-      // a piece of a page hanging in the empty canvas reads as a breakage.
+      if (!stage || !own || !r || unpictured.current[side] !== "failed") return target;
+      // No picture of this version's page (lens-snap.ts): its page goes on over the band at the crop's scale, only where it
+      // fills that room — a piece of a page hanging in the empty canvas reads as a breakage.
       const p = lensPlace(target, r);
-      const foot = stage.y + stage.h;
       const from = stage.y + roomTop;
       const up = (side === over || side === alsoOver) && p.top <= from + 0.5;
-      const down =
-        stacked && side !== over && p.k <= PAGE_NEAR && p.top + frameH * p.k >= foot - 0.5;
-      return {
-        ...target,
-        ...(up ? { above: { from, to: own.top } } : {}),
-        ...(down ? { below: { from: own.bottom, to: foot } } : {}),
-      };
+      return { ...target, ...(up ? { above: { from, to: own.top } } : {}) };
     });
     return () => setLensTargets(null);
-  }, [pageOf, roomTop, over, alsoOver, stacked, frameH, lensRects, slots, room, span, sideRoom]);
+  }, [pageOf, roomTop, over, alsoOver, lensRects, slots, room, span, sideRoom]);
 
   if (!entry) return null;
   const segments = (
@@ -1060,21 +1183,11 @@ export function LensBand() {
     side: sideRoom,
     page: pageOf,
   });
-  const marksOf = (side: Side) => cropMarks(state, side, numbered, view.row, slotOf(side), dims);
+  const marksOf = (side: Side) =>
+    cropMarks(state, entry?.kind, side, numbered, view.row, slotOf(side), dims);
   return (
     <>
-      <div
-        aria-hidden
-        className="pointer-events-none absolute inset-x-0 top-0 bg-scrim"
-        style={{ height: top, zIndex: OVER_FRAMES }}
-      />
-      {hand === null && (
-        <div
-          aria-hidden
-          className="pointer-events-none absolute inset-x-0 bottom-0 bg-scrim"
-          style={{ top: top + (measure?.high ?? 0), zIndex: OVER_FRAMES }}
-        />
-      )}
+      <PagePictures top={top} count={count} kind={entry?.kind} close={close} />
       <section
         ref={band}
         data-testid="lens:band"
@@ -1086,13 +1199,13 @@ export function LensBand() {
           top,
           left: GAP / 2,
           right: GAP / 2,
-          ...(hand === null ? { maxHeight: size.h - roomTop - GAP / 2 } : { bottom: GAP / 2 }),
-          padding: `${GAP + 2}px ${GAP / 2}px ${hand === null ? GAP + 2 : GAP / 2}px`,
+          bottom: GAP / 2,
+          padding: `${GAP + 2}px ${GAP / 2}px ${GAP / 2}px`,
         }}
       >
         <BandHandle
           stage={band.current?.parentElement}
-          height={hand === null ? (measure?.high ?? 0) : size.h - hand}
+          height={size.h - top}
           onSet={(band) => lensView.set({ band })}
         />
         <div className="px-1">
@@ -1127,7 +1240,7 @@ export function LensBand() {
                 height={cropOf(side)}
                 slot={at(side)}
                 absent={absentWord(entry, side, state.lensRects[side], undrawn[side])}
-                lack={state.lensPlace[side] ? lackWord(entry, side, false, true) : null}
+                lack={state.lensPlace[side] ? placeWord(entry, side, state.lensShift) : null}
                 stateTag={stateTag}
                 {...marksOf(side)}
                 scroll={view.scroll}
@@ -1164,6 +1277,244 @@ export function LensBand() {
       </section>
     </>
   );
+}
+
+/** How long the pictures of the pages are waited for before a version goes on without one (lens-snap.ts). */
+const SNAP_WAIT_MS = 1200;
+
+/**
+ * The lens under the site: above the band each version's page is a picture of its window (lens-snap.ts) where its
+ * frame stood, at the view's scale, dimmed, the place the lens shows ringed on it. A click, a wheel or a pinch on it brings the
+ * live page back — the lens closes, the person's own close; the gesture goes on in the live page. Asked again when the element
+ * moves or the scale changes; a version that gives none in time is drawn as before (its page at the crop's scale).
+ */
+function PagePictures({
+  top,
+  count,
+  kind,
+  close,
+}: {
+  top: number;
+  count: 1 | 2;
+  kind: ElementEntry["kind"] | undefined;
+  close: () => void;
+}) {
+  const { state, actions } = useCompare();
+  const layout = useViewLayout();
+  const snaps = useSnaps();
+  const sides: readonly Side[] = count === 2 ? SIDES : [state.top];
+  const cellOf = (n: number): 0 | 1 => (count === 2 && n > 0 ? 1 : 0);
+  const rects = drawnRects(state.lensRects).rects;
+  const k = layout.k;
+  // Each answer of the agents' (a new `lensRects`, even with the same boxes) may come after the page moved under the element —
+  // a dialog's checkbox stays put while the page behind it scrolls: the pictures are drawn again after every one.
+  const answered = state.lensRects;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a state shown in the lens changes the page under it
+  useEffect(() => {
+    if (!answered.base && !answered.branch) return;
+    let raf = requestAnimationFrame(() => {
+      raf = requestAnimationFrame(() => askSnaps(Math.min(2, k * window.devicePixelRatio)));
+    });
+    const late = window.setTimeout(lateSnaps, SNAP_WAIT_MS);
+    return () => {
+      cancelAnimationFrame(raf);
+      clearTimeout(late);
+    };
+  }, [answered, k, state.lensState]);
+  useEffect(() => dropSnaps, []);
+  // The element centred in what is left of each window above the band.
+  const room = {
+    base: lensRoomAbove(layout, cellOf(0), top),
+    branch: lensRoomAbove(layout, cellOf(count === 2 ? 1 : 0), top),
+  };
+  const roomKey = JSON.stringify(room);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the key stands for the room
+  useEffect(() => actions.setLensRoom(room), [roomKey, actions]);
+  useEffect(() => () => actions.setLensRoom({ base: null, branch: null }), [actions]);
+  const rooms = sides.map((side, n) => {
+    const c = layout.cells[cellOf(n)];
+    const f = layout.frames[cellOf(n)];
+    const r = rects[side];
+    return {
+      c,
+      f,
+      from: Math.max(c.top, f.top),
+      to: Math.min(top, c.top + c.h),
+      foot: f.top + layout.height * k,
+      element: r && { y: f.top + r.y * k, h: r.h * k },
+    };
+  });
+  const lifts = pictureLifts(rooms);
+  return (
+    <>
+      {sides.map((side, n) => {
+        const snap = snaps[side];
+        const box = rooms[n];
+        if (!snap || snap === "failed" || !box) return null;
+        const { c, f, from, to } = box;
+        const lift = lifts[n] ?? 0;
+        const r = rects[side];
+        const ring = ringOf(side, r, layout, f, to, lift);
+        const area = { w: c.w, h: Math.max(0, to - from) };
+        // Without the element: the place it has in the other version, outlined as in the crop.
+        const place =
+          state.highlight && r && state.lensPlace[side] && (kind === "added" || kind === "removed")
+            ? ownIn(state, side, r)
+            : null;
+        // The same signs as the crop's, on the picture.
+        const signs =
+          state.highlight && r
+            ? pictureSigns(
+                shiftSigns(state, side, kind, (rel) => ({
+                  x: f.left - c.left + (r.x + rel.x) * k,
+                  y: f.top - from - lift + (r.y + rel.y) * k,
+                  w: rel.w * k,
+                  h: rel.h * k,
+                })),
+              )
+            : [];
+        return (
+          <div
+            key={side}
+            aria-hidden
+            data-testid={`lens-picture:${side}`}
+            className="pointer-events-none absolute overflow-hidden"
+            style={{ left: c.left, top: from, width: area.w, height: area.h }}
+          >
+            <img
+              alt=""
+              src={snap.url}
+              className="absolute max-w-none"
+              style={{
+                left: f.left - c.left,
+                top: f.top - from - lift,
+                width: layout.width * k,
+                height: layout.height * k,
+              }}
+            />
+            <Spotlight
+              side={side}
+              to={ring ? { x: ring.x - c.left, y: ring.y - from, w: ring.w, h: ring.h } : null}
+              area={area}
+            />
+            {r && place && (
+              <span
+                data-testid={`lens-picture-place:${side}`}
+                className={PLACE_OUTLINE}
+                style={{
+                  left: f.left - c.left + (r.x + place.x) * k,
+                  top: f.top - from - lift + (r.y + place.y) * k,
+                  width: place.w * k,
+                  height: place.h * k,
+                  zIndex: OVER_FRAMES + 1,
+                }}
+              />
+            )}
+            {signs.length > 0 && (
+              <div className="absolute inset-0" style={{ zIndex: OVER_FRAMES + 1 }}>
+                <Signs side={side} signs={signs} area={area} />
+              </div>
+            )}
+          </div>
+        );
+      })}
+      {/* No picture yet on either side: the room above the band dimmed whole. */}
+      {!sides.some((side) => {
+        const snap = snaps[side];
+        return !!snap && snap !== "failed";
+      }) && (
+        <div
+          aria-hidden
+          className="pointer-events-none absolute inset-x-0 top-0 bg-scrim"
+          style={{ height: top, zIndex: OVER_FRAMES }}
+        />
+      )}
+      <button
+        type="button"
+        data-testid="lens:picture"
+        title={LENS_WORDS.picture}
+        aria-label={LENS_WORDS.picture}
+        className="group absolute inset-x-0 top-0 cursor-pointer"
+        style={{ height: top, zIndex: OVER_FRAMES + 2 }}
+        onPointerDown={(e) => {
+          e.preventDefault();
+          close();
+        }}
+        onWheel={close}
+      >
+        <span className="pointer-events-none absolute top-2 left-1/2 -translate-x-1/2 rounded-full bg-pane/90 px-2.5 py-0.5 text-meta text-muted-foreground opacity-0 shadow-lift transition-opacity group-hover:opacity-100">
+          {LENS_WORDS.picture}
+        </span>
+      </button>
+    </>
+  );
+}
+
+/**
+ * The picture of a page dimmed round the place the lens shows, ringed in the version's colour. The dim closes in (450 ms) from
+ * the picture's edges onto the place as the lens opens (the moving edge draws the eye to where the lens cut); a new
+ * place — from where it was; with reduced motion asked for, it stands there at once. No place — the picture dimmed whole.
+ */
+function Spotlight({
+  side,
+  to,
+  area,
+}: {
+  side: Side;
+  to: { x: number; y: number; w: number; h: number } | null;
+  area: { w: number; h: number };
+}) {
+  const whole = { x: 0, y: 0, w: area.w, h: area.h };
+  const [at, setAt] = useState(whole);
+  const key = to
+    ? `${Math.round(to.x)},${Math.round(to.y)},${Math.round(to.w)},${Math.round(to.h)}`
+    : "";
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the key stands for the place
+  useLayoutEffect(() => {
+    if (!to) return;
+    const raf = requestAnimationFrame(() => setAt(to));
+    return () => cancelAnimationFrame(raf);
+  }, [key]);
+  if (!to) return <div aria-hidden className="absolute inset-0 bg-scrim" />;
+  return (
+    <div
+      data-testid={`lens-place:${side}`}
+      className={cn(
+        "absolute rounded-sm transition-[left,top,width,height] duration-[450ms] ease-out motion-reduce:transition-none",
+        SIDE_RING[side],
+      )}
+      style={{
+        left: at.x,
+        top: at.y,
+        width: at.w,
+        height: at.h,
+        boxShadow: "0 0 0 100vmax var(--scrim)",
+        zIndex: OVER_FRAMES,
+      }}
+    />
+  );
+}
+
+/**
+ * The place the lens shows, on the picture of the page (stage px): its slot mapped back through the crop's scale into the
+ * window, and the window drawn at the view's scale; none — no slot or no element.
+ */
+function ringOf(
+  side: Side,
+  r: Rect | null,
+  l: { k: number },
+  f: { left: number; top: number },
+  top: number,
+  lift: number,
+): { x: number; y: number; w: number; h: number } | null {
+  const t = lensTarget(side);
+  if (!t || !r) return null;
+  const p = lensPlace(t, r);
+  const x = f.left + ((t.slot.x - p.left) / p.k) * l.k;
+  const y = f.top - lift + ((t.slot.y - p.top) / p.k) * l.k;
+  const w = (t.slot.w / p.k) * l.k;
+  const h = Math.min((t.slot.h / p.k) * l.k, top - y - 2);
+  return w > 1 && h > 1 ? { x, y, w, h } : null;
 }
 
 /** A group's frames on a wide window — Esc closes it as it does the lens (no live version in it). */
@@ -1258,6 +1609,7 @@ export function Lens() {
   const marksOf = (side: Side, h: number) =>
     cropMarks(
       state,
+      entry?.kind,
       side,
       numbered,
       view.row,
@@ -1326,7 +1678,7 @@ export function Lens() {
                       height={crop([state.lensRects.base, state.lensRects.branch])}
                       slot={at(side)}
                       absent={absentWord(entry, side, state.lensRects[side], undrawn[side])}
-                      lack={state.lensPlace[side] ? lackWord(entry, side, false, true) : null}
+                      lack={state.lensPlace[side] ? placeWord(entry, side, state.lensShift) : null}
                       stateTag={stateTag}
                       {...marksOf(side, crop([state.lensRects.base, state.lensRects.branch]))}
                       scroll={view.scroll}
@@ -1347,7 +1699,7 @@ export function Lens() {
                       height={crop([state.lensRects[side]])}
                       slot={at(side)}
                       absent={absentWord(entry, side, state.lensRects[side], undrawn[side])}
-                      lack={state.lensPlace[side] ? lackWord(entry, side, false, true) : null}
+                      lack={state.lensPlace[side] ? placeWord(entry, side, state.lensShift) : null}
                       stateTag={stateTag}
                       {...marksOf(side, crop([state.lensRects[side]]))}
                       scroll={view.scroll}

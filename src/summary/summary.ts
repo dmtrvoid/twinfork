@@ -12,9 +12,10 @@ import {
   isOffPage,
   withoutQuery,
 } from "../compare/list.js";
+import { countsItem, rootsOf } from "../review/counting.js";
 import { CHANGED_WORD } from "../review/signature.js";
 import { fileWaits, isEntry } from "../review/subject.js";
-import { verdictOf } from "../review/thread.js";
+import { roundOf, verdictOf } from "../review/thread.js";
 import type { ReviewFile } from "../review/types.js";
 import { MARK_WORD } from "../text/review-words.js";
 
@@ -67,8 +68,11 @@ function build(intent: string | null, review: ReviewFile): { text: string; items
   const written = intent?.trim();
   const head = `Intent: ${written ? cut(written, MAX_INTENT) : "not described"}`;
   const items: Array<{ line: string; accepted: boolean }> = [];
+  const roots = rootsOf(review.items, roundOf(review));
   for (const i of review.items) {
     const s = i.subject;
+    // In a review made of the branch's edits a difference is told by its edit; the files are nothing apart.
+    if (roots.byEdit && s.kind !== "edit" && !countsItem(i, roots)) continue;
     const state = verdictOf(i);
     const verdict = {
       unseen: MARK_WORD.unseen,
@@ -81,6 +85,8 @@ function build(intent: string | null, review: ReviewFile): { text: string; items
       items.push({ line: cut(line, MAX_LINE), accepted: state === "accepted" });
     // A task is what the person asked for, not a difference: the summary sums up differences.
     if (!isEntry(s)) {
+      if (s.kind === "edit" && countsItem(i, roots))
+        add(`- change: ${s.label}${s.detail ? ` (${s.detail})` : ""} — ${verdict}`);
       if (s.kind === "file" && fileWaits(s)) {
         add(`- file ${s.path} (${s.detail}) changed, not visible on pages — ${verdict}`);
       }

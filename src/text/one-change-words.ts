@@ -1,12 +1,7 @@
-// The words of an item that is one change in the code on several pages. «Accept on all N pages» and «differs by
-// page» are the item's own; «Seen on» is the data card's (`SEEN_ON`, data-words.ts).
+// The words of an item that is one change in the code on several pages. «differs by page» is the item's own; «Seen on» is
+// the data card's (`SEEN_ON`, data-words.ts). The accept is one «✓ Accept» whatever the pages: the edit is the key, not a page.
 
 export const ONE_CHANGE = {
-  /**
-   * The primary button of an item on N ≥ 2 pages: one action accepts the change on every page — the panel's, and the
-   * site's callout (the focus message carries N, the agent writes this word).
-   */
-  acceptAll: (n: number) => `✓ Accept on all ${n} pages`,
   /** The tail of the line under the title: one change in the code, another result on another page. */
   differs: "differs by page",
   /** The property of the selected item: the line of code that draws its element. */

@@ -32,15 +32,17 @@ import {
   unknownLegLine,
   verdictWord,
 } from "../text/data-words.js";
+import { EDIT_WORDS } from "../text/edit-words.js";
 import { clip, counted } from "../text/labels.js";
 import { NO_CHANGE } from "../text/no-change-words.js";
 import { ONE_CHANGE } from "../text/one-change-words.js";
-import { TASK_CHECK, TASK_TOOL } from "../text/review-words.js";
-import { FAMILY, type SubjectFamily } from "./counting.js";
+import { FILE_CARD, TASK_CHECK, TASK_TOOL } from "../text/review-words.js";
+import { UNSHOWN } from "../text/unshown-words.js";
+import { FAMILY, type SubjectFamily } from "./kinds.js";
 import { code, indent } from "./markdown.js";
 import { codeLabel, DATA_PACKAGE_NOTE, LINE } from "./package.js";
 import { resultOf } from "./signature.js";
-import type { EffectRef, Subject, TaskSubject } from "./types.js";
+import type { EditSubject, EffectRef, Subject, TaskSubject } from "./types.js";
 
 /** The families of subjects: what they have in common is what the description says alike. */
 export type { SubjectFamily };
@@ -70,7 +72,9 @@ const OFF_PAGE_GROUP = { api: "API", schema: "Database" } as const;
  * asked for, not what changed) are review items the list neither shows nor syncs.
  */
 export const isEntry = (subject: Subject): subject is Entry =>
-  subject.kind !== "file" && subject.kind !== "task";
+  subject.kind !== "file" && subject.kind !== "task" && subject.kind !== "edit";
+
+export const isEdit = (subject: Subject): subject is EditSubject => subject.kind === "edit";
 
 export const isTask = (subject: Subject): subject is TaskSubject => subject.kind === "task";
 
@@ -111,6 +115,8 @@ export interface SubjectContext {
   /** The changed files of the branch the item's page loaded (`ReviewItem.files`). */
   files?: string[];
   scenario?: ScenarioOf;
+  /** Of an edit: the differences that come from it (`EditSubject.shown`, `answered`), as the review has them. */
+  evidence?: readonly Entry[];
 }
 
 export interface SubjectDescription {
@@ -148,6 +154,12 @@ function sendsOf(subject: Subject, files: string[]): Piece[] {
   if (subject.kind === "data") return [DATA_PACKAGE_NOTE];
   if (subject.kind === "task") {
     return ["The agent gets: the task, its element and page ", { mono: subject.page.path }, "."];
+  }
+  if (subject.kind === "edit") {
+    const seen = subject.shown.length
+      ? ` and what it showed on screen (${counted(subject.shown.length, "place", "places")})`
+      : "";
+    return [`The agent gets: this change, its lines in the code${seen}.`];
   }
   if (subject.kind === "no-change") {
     return [
@@ -230,11 +242,15 @@ function dataLines(root: DataRoot): string[] {
     unknown && root.writtenIn
       ? `- ${LINE.task}: ${oneVersionTask(root.noEvidence ?? "", root.writtenIn.side === "base" ? "branch" : "base", rest)}`
       : unknown
-        ? `- ${LINE.task}: Twinfork did not see what the server sent (${root.noEvidence ?? "see above"}) — check both frontend and server; ${rest}`
+        ? `- ${LINE.task}: ${unseenServer(root)}; ${rest}`
         : `- ${LINE.task}: read the code at the ${ROLE_WORD.root} and ${rest}`,
   );
   return lines;
 }
+
+/** Why a root is unknown, as the agent is told to look. */
+const unseenServer = (root: DataRoot): string =>
+  `Twinfork did not see what the server sent (${root.noEvidence ?? "see above"}) — check both frontend and server`;
 
 /**
  * A data file's root for the agent — the file, which of its keys move how many values, the values that moved with it.
@@ -350,8 +366,61 @@ function testLines(s: BaseTestEntry): string[] {
   return out;
 }
 
+/**
+ * An edit for the agent: what kind of change it is, its lines, and every difference it was seen by — a number that moved
+ * with the whole of its way, as when that difference was an item of its own.
+ */
+function editLines(
+  s: EditSubject,
+  all: readonly Entry[],
+  scenario: ScenarioOf | undefined,
+): string[] {
+  const answered = new Set(s.answered?.map((a) => a.uid));
+  const evidence = all.filter((e) => !answered.has(e.uid));
+  const at = (p: EditSubject["parts"][number]): string => {
+    const [a, b] = p.end >= p.start ? [p.start, p.end] : [p.start, p.start];
+    const where = b > a ? `lines ${a}–${b}` : `line ${a}`;
+    return `${code(p.file)} ${p.end >= p.start ? where : `${where} (removed)`}`;
+  };
+  const out = [`- What changed: ${s.detail}`, `- ${LINE.code}: ${s.parts.map(at).join(", ")}`];
+  if (s.tier === "nothing") out.push(`- ${EDIT_WORDS.nothingForAgent}`);
+  for (const n of s.notes ?? []) if (n.reads) out.push(`- ${UNSHOWN.stillRead(n.reads)}`);
+  for (const c of s.checks ?? [])
+    out.push(`- ${EDIT_WORDS.checkForAgent(code(NO_CHANGE.file(c)))}`);
+  for (const r of s.rows ?? []) out.push(`- ${code(r.file)} ${FILE_CARD.changesRows(r.counts)}`);
+  const told = (e: Entry, under: string) => {
+    out.push(`${under}- ${e.label}`);
+    // What to do is the person's word on the edit; where nobody looked is told all the same.
+    for (const l of lines(e, scenario))
+      if (!l.startsWith(`- ${LINE.task}:`)) out.push(`${under}  ${l}`);
+  };
+  for (const e of all) if (answered.has(e.uid)) told(e, "");
+  if (!evidence.length) {
+    const pages = (s.looked ?? []).map(code);
+    const opened = pages.length ? ` ${EDIT_WORDS.openedOn(pages)}` : "";
+    if (s.led?.how === "ran") return [...out, `- ${EDIT_WORDS.ranForAgent}`];
+    if (s.alone || s.led) return [...out, `- ${EDIT_WORDS.newInBranchForAgent}`];
+    if (s.drawn) return [...out, `- ${EDIT_WORDS.drawnSame}${opened}`];
+    if (s.been) return [...out, `- ${EDIT_WORDS.shownBefore}`];
+    if (s.unread?.length) return [...out, `- ${EDIT_WORDS.unread(s.unread.map(code))}`];
+    return [...out, `- ${pages.length ? EDIT_WORDS.notThere(pages) : EDIT_WORDS.notShown}`];
+  }
+  out.push(`- On screen (${evidence.length}):`);
+  for (const e of evidence) {
+    told(e, "  ");
+    if (e.kind === "data" && e.root.verdict === "unknown")
+      out.push(`    - ${unseenServer(e.root)}`);
+  }
+  return out;
+}
+
 /** Where an item is and what changed in it, as «- …» lines. */
-function lines(subject: Subject, scenario: ScenarioOf | undefined): string[] {
+function lines(
+  subject: Subject,
+  scenario: ScenarioOf | undefined,
+  evidence: readonly Entry[] = [],
+): string[] {
+  if (subject.kind === "edit") return editLines(subject, evidence, scenario);
   if (subject.kind === "file") {
     return [`- File: ${code(subject.path)} (+${subject.added} −${subject.removed})`];
   }
@@ -414,6 +483,7 @@ function acceptedLine(s: Subject): string {
     const first = s.root.values[0];
     return `- ${s.label} on ${code(s.page)} — ${verdictWord(s.root.verdict, !!probableCaveat(s.root))}${first ? `: ${pairText(first)}` : ""}`;
   }
+  if (s.kind === "edit") return `- ${s.label}${s.detail ? ` — ${s.detail}` : ""}`;
   if (s.kind === "task") return `- Task on ${s.label}, ${code(s.page.path)} — ${s.detail}`;
   // An element over pages — the page it names with its result, how many more, and that they differ.
   const pages = isElement(s) ? pagesOf(s) : [];
@@ -432,6 +502,7 @@ function acceptedAs(s: Subject): string {
     const v = s.root.values[0];
     return v ? `${v.base} → ${v.branch}` : s.label;
   }
+  if (s.kind === "edit") return s.label;
   // An element over pages — the result of the page it names, then the pages.
   const e = isEntry(s) && isElement(s) ? s : null;
   const own = e && namedPage(e);
@@ -464,6 +535,11 @@ function headOf(subject: Subject): Head {
     where,
   });
   if (subject.kind === "file") return flat(subject.path);
+  if (subject.kind === "edit") {
+    const { was, text } = subject.title;
+    const head = flat(subject.everywhere ? "" : subject.places.join(", "));
+    return was === undefined ? head : { ...head, change: { before: was, after: text } };
+  }
   if (isTask(subject)) {
     // «/expenses in web»; without an app the path stands for any web app.
     const { app, path } = subject.page;
@@ -522,7 +598,7 @@ export function describeSubject(subject: Subject, ctx: SubjectContext = {}): Sub
       return sendsOf(subject, ctx.files ?? []);
     },
     get lines() {
-      return lines(subject, ctx.scenario);
+      return lines(subject, ctx.scenario, ctx.evidence);
     },
     get accepted() {
       return acceptedLine(subject);

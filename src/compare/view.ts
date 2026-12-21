@@ -36,10 +36,17 @@ export interface PairView {
   /** Start routes from config.yml. */
   routes: string[];
   /** The test user from config.yml and whether the versions are signed in with it; null — none. */
-  login: { user: string; on: boolean } | null;
+  login: { user: string; on: boolean; path?: string } | null;
   sides: Record<Side, SideView>;
   /** The pair's proxies tell the requests of base's second open from the page's (`LOOK_HEADER`); absent — no. */
   secondLook?: true;
+}
+
+/** The search ports of a web service (ProxyRegistry.searchView): both versions again, for pages nobody sees. */
+export interface SearchApp {
+  service: string;
+  base: string;
+  branch: string;
 }
 
 /** A probe port of the pair — the branch's web service again, its changed data files answered moved. */

@@ -200,7 +200,7 @@ function Chip({
       className="inline-flex h-4.5 max-w-full min-w-0 items-center gap-1.25 rounded-sm bg-sunk pr-2 pl-1 text-meta ring-1 ring-border ring-inset"
       data-testid="composer-chip"
     >
-      {subject.kind === "file" ? null : subject.kind === "task" ? (
+      {subject.kind === "file" || subject.kind === "edit" ? null : subject.kind === "task" ? (
         <ItemTile task />
       ) : (
         <ItemTile kind={subject.kind} />

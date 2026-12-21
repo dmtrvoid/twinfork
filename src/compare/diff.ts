@@ -888,17 +888,30 @@ function stayingWords(B: Tree, b: number, m: Matching): string {
   return x ? x.text || (x.label as string) : "";
 }
 
-/** Meaningful elements of a block, not counting the head's own caption (label[for] etc.). */
-function blockSize(t: Tree, root: number, head: SnapNode): number {
+/**
+ * Meaningful elements of a block, not counting the head's own caption (label[for] etc.) nor a picture without a name
+ * inside a link or a button: the icon is a part of its control, not a second element («Button “Learn” and 1 more» was
+ * one tab with its icon, 2026-12-19). `all` — with the icons, as they were counted before.
+ */
+function blockSize(t: Tree, root: number, head: SnapNode): { n: number; all: number } {
   let n = 0;
-  const walk = (i: number) => {
+  let all = 0;
+  const walk = (i: number, inControl: boolean) => {
     const x = node(t, i);
-    if (x.meaningful && !(x !== head && head.label && x.text === head.label)) n++;
-    for (const k of t.kids[i] ?? []) walk(k);
+    const icon = inControl && (x.tag === "svg" || x.tag === "img") && !x.label && !x.testid;
+    if (x.meaningful && !(x !== head && head.label && x.text === head.label)) {
+      all++;
+      if (!icon) n++;
+    }
+    for (const k of t.kids[i] ?? []) walk(k, inControl || CARRIERS.has(x.role ?? ""));
   };
-  walk(root);
-  return Math.max(1, n);
+  walk(root, false);
+  return { n: Math.max(1, n), all: Math.max(1, all) };
 }
+
+/** The name of a block of `n` elements by its head's. */
+const sizedLabel = (label: string, n: number): string =>
+  n > 1 ? `${label} and ${n - 1} more` : label;
 
 /** Nothing to show yet: a snapshot is missing, or a version is still signing in. */
 export function emptyDiff(base?: Snapshot | null, branch?: Snapshot | null): PageDiff {
@@ -1203,18 +1216,22 @@ export function diffSnapshots(
   };
   for (const r of blocks(B, m.r2b, A)) {
     const head = headOf(B, r);
-    const n = blockSize(B, r, head);
+    const { n, all } = blockSize(B, r, head);
     const became = n === 1 ? becameOf(B, head, m.r2b, A) : null;
-    drafts.push({
-      id: uid(`added:${nodeKey(head)}`),
-      kind: "added",
-      label: n > 1 ? `${labelIn(B, head)} and ${n - 1} more` : labelIn(B, head),
+    const words = (size: number) => ({
+      label: sizedLabel(labelIn(B, head), size),
       detail:
-        n > 1
-          ? `block · ${n} ${plural(n, "element", "elements")}`
+        size > 1
+          ? `block · ${size} ${plural(size, "element", "elements")}`
           : became
             ? becameDetail([became], "branch")
             : "",
+    });
+    drafts.push({
+      id: uid(`added:${nodeKey(head)}`),
+      kind: "added",
+      ...words(n),
+      ...(all > n ? { signedAs: words(all) } : {}),
       ...(became ? { became } : {}),
       key: nodeKey(head),
       area: node(B, r).area,
@@ -1228,13 +1245,17 @@ export function diffSnapshots(
   }
   for (const r of blocks(A, m.b2r, B)) {
     const head = headOf(A, r);
-    const n = blockSize(A, r, head);
+    const { n, all } = blockSize(A, r, head);
     const becameBack = n === 1 ? becameOf(A, head, m.b2r, B) : null;
+    const label = labelIn(A, head);
     drafts.push({
       id: uid(`removed:${nodeKey(head)}`),
       kind: "removed",
-      label: n > 1 ? `${labelIn(A, head)} and ${n - 1} more` : labelIn(A, head),
+      label: sizedLabel(label, n),
       detail: becameBack ? becameDetail([becameBack], "base") : "visible on base",
+      ...(all > n
+        ? { signedAs: { label: sizedLabel(label, all), detail: "visible on base" } }
+        : {}),
       ...(becameBack ? { became: becameBack } : {}),
       key: nodeKey(head),
       area: node(A, r).area,
@@ -1271,7 +1292,11 @@ export function diffSnapshots(
       : "normal";
 
   const truncated = cutOf(base.truncated, branch.truncated);
-  const uncompared = mostUncompared(base.uncompared, branch.uncompared);
+  const same = pairs.filter(([a, b]) => {
+    const drawing = base.nodes[a]?.drawing;
+    return drawing !== undefined && drawing === branch.nodes[b]?.drawing;
+  }).length;
+  const uncompared = mostUncompared(base.uncompared, branch.uncompared, same);
   return {
     state,
     matchRate,
@@ -1320,12 +1345,20 @@ function cutOf(a?: Truncated, b?: Truncated): Truncated | undefined {
   return { nodes: Math.min(a.nodes, b.nodes), of: Math.max(a.of, b.of) };
 }
 
-/** What either version does not compare: the larger count of each kind. */
-function mostUncompared(a?: Uncompared, b?: Uncompared): Uncompared | undefined {
-  if (!a || !b) return a ?? b;
-  const out = { ...a };
-  for (const k of Object.keys(b) as Array<keyof Uncompared>) out[k] = Math.max(a[k], b[k]);
-  return out;
+/**
+ * What either version does not compare: the larger count of each kind. `same` — svgs with words the two draw alike: those are
+ * compared. undefined — nothing is left.
+ */
+function mostUncompared(
+  a: Uncompared | undefined,
+  b: Uncompared | undefined,
+  same: number,
+): Uncompared | undefined {
+  const out = { closed: 0, frames: 0, canvases: 0, svgText: 0, ...(a ?? b) };
+  if (a && b)
+    for (const k of Object.keys(b) as Array<keyof Uncompared>) out[k] = Math.max(a[k], b[k]);
+  out.svgText -= same;
+  return Object.values(out).some((n) => n > 0) ? out : undefined;
 }
 
 /**
@@ -1483,11 +1516,18 @@ function foldReworked(drafts: Draft[], A: Tree, B: Tree, m: Matching): Draft[] {
  */
 function foldLines(list: readonly Draft[], count: number): ExplainLine[] | null {
   if (list.some((d) => !d.explain?.length)) return null;
-  return groupLines(list.map((d) => d.explain ?? [])).map(({ sign, text, shape, of }) => ({
-    sign,
-    text: of < list.length ? `${text}${EXPLAIN.inOf(of, count)}` : text,
-    shape,
-  }));
+  return groupLines(list.map((d) => d.explain ?? [])).map(
+    ({ sign, text, shape, of, about, split, pair }) => ({
+      sign,
+      text: of < list.length ? `${text}${EXPLAIN.inOf(of, count)}` : text,
+      shape,
+      of,
+      ...(about ? { about } : {}),
+      // The elements past the first are not on the line: their indexes say nothing here.
+      ...(split ? { split: split.map(({ at: _, ...s }) => s) } : {}),
+      ...(pair ? { pair: pair.map(({ at: _, ...s }) => s) } : {}),
+    }),
+  );
 }
 
 /** What came into the folded reworked rows from `from` on (branch) or left them (base): their children and their folds'. */
@@ -1601,17 +1641,22 @@ function foldRepeats(drafts: Draft[], A: Tree, B: Tree): Draft[] {
     const differ = new Set(each.map((c) => JSON.stringify(c))).size > 1;
     const fills = reworked ? foldFills(list, 1) : null;
     // Headers that all turned into links are said by their words, not as «Link · same in all».
+    const inRows = sameText ? "same in all" : "one in each row";
     const became = list.every((d) => d.became) ? list.map((d) => d.became as Became) : null;
     const detail = became
       ? becameDetail(became, first.kind === "removed" ? "base" : "branch")
       : first.kind === "added" || first.kind === "removed"
-        ? sameText
-          ? "same in all"
-          : "one in each row"
+        ? inRows
         : first.detail;
+    // The words the fold had while its icons were counted (`signedAs`): none of its elements was then «became».
+    const before = first.signedAs && {
+      label: sameText ? first.signedAs.label : foldName(list, x, word),
+      detail: inRows,
+    };
     return {
       ...first,
       label,
+      ...(before ? { signedAs: before } : {}),
       id: first.repeat ? first.id : `${first.id}×`,
       ...(lines ? { detail: explainDetail(lines), explain: lines } : { detail }),
       repeat: { ...repeat, ...(fills ? { fills } : {}), ...(differ ? { changes: each } : {}) },

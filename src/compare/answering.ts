@@ -72,6 +72,8 @@ export type AnsweringEvent =
   | { type: "pair"; up: boolean; sha: string; down?: PairDown }
   /** The frames load anew from a view of this branch commit (a view is given only for a ready pair). */
   | { type: "frames"; sha: string }
+  /** The frames load anew by the screen's own word («Start over»), whatever the pair is at. */
+  | { type: "again"; sha: string }
   /** A new document in a frame said hello. */
   | { type: "hello"; side: Side }
   /** The proxy's own error page in a frame: the version's server did not answer. */
@@ -116,6 +118,12 @@ export function answering(a: Answering, e: AnsweringEvent): Answering {
         hello: { base: false, branch: false },
         docs: NO_DOCS,
       };
+    case "again": {
+      // Loaded while the versions restart, they are of no version: they load once more when the pair is up.
+      const { pair } = a;
+      const frames = { sha: e.sha, gone: !pair.up };
+      return { pair, frames, hello: { base: false, branch: false }, docs: NO_DOCS };
+    }
     case "hello":
       return a.frames
         ? {

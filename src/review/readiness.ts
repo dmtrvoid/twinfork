@@ -6,12 +6,20 @@
 import { HOLD_WORDS } from "../text/hold-words.js";
 import { isBlind, withoutViewingOf } from "./by-eye.js";
 import { roundChecked } from "./checked.js";
-import { fileWaitOf, leftWithoutVerdict, noFileWaits, partPagesOf, rootsOf } from "./counting.js";
+import {
+  fileWaitOf,
+  leftWithoutVerdict,
+  noFileWaits,
+  partPagesOf,
+  rootsOf,
+  waitingIn,
+} from "./counting.js";
 import { countDecisions, entriesOf, type HeldItem, stepCausesOf } from "./decisions.js";
 import {
   counts,
   isQuestion,
   liveNotes,
+  objectionsByEdit,
   openObjections,
   roundOf,
   uncheckedIn,
@@ -30,7 +38,11 @@ import { beyondFilesOf, openBeyond, unshownFilesOf } from "./unshown-rows.js";
 export function readiness(review: ReviewFile): Readiness {
   const round = roundOf(review);
   const roots = rootsOf(review.items, round);
-  const counted = review.items.filter((i) => counts(i, roots.ids, roots.files));
+  const counted = review.items.filter((i) => counts(i, roots));
+  // An objection stands on the difference it is about: it holds the edit the difference comes from.
+  const objectedIn = roots.byEdit
+    ? objectionsByEdit(review.items, roots.ids)
+    : new Map<string, number>();
   // A step done in one version stands under its element and is decided with it (step-cause.ts): the panel draws it inside the
   // element's card, never as a row. One nobody said a word on follows the element — a step that came to stand under an
   // accepted element after the accept was never taken by it, and no screen could take it.
@@ -67,7 +79,7 @@ export function readiness(review: ReviewFile): Readiness {
         if (wait === "in-part") for (const p of partPagesOf(i.subject)) partPages.add(p);
       }
     }
-    const objected = openObjections(i).length;
+    const objected = openObjections(i).length + (objectedIn.get(i.id) ?? 0);
     objections += objected;
     const follows = followsElement(i);
     const isOpen = !follows && (objected > 0 || verdictOf(i) !== "accepted");
@@ -82,6 +94,8 @@ export function readiness(review: ReviewFile): Readiness {
       quiet: leftWithoutVerdict(i) && !causes.has(i.id),
     });
   }
+  // A difference just found, not tied to its edit yet: what it is of is not known, so nothing is done.
+  open.push(...waitingIn(review.items, roots).map((i) => i.id));
   // A comment on the whole branch made this round
   // holds the branch as a comment on an item does — sent or not, it asks the agent for a commit; the next round frees it. A
   // question does not: the agent answers it in words, no round comes, and nothing on screen could free it.
@@ -119,7 +133,10 @@ export function readiness(review: ReviewFile): Readiness {
     files: { ...files, partPages: partPages.size },
     earlier: counted.filter((i) => leftWithoutVerdict(i) && !causes.has(i.id)).length,
     // The same review in decisions — a group is one; the list is read from the review's own subjects.
-    decisions: countDecisions(entries, held),
+    decisions: {
+      ...countDecisions(entries, held, !roots.byEdit),
+      ...(unviewed.length ? { unseen: unviewed.length } : {}),
+    },
   };
 }
 

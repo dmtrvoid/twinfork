@@ -22,12 +22,16 @@ import type {
 
 /**
  * An accept no longer holds: the item was seen in a later round than the accept, and as something
- * else. Within the round of the accept the code is the same — a redraw is not a change.
+ * else. Within the round of the accept the code is the same — a redraw is not a change. An edit's accept stands on its
+ * own lines alone: another result on its screen, the same lines, came from another change — the
+ * person is not asked to accept the same thing twice.
  */
-const changedSince = (item: ReviewItem, accept: PersonVerdict): boolean =>
-  accept.sig !== undefined &&
-  (item.seenIn > accept.round || onPages(item.subject)) &&
-  !acceptHolds(accept.sig, item.subject, accept.vals);
+const changedSince = (item: ReviewItem, accept: PersonVerdict): boolean => {
+  const s = item.subject;
+  if (accept.sig === undefined) return false;
+  if (s.kind === "edit") return item.seenIn > accept.round && !acceptHolds(accept.sig, s);
+  return (item.seenIn > accept.round || onPages(s)) && !acceptHolds(accept.sig, s, accept.vals);
+};
 
 /** An accept of one change inside no longer holds — the same rule over the part's own content. */
 const partChanged = (item: ReviewItem, accept: PersonVerdict, part: Part): boolean =>
@@ -176,6 +180,10 @@ function lastPartWord(item: ReviewItem): number {
  * again). An element with changes inside: accepted when all of them are (`decided`).
  */
 export const verdictOf = (item: ReviewItem): Verdict => decided(item).verdict;
+
+/** Nobody has decided on it now: never looked at, changed since it was accepted, or fixed since it was commented on. */
+export const isOpenVerdict = (v: Verdict): boolean =>
+  v === "unseen" || v === "changed" || v === "fixed";
 
 /** The fix to check: the remark and the agent's «done» on it, while the item is `fixed`; undefined — not fixed. */
 export interface Fix {
@@ -414,6 +422,23 @@ export function mergeThreads(a: Message[], b: Message[]): Message[] {
   const byId = new Map<string, Message>();
   for (const m of [...a, ...b]) if (!byId.has(m.id)) byId.set(m.id, m);
   return [...byId.values()].sort(byTime);
+}
+
+/**
+ * The open objections to what follows a number, by the edit the number comes from: they stand on the difference they were made
+ * at, and hold its edit. `ids` — the edits still there (`Roots.ids`).
+ */
+export function objectionsByEdit(
+  items: readonly ReviewItem[],
+  ids: ReadonlySet<string>,
+): Map<string, number> {
+  const out = new Map<string, number>();
+  for (const i of items) {
+    const to = i.edits?.find((e) => ids.has(e));
+    const n = to === undefined ? 0 : openObjections(i).length;
+    if (to !== undefined && n) out.set(to, (out.get(to) ?? 0) + n);
+  }
+  return out;
 }
 
 /**

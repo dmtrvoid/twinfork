@@ -43,6 +43,7 @@ export function fakeKeeperClient(over: KeeperOverrides = {}): KeeperClient {
     baseTestsAuto: unfaked("baseTestsAuto"),
     answers: unfaked("answers"),
     answerRule: unfaked("answerRule"),
+    putRows: unfaked("putRows"),
     probe: async () => ({ apps: [] }),
     probeSwap: unfaked("probeSwap"),
     noise: unfaked("noise"),
@@ -113,6 +114,17 @@ export function fakeKeeperClient(over: KeeperOverrides = {}): KeeperClient {
     events: {
       subscribe: unfaked("events.subscribe"),
       ...over.events,
+    },
+    // Where the edits show: the keeper knows none; a search is not faked.
+    places: {
+      places: async () => ({ sha: "", edits: [] }),
+      search: unfaked("places.search"),
+      ports: unfaked("places.ports"),
+      next: unfaked("places.next"),
+      pressed: unfaked("places.pressed"),
+      arrived: unfaked("places.arrived"),
+      links: async () => {},
+      ...over.places,
     },
   };
 }

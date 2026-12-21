@@ -27,5 +27,6 @@ export type ManagerPort = Pick<
   | "setFollowEdits"
   | "savePoint"
   | "resetTo"
+  | "putRows"
 > &
   ManagerEvents;

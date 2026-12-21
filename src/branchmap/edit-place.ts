@@ -11,6 +11,7 @@
 
 import { isWritingMethod } from "../http-shape/pairing.js";
 import type { Condition, Where } from "../review/types.js";
+import { type Binding, declared, type Names, namesOf } from "./edit-names.js";
 import {
   changedRanges,
   type Edit,
@@ -33,7 +34,7 @@ import {
   routeOf,
   USES_READ,
 } from "./route-calls.js";
-import { FUNCTION, JS_FILE, type Node, nameOf, WRAPPER } from "./scopes.js";
+import { FUNCTION, inside, isNode, JS_FILE, type Node, nameOf, WRAPPER } from "./scopes.js";
 
 // The words of a place (`Where`, `Condition`) live with the review's subjects (review/types.ts): the review keeps them
 // (`FileSubject.place`) and branchmap already reads review — the other way would be a cycle (scripts/import-graph.test.ts).
@@ -282,16 +283,20 @@ function condition(
 /** Calls that leave the body: Koa's and Hono's `ctx.throw`, Next's and its kin's by name. */
 const LEAVES = new Set(["notFound", "redirect", "permanentRedirect", "forbidden", "unauthorized"]);
 
-/** The nearest earlier statement beside `child` that may leave its body: «if (!user)». */
-function exitBefore(file: File, parent: Node, child: Node): string | null {
+/** The statements `child` stands after in the body `parent` is, the nearest first. */
+function statementsBefore(parent: Node, child: Node): Node[] {
   const body = /^(?:BlockStatement|Program|StaticBlock)$/.test(parent.type)
     ? parent.body
     : parent.type === "SwitchCase"
       ? parent.consequent
       : null;
   const statements = list(body);
-  for (let i = statements.indexOf(child) - 1; i >= 0; i--) {
-    const s = statements[i] as Node;
+  return statements.slice(0, Math.max(0, statements.indexOf(child))).reverse();
+}
+
+/** The nearest earlier statement beside `child` that may leave its body: «if (!user)». */
+function exitBefore(file: File, parent: Node, child: Node): string | null {
+  for (const s of statementsBefore(parent, child)) {
     if (s.type === "ReturnStatement" || s.type === "ThrowStatement" || !mayLeave(s)) continue;
     return s.type === "IfStatement" ? ifOf(file, s).text : source(file, s);
   }
@@ -308,10 +313,15 @@ function mayLeave(s: Node): boolean {
   return out;
 }
 
-/** A statement may end the body it stands in: `return`, `throw`, a loop's `continue` and `break`, `notFound()`. */
-function leaves(n: Node, loop = false, breaks = false): boolean {
+/**
+ * A statement may end the body it stands in: `return`, `throw`, a loop's `continue` and `break`, `notFound()`; not `throws` —
+ * by throwing aside: what threw drew nothing.
+ */
+function leaves(n: Node, loop = false, breaks = false, throws = true): boolean {
   if (FUNCTION.has(n.type) || /Class(?:Declaration|Expression)$/.test(n.type)) return false;
-  if (n.type === "ReturnStatement" || n.type === "ThrowStatement") return true;
+  if (n.type === "ReturnStatement") return true;
+  if (!throws && /^(?:Throw|Expression)Statement$/.test(n.type)) return false;
+  if (n.type === "ThrowStatement") return true;
   if (n.type === "ContinueStatement") return !loop;
   if (n.type === "BreakStatement") return !loop && !breaks;
   if (n.type === "ExpressionStatement") {
@@ -329,7 +339,7 @@ function leaves(n: Node, loop = false, breaks = false): boolean {
     ([k, v]) =>
       k !== "test" &&
       (list(v).length ? list(v) : node(v) ? [v as Node] : []).some((c) =>
-        leaves(c, inLoop, inSwitch),
+        leaves(c, inLoop, inSwitch, throws),
       ),
   );
 }
@@ -380,14 +390,25 @@ function functionName(file: File, f: Node): string | null {
 }
 
 /** The outermost expression that is the function itself: `(…)`, `… as T`, `useCallback(…)`, `memo(forwardRef(…))`. */
-function heldBy(file: File, f: Node): Node {
+const heldBy = (file: File, f: Node): Node => holderOf(file, f, () => false).holder;
+
+/** The same, and what it is given to; `wraps` — other calls whose result is the function too. */
+export function holderOf(
+  file: File,
+  f: Node,
+  wraps: (call: Node) => boolean,
+): { holder: Node; parent: Node | undefined } {
   let holder = f;
   for (;;) {
-    const p = file.parents.get(holder);
-    if (p && WRAPPER.has(p.type)) holder = p;
-    else if (p && isCall(p) && p.callee !== holder && NAMES_IT.test(calledName(p) ?? ""))
-      holder = p;
-    else return holder;
+    const parent = file.parents.get(holder);
+    const around =
+      !!parent &&
+      (WRAPPER.has(parent.type) ||
+        (isCall(parent) &&
+          parent.callee !== holder &&
+          (NAMES_IT.test(calledName(parent) ?? "") || wraps(parent))));
+    if (!around) return { holder, parent };
+    holder = parent;
   }
 }
 
@@ -549,11 +570,12 @@ function byName(
   return { place: { ...best, fn: name, test: null } };
 }
 
+const UNTOLD = 2;
 const LATE = 3;
 /** 0 — as the page opens, 1 — then, under a condition, 2 — not told, 3 — after an action. */
 function lateness(p: Place): number {
   const w = p.where;
-  if (w.kind === "inner" || w.kind === "unknown") return 2;
+  if (w.kind === "inner" || w.kind === "unknown") return UNTOLD;
   if (w.kind === "handler" || w.kind === "timer" || w.kind === "action" || mutates(w)) return LATE;
   return p.under === null ? 0 : 1;
 }
@@ -580,7 +602,202 @@ function usesOfName(file: File, f: Node, declaration: Node, name: string): Place
   });
 }
 
-const inside = (n: Node, outer: Node): boolean => n.start >= outer.start && n.end <= outer.end;
+/**
+ * The uses of a name the module's `declaration` binds that run as what holds them is drawn: along with a body or in a
+ * condition of it — not after an action, nor at a time the file does not tell (a function given as a prop).
+ */
+export function usesAsDrawn(file: File, declaration: Node, name: string): Node[] {
+  const value = declaration.type === "VariableDeclarator" ? node(declaration.init) : declaration;
+  const called = !!value && FUNCTION.has((unwrapped(value) ?? value).type);
+  const ids = file.names.get(name) ?? [];
+  if (ids.length > USES_READ) return [];
+  return ids.filter((id) => {
+    if (inside(id, declaration) || isBinding(file, id) || shadowed(file, id, file.program, name))
+      return false;
+    const place = called ? placeOfUse(file, id) : placeOf(file, id);
+    return place !== null && lateness(place) < UNTOLD;
+  });
+}
+
+// ---------- What a page says of a node ----------
+
+/** A piece of the text, by offsets. */
+export interface Span {
+  start: number;
+  end: number;
+}
+
+/**
+ * A piece of the text an element drawn there says ran; `free` — it runs with what holds it, whatever else is drawn; `shared` —
+ * other ways lead to it as well: drawn, it does not say by which.
+ */
+export interface Proof extends Span {
+  free?: true;
+  shared?: true;
+}
+
+const ELEMENTS = new WeakMap<File, Node[]>();
+
+/** The elements written in the file, in its order; a fragment is none — nothing on a page is it. */
+export function elementsIn(file: File): Node[] {
+  const known = ELEMENTS.get(file);
+  if (known) return known;
+  const out = file.nodes
+    .filter((n) => n.type === "JSXElement" && !isFragment(n))
+    .sort((a, b) => a.start - b.start);
+  ELEMENTS.set(file, out);
+  return out;
+}
+
+const isFragment = (element: Node): boolean => {
+  const name = node(element.openingElement)?.name as Node;
+  const said = name.type === "JSXMemberExpression" ? (name.property as Node) : name;
+  return said.name === "Fragment";
+};
+
+/** An element is written there. */
+export const draws = (file: File, at: Span): boolean =>
+  elementsIn(file).some((e) => e.start >= at.start && e.end <= at.end);
+
+/**
+ * The node writes a piece of an element: its tag, what it is given, what stands in it. What a press does (`onClick={…}`) is
+ * written on an element and draws nothing.
+ */
+export function isDrawn(file: File, n: Node): boolean {
+  for (let at: Node | undefined = n; at; at = file.parents.get(at)) {
+    if (at.type === "JSXElement" || at.type === "JSXFragment") return true;
+    if (at.type === "JSXAttribute" && jsxEvent(at)) return false;
+  }
+  return false;
+}
+
+/** `<Dialog>`, `<Tabs.Panel>`: whether it draws what it is given is its own business; `<b>` does. */
+const isOfComponent = (element: Node): boolean => {
+  const name = node(element.openingElement)?.name as Node;
+  return name.type === "JSXMemberExpression" || /^\P{Ll}/u.test(String(name.name));
+};
+
+/**
+ * What on a page says that `n` ran, when what holds it — `outer`, a component or a declaration of the module — did: an element
+ * drawn of its own, of the arm of a condition it is in, of its function, of what follows an early return. Null — nothing more
+ * is needed; «untold» — no element can say it: a handler, a value under a condition.
+ */
+export function provenBy(file: File, n: Node, outer: Node): Proof | null | "untold" {
+  let own: Span | null = null;
+  const by = (at: Span) => own ?? (draws(file, at) ? at : "untold");
+  for (let child = n; child !== outer; ) {
+    if (child.type === "JSXElement" && !isFragment(child)) {
+      own ??= child;
+      if (isOfComponent(child)) return own;
+    }
+    if (FUNCTION.has(child.type) && (own || draws(file, child) || !runsAlong(file, child)))
+      return by(child);
+    const parent = file.parents.get(child);
+    if (!parent) break;
+    if (parent.type === "SwitchCase" && child === parent.test) return ledTo(file, parent);
+    if (statementsBefore(parent, child).some((s) => leaves(s, false, false, false)))
+      return by({ start: child.start, end: parent.end });
+    if (condition(file, parent, child)?.under) return by(child);
+    // `onClick={save}`: the element drawn says only that there is what to press.
+    if (givenAs(file, parent, child)) return "untold";
+    child = parent;
+  }
+  return own && { start: own.start, end: own.end, free: true };
+}
+
+/** What a label of a `switch` leads to: its own statements, else those of the next label that has any. */
+function ledTo(file: File, label: Node): Proof | "untold" {
+  const cases = list(file.parents.get(label)?.cases);
+  const empty = (c: Node | undefined) => !!c && !list(c.consequent).length;
+  const from = cases.indexOf(label);
+  let to = from;
+  while (empty(cases[to])) to++;
+  const body = list(cases[to]?.consequent);
+  const [first, last] = [body[0], body.at(-1)];
+  if (!first || !last) return "untold";
+  const span = { start: first.start, end: last.end };
+  if (!draws(file, span)) return "untold";
+  return to > from || empty(cases[from - 1]) ? { ...span, shared: true } : span;
+}
+
+/** What holds the value a node counts into, and the names it is read by. */
+interface Value {
+  node: Node;
+  names: Binding[];
+}
+
+const NAMES = new WeakMap<File, Names>();
+const namesIn = (file: File): Names => {
+  const known = NAMES.get(file) ?? namesOf(file.program);
+  NAMES.set(file, known);
+  return known;
+};
+
+/**
+ * `const half = n / 2`, `half += n`, a function of the body: the value the node is of, in `outer`. Null — it is of none: an
+ * element, a condition, a call for what it does.
+ */
+function heldValue(file: File, n: Node, outer: Node): Value | null {
+  const named = (ids: Node[]) => ids.flatMap((id) => namesIn(file).of(id) ?? []);
+  for (let at: Node | undefined = n; at && at !== outer; at = file.parents.get(at)) {
+    if (at.type === "JSXElement" || (FUNCTION.has(at.type) && draws(file, at))) return null;
+    if (at.type === "VariableDeclarator") {
+      const ids = declared(at.id);
+      // `setHalf` of a state is no way to read it.
+      const state =
+        isCall(node(at.init) ?? at) &&
+        /^use(?:State|Reducer)$/.test(calledName(at.init as Node) ?? "");
+      return { node: at, names: named(state ? ids.slice(0, 1) : ids) };
+    }
+    if (at.type === "AssignmentExpression" && isName(at.left))
+      return { node: at, names: named([at.left as Node]) };
+    if (at.type === "FunctionDeclaration" && isNode(at.id))
+      return { node: at, names: named([at.id]) };
+  }
+  return null;
+}
+
+/** It is read there: not written to, not in the list a hook watches. */
+function isRead(file: File, id: Node): boolean {
+  const p = file.parents.get(id);
+  if (p?.type === "AssignmentExpression" && p.left === id) return false;
+  const call = p?.type === "ArrayExpression" ? file.parents.get(p) : undefined;
+  return !(call && isCall(call) && /^use[A-Z]/.test(calledName(call) ?? ""));
+}
+
+/**
+ * The same as `provenBy`, of what came of the node too: a value counted in the body and read in a closed dialog alone was seen by
+ * nobody. One proof per reading of the value, however many names it goes through: any of them is enough.
+ */
+export function shownBy(
+  file: File,
+  n: Node,
+  outer: Node,
+  way: ReadonlySet<Node> = new Set(),
+): Array<Proof | null | "untold"> {
+  const value = heldValue(file, n, outer);
+  if (!value) return [provenBy(file, n, outer)];
+  const own = provenBy(file, n, value.node);
+  if (own !== null) return [own];
+  if (provenBy(file, value.node, outer) === "untold") return ["untold"];
+  const on = new Set([...way, value.node]);
+  const reads = value.names.flatMap((b) =>
+    b.refs.filter((id) => !inside(id, value.node) && isRead(file, id)),
+  );
+  const out = reads.flatMap((id) => {
+    const next = heldValue(file, id, outer);
+    return next && on.has(next.node) ? [] : shownBy(file, id, outer, on);
+  });
+  // Read by the body itself — a condition, an effect: it ran with it.
+  if (out.includes(null)) return [null];
+  return out.length ? out : ["untold"];
+}
+
+/** A function that runs whenever the code around it does. */
+function runsAlong(file: File, f: Node): boolean {
+  const use = runsOf(file, f);
+  return use.inline ? !use.under : lateness(use.place) === 0 && use.place.exit === null;
+}
 
 function functionAround(file: File, n: Node): Node | null {
   let p = file.parents.get(n);

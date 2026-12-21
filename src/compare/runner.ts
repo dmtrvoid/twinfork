@@ -76,6 +76,8 @@ interface Run {
   /** Step mode: play on without pausing through this step of the trail, pause after it. */
   until: number | null;
   wait: Record<Side, Wait | null>;
+  /** Where each version said the step on its way took it; null — nowhere yet. The step carries it once both are done. */
+  went: Record<Side, string | null>;
   deadline: number;
   /**
    * A version failed the step while the other was still doing it: the stop waits for the other's answer — whether it
@@ -143,6 +145,7 @@ export class Runner {
       paused: false,
       until: null,
       wait: { base: null, branch: null },
+      went: { base: null, branch: null },
       deadline: now,
     };
     return this.exec(now);
@@ -171,6 +174,11 @@ export class Runner {
     r.mode = "all";
     r.until = null;
     return r.paused ? this.next(now) : [];
+  }
+
+  /** Where `side` already stands by the step on its way: dropping the run leaves it there with nobody to tell it. */
+  went(side: Side): string | null {
+    return this.run?.went[side] ?? null;
   }
 
   /** The person took over (or pressed «Stop»): drop the run without a verdict. */
@@ -241,6 +249,10 @@ export class Runner {
       return out;
     }
     for (const side of SIDES) {
+      if (s.alone && s.alone !== side) {
+        r.wait[side] = { kind: "ok", navTo: null, value: null, t0: null };
+        continue;
+      }
       const act = this.host.nextAct();
       r.wait[side] = { kind: "perform", act };
       out.push(performIn(side, act, s.step, this.host.anchorFor(side, s), STEP_TIMEOUT_MS));
@@ -261,6 +273,7 @@ export class Runner {
       this.host.acted({ base: base.t0, branch: branch.t0 });
     r.at += 1;
     r.wait = { base: null, branch: null };
+    r.went = { base: null, branch: null };
     if (r.mode === "step" && r.at < r.steps.length && (r.until === null || r.at > r.until)) {
       r.until = null;
       r.paused = true;
@@ -273,6 +286,8 @@ export class Runner {
     const r = this.run;
     const w = r?.wait[side];
     if (!r || !w) return [];
+    if (m.type === "nav") r.went[side] = m.path;
+    if (m.type === "hello" && m.href) r.went[side] = addressOf(m.href);
     if (m.type === "hello" && w.kind === "goto") {
       w.hello = true;
       if (pathOnly(m.href) === pathOnly(w.path)) w.reached = true;

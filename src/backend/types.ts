@@ -150,6 +150,8 @@ export interface ActionFindings {
 export interface ActionShapes {
   compared: string[];
   uncompared: string[];
+  /** Asked in both, and each server said «not modified» (304): its answer is the one it gave before. Absent — none. */
+  unchanged?: string[];
 }
 
 /** Database work of one version during an action. */
@@ -199,6 +201,11 @@ export interface ActionObservation {
    * Absent with `db` null — the version has no counters at all.
    */
   unmeasured?: true;
+  /**
+   * Of `traces`, those beside which pages out of sight (src/places/) ran in either version, for long enough to be taken for
+   * «slower» (`crowdedBy`): their time may be that load's, not the code's. Absent — none.
+   */
+  crowded?: ReadonlySet<Trace>;
 }
 
 export type BackendKind =

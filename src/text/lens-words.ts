@@ -1,10 +1,53 @@
 // The words of the lens: the band under the element, its views and zoom,
 // its rows, the marks on them and «K of N accepted». A leaf.
+import { AREA } from "./areas.js";
 import { counted } from "./labels.js";
+
+/** Which way a neighbour went on the page (compare/lens-shift.ts). */
+export type ShiftDirection = "left" | "right" | "up" | "down";
+const SHIFT_ARROWS: Record<ShiftDirection, string> = { left: "←", right: "→", up: "↑", down: "↓" };
+/** The line under the head names this many of the moved neighbours, then «and N more». */
+export const SHIFT_NAMES = 4;
 
 export const LENS_WORDS = {
   /** The item's button that opens the lens («Lens Z»). */
   button: "Lens",
+  /**
+   * Over the picture of the page while the lens is open (the page is a picture then, the live frame is in the lens): what a
+   * click on it does.
+   */
+  picture: "A picture of the page · click to go back to the site",
+  /** The element's own sign, in its crop and on the picture of the version that has it. */
+  own: { added: "+ added", removed: "− removed" },
+  /**
+   * The neighbours an added or removed element moved (compare/lens-shift.ts): the line under the head (`count` — with those
+   * that have no words of their own; `dir` — null when they went different ways), the words over the
+   * place in the version without the element, and the signs of the neighbour that stood there. No name — the sign alone.
+   */
+  shift: {
+    line(
+      kind: "added" | "removed",
+      where: "first" | "last" | "in",
+      area: string,
+      names: readonly string[],
+      count: number,
+      dir: ShiftDirection | null,
+    ): string {
+      const at = `${kind} ${where === "in" ? "" : `${where} `}${area === AREA.page ? "on the page" : `in “${area}”`}`;
+      const shown = names.map((n) => `“${n}”`);
+      const rest = count - shown.length;
+      const who = shown.length
+        ? shown.join(", ") + (rest ? ` and ${rest} more` : "")
+        : counted(count, "neighbour", "neighbours");
+      return `${at} · ${who} moved${dir ? ` ${dir}` : ""}`;
+    },
+    stood: (name: string) => `not in base · “${name}” stood here`,
+    stands: (name: string) => `not in branch · “${name}” stands here now`,
+    moves: (name: string, dir: ShiftDirection) =>
+      `${name ? `“${name}” ` : ""}moves ${dir} ${SHIFT_ARROWS[dir]}`,
+    movedHere: (name: string, dir: ShiftDirection) =>
+      `${name ? `“${name}” ` : ""}moved here ${SHIFT_ARROWS[dir]}`,
+  },
   /** The close button's name; the band shows «×» and the quiet «esc». */
   close: "Close lens",
   esc: "esc",
@@ -63,10 +106,8 @@ export const LENS_WORDS = {
   notShown: { base: "element not shown in base", branch: "element not shown in branch" },
   /** The empty side of a row: the change has nothing there. */
   none: "—",
-  /** The hint at the right of the list's head («J / K · A · C»). */
-  keys: "J / K · A · C",
-  /** The same hint while the lens opens by itself: J / K stay on the items, Shift+↓ / ↑ walk the rows. */
-  keysAuto: "⇧↓ / ⇧↑ · A · C",
+  /** The hint at the right of the list's head: J / K stay on the items, Shift+↓ / ↑ walk the rows. */
+  keys: "⇧↓ / ⇧↑ · A · C",
   /** The list's name for a screen reader. */
   list: "Changes inside",
   /** A row's own menu — the element is decided whole, a change alone only from here. */

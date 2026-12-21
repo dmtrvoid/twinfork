@@ -4,6 +4,7 @@ import type { PageAnswer } from "../compare/answering.js";
 import type { AgentConfig } from "../compare/protocol.js";
 import type { Side } from "../types.js";
 import type { AnswerRules } from "./answers.js";
+import type { MarkedLines } from "./marks.js";
 import type { TraceRing } from "./trace.js";
 
 export interface SideProxyOptions {
@@ -82,6 +83,18 @@ export interface SideProxyOptions {
    * but it is a request in flight of the version. The result is called once, when it ends. Absent — no request is one.
    */
   onLook?(method: string, path: string): () => void;
+  /**
+   * (The branch's probe port only, ProxyRegistry.probeView.) Every request here is of a page nobody sees: in flight of the
+   * version, and no action's. The result is called when it ends; once more says nothing.
+   */
+  onHidden?(method: string, path: string): () => void;
+  /**
+   * (The branch's search port only, ProxyRegistry.searchView.) The lines of a served module an edit has: it goes to the hidden
+   * page with marks that say which of them ran (src/proxy/marks.ts). Undefined — none: the module goes as it is.
+   */
+  marks?(pathname: string): readonly MarkedLines[] | undefined;
+  /** (The search ports only.) An empty page at VAULT_PATH, the agent alone in it: it holds the version's storage (src/agent/vault.ts). */
+  vault?: true;
   /**
    * (The branch's probe port only, ProxyRegistry.probeView.) A GET of a data file the branch changed is
    * answered with its values moved (src/proxy/data-swap.ts), the dev server not asked. Absent — every file is the server's.

@@ -3,9 +3,11 @@
 // 12:03», «you accepted: …», «acceptance undone»), then «Now» — whether the item still differs. An objection to an
 // Effect has a thread of its own under its row of the cause's tree: `ObjectionThread`, with «Keep open» and
 // «Withdraw objection» (the agent's answer does not withdraw it — the person does); it writes the withdrawal itself.
+
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import type { DataEntry } from "../../../../compare/list.js";
+import { BLIND_ACCEPT_NOTE } from "../../../../review/by-eye.js";
 import { describeSubject, GONE } from "../../../../review/subject.js";
 import {
   type Fix,
@@ -16,6 +18,7 @@ import {
   sameEffect,
 } from "../../../../review/thread.js";
 import type { EffectRef, Message, ReviewItem } from "../../../../review/types.js";
+import { EDIT_WORDS } from "../../../../text/edit-words.js";
 import { AGENT_DID, BRANCH_NOTES, FIX_ROUND, OBJECTION } from "../../../../text/review-words.js";
 import { Change } from "../headline";
 import { useCompare } from "../model";
@@ -77,11 +80,15 @@ function ItemMessage({ m }: { m: Message }) {
       return (
         <Note
           words={
-            m.note
+            m.note === BLIND_ACCEPT_NOTE
               ? `you accepted without viewing: ${m.note}`
-              : m.was
-                ? `you accepted: ${m.was}`
-                : "you accepted"
+              : m.seen === false
+                ? `you ${EDIT_WORDS.acceptedUnseen}`
+                : m.note
+                  ? `you accepted: ${m.note}`
+                  : m.was
+                    ? `you accepted: ${m.was}`
+                    : "you accepted"
           }
           at={m.at}
         />

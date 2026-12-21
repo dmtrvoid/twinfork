@@ -27,6 +27,7 @@ import {
   LOOK_HEADER,
   markLook,
   unmarkLook,
+  VAULT_PATH,
 } from "../compare/protocol.js";
 import type { AnswerState } from "../compare/steps.js";
 import { canonicalBody, canonicalQuery } from "../data/normalize.js";
@@ -48,6 +49,7 @@ import { prefixSetCookie, unprefixCookies } from "./cookies.js";
 import { blocksAgentScript, metaPolicies, scriptNonce } from "./csp.js";
 import { AgentInjection, injectIntoHtml } from "./inject.js";
 import { type Copied, canDecode, copyJson, copyText, decodersFor, NO_SHAPE } from "./json-copy.js";
+import { type MarkedLines, withMarks } from "./marks.js";
 import { ServerSources } from "./server-source.js";
 import { describeError, noteTo, SocketLife, TraceRing } from "./trace.js";
 import {
@@ -57,6 +59,9 @@ import {
   type SideProxyOptions,
 } from "./types.js";
 import { PAGES_PAST_WORKER, WORKER_SCRIPT_PATH, WorkerInjection } from "./worker.js";
+
+/** A dev server compiling a module for the first time takes this long at most; past it the module goes unmarked. */
+const MARKED_MS = 20_000;
 
 /** Hop-by-hop headers belong to one connection; Node writes its own framing. */
 const HOP_BY_HOP = new Set([
@@ -633,6 +638,34 @@ export async function startSideProxy(opts: SideProxyOptions): Promise<SideProxy>
       });
   }
 
+  /** A module of the branch with marks in its changed code; null — it is none, or could not be read: it goes as it is. */
+  async function marked(
+    req: IncomingMessage,
+    lines: readonly MarkedLines[],
+  ): Promise<{ type: string; body: string } | null> {
+    try {
+      const headers = new Headers({ accept: req.headers.accept ?? "*/*" });
+      const { cookie } = req.headers;
+      // The version's own, under its own names, as any request of the page goes on (`applyCookie`).
+      const own =
+        cookie && fromBrowser(req.headers)
+          ? unprefixCookies(cookie, opts.agent.cookiePrefix)
+          : cookie;
+      if (own) headers.set("cookie", own);
+      const answer = await fetch(new URL(req.url ?? "/", opts.target), {
+        headers,
+        redirect: "manual",
+        signal: AbortSignal.timeout(MARKED_MS),
+      });
+      const type = answer.headers.get("content-type") ?? "";
+      if (answer.status !== 200 || !/javascript/.test(type)) return null;
+      const body = withMarks(await answer.text(), lines);
+      return body === null ? null : { type, body };
+    } catch {
+      return null;
+    }
+  }
+
   /** One trace per request, whichever way it ends (the response closes in every case). */
   function track(
     req: IncomingMessage,
@@ -644,7 +677,7 @@ export async function startSideProxy(opts: SideProxyOptions): Promise<SideProxy>
   ) {
     const page = wantsDocument(req) && !look;
     // Base's second open is no page on screen: none of the hooks hears of it, only that it is in flight.
-    const ended = look ? opts.onLook?.(req.method ?? "GET", path) : undefined;
+    const ended = (look ? opts.onLook : opts.onHidden)?.(req.method ?? "GET", path);
     if (!look) opts.onRequest?.(t0, page);
     // A page is told once — at its answer's head, or when it closed unanswered.
     let told = !page;
@@ -661,8 +694,8 @@ export async function startSideProxy(opts: SideProxyOptions): Promise<SideProxy>
       stream: () => {
         if (stream || closed) return;
         stream = true;
-        if (look) ended?.();
-        else opts.onStream?.(t0);
+        ended?.();
+        if (!look) opts.onStream?.(t0);
       },
       closing: [],
       headers: { ...req.headers },
@@ -675,10 +708,8 @@ export async function startSideProxy(opts: SideProxyOptions): Promise<SideProxy>
       closed = true;
       for (const f of flight.closing) f();
       tell(Date.now());
-      if (look) {
-        ended?.();
-        return;
-      }
+      ended?.();
+      if (look) return;
       noteServed(req, res, path);
       if (opts.onTrace) traceOf(req, res, flight, t0, path, search, stream, opts.onTrace);
     });
@@ -890,6 +921,17 @@ export async function startSideProxy(opts: SideProxyOptions): Promise<SideProxy>
       res.end(PAGES_PAST_WORKER);
       return;
     }
+    if (opts.vault && pathname === VAULT_PATH && req.method === "GET") {
+      res.writeHead(200, {
+        "content-type": "text/html; charset=utf-8",
+        "cache-control": "no-store",
+        "content-security-policy": `default-src 'none'; script-src 'self'; frame-ancestors ${opts.agent.portalOrigin}`,
+      });
+      res.end(
+        `<!doctype html><title>Twinfork</title>${injection(opts, 200, { asked: t0, doc: t0 })}`,
+      );
+      return;
+    }
     if (pathname === AGENT_ANSWERS_PATH) {
       refuseAnswers(req, res);
       return;
@@ -956,6 +998,19 @@ export async function startSideProxy(opts: SideProxyOptions): Promise<SideProxy>
     if (state) {
       substitute(state, req, res, flight);
       if (opts.onTrace) flight.body = copyBody(req, t0);
+      return;
+    }
+    const lines = method === "GET" && !wantsDocument(req) ? opts.marks?.(pathname) : undefined;
+    if (lines?.length) {
+      void marked(req, lines).then((m) => {
+        if (!m) return proxy.web(req, res, {}, (e) => failed(req, res, e));
+        res.writeHead(200, {
+          "content-type": m.type,
+          "content-length": Buffer.byteLength(m.body),
+          "cache-control": "no-store",
+        });
+        res.end(m.body);
+      });
       return;
     }
     proxy.web(req, res, {}, (e) => failed(req, res, e));

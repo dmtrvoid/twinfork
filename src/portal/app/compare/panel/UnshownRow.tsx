@@ -1,9 +1,6 @@
-// One run of changed lines as a card shows it: the − / + lines whole, and over them, when the screen cannot prove the run
-// (`Unshown.beyond`), the tag and why. Its own module: the card of lines no item shows (Unshown.tsx) and the cards of files that
-// wait by their place (OffPage.tsx, LookFiles.tsx) draw it, and Unshown.tsx imports LookFiles.tsx — one module each way would
-// be a cycle (the one that broke the production bundle).
+// One run of changed lines as the merge dialog shows it (Unshown.tsx `MergeUnshown`): the − / + lines whole, and over them, when
+// the screen cannot prove the run (`Unshown.beyond`), the tag and why.
 import { cn } from "@/lib/utils";
-import type { MapFile } from "../../../../branchmap/types.js";
 import type { Unshown } from "../../../../review/types.js";
 import { linesWord, UNSHOWN } from "../../../../text/unshown-words.js";
 
@@ -40,21 +37,6 @@ export function Row({ row, labelled, path }: { row: Unshown; labelled: boolean; 
           <div key={`p${k}`} className={cn(LINE, "text-state-done")}>{`+ ${l}`}</div>
         ))}
       </pre>
-    </div>
-  );
-}
-
-/**
- * Of a file that waits by its place, the runs the screen cannot prove (`MapFile.beyond`), each with its lines: the reason is
- * in the line (`setTimeout(() => patchLocation(…))`), not in the file's name. Nothing when there is none.
- */
-export function BeyondRows({ file }: { file: Pick<MapFile, "path" | "beyond"> }) {
-  if (!file.beyond?.length) return null;
-  return (
-    <div data-testid={`beyond-rows:${file.path}`}>
-      {file.beyond.map((r) => (
-        <Row key={r.line} row={r} labelled path={file.path} />
-      ))}
     </div>
   );
 }

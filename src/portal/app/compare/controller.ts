@@ -19,6 +19,7 @@ import {
   unavailable,
   unavailableSides,
 } from "../../../compare/answering.js";
+import { type EditRow, editRows } from "../../../compare/edit-rows.js";
 import type { Command } from "../../../compare/engine.js";
 import type { PointedGroup } from "../../../compare/highlight.js";
 import { type FrameIntent, frameIntent, isLastWord } from "../../../compare/inbound.js";
@@ -31,6 +32,7 @@ import {
   type PortalMessage,
 } from "../../../compare/protocol.js";
 import type { PlayItem } from "../../../compare/replay.js";
+import { pickedEdit, pickedEntry, wordsGoTo } from "../../../compare/rows.js";
 import {
   SELF_CHECK_GLOBAL,
   SELF_CHECK_WROTE,
@@ -39,10 +41,13 @@ import {
 } from "../../../compare/self-check.js";
 import { CompareSession } from "../../../compare/session.js";
 import { sayAlong } from "../../../compare/step-cause.js";
+import { isKeeperStep } from "../../../compare/steps.js";
 import type { PairView } from "../../../compare/view.js";
 import type { NoisyField } from "../../../data/types.js";
+import type { PressStep } from "../../../places/press.js";
 import type { SayInput, SeenUpdate } from "../../../review/types.js";
 import type { RoundKind } from "../../../round/slice.js";
+import { EDIT_WORDS } from "../../../text/edit-words.js";
 import { READ_ONLY_HINT } from "../../../text/older-words.js";
 import type { PanelPlace } from "../../../text/review-words.js";
 import { AUTO_HIDE_MS } from "../../../text/rules.js";
@@ -52,8 +57,10 @@ import { type KeeperClient, keeper, type ReviewState } from "../../keeper.js";
 import { modalLayerOpen } from "../shell/layers";
 import { DataProbe } from "./data-probe";
 import { DecideJournal } from "./decide-journal";
+import { aroundOf, takeWay, wayOf } from "./edit-way";
 import { keyPressed } from "./key-hint";
 import { navigate } from "./keys";
+import { onSnapSend, snapped } from "./lens-snap";
 import {
   type CompareStore,
   canAccept,
@@ -66,7 +73,12 @@ import {
   type Sheet,
   simpleStore,
 } from "./model";
-import { nextUnseen, Opening, pageCompared } from "./review/state";
+import { withoutEdits } from "./older-review";
+import { type PlaceSearch, placeSearch } from "./place-search";
+import { placesOfEdit } from "./places-view";
+import { editsOf, nextUnseen, Opening, pageCompared } from "./review/state";
+import { unseenOf } from "./review/unseen";
+import { comparingNow } from "./screenSays";
 import { selfCheckSnap } from "./self-check-snap";
 
 /** The branch commit a screen stands on: a snapshot's is the commit it was taken on; none known — no claim. */
@@ -84,6 +96,18 @@ const TESTS_POLLS = 40;
 export const WAIT_VIEW_MS = 60_000;
 /** The session's clock: run timeouts, landings, entries missing past their grace. */
 const POLL_MS = 250;
+/** The search of a record waits this long after the person's last act: their next one may follow. */
+const ACT_QUIET_MS = 2000;
+/** What a version says of the person acting on its page — a click, a key, a scroll, a pointer, a move to another page. */
+const PERSON_ACTS: ReadonlySet<string> = new Set([
+  "action",
+  "step",
+  "scroll",
+  "nav",
+  "cursor",
+  "caret",
+  "focused",
+]);
 
 // The iframes register here (Stage renders them, the controller talks to them).
 const frames: Record<Side, HTMLIFrameElement | null> = { base: null, branch: null };
@@ -94,6 +118,8 @@ const hooked = new WeakSet<HTMLIFrameElement>();
 const zooms: Record<Side, { k: number; pan?: true }> = { base: { k: 1 }, branch: { k: 1 } };
 /** Where the item panel is (`setPanelPlace`). */
 let panelPlace: PanelPlace = "right";
+/** The versions are on a touch screen (`setTouchScreen`). */
+let touchScreen = false;
 /** Posts a frame its scale; the live controller sets it. */
 let sendZoom: ((side: Side) => void) | null = null;
 /** The stage draws a frame at scale `k`: its page keeps the overlay at the same size on screen. */
@@ -114,6 +140,12 @@ export function onFrameView(fn: typeof frameView) {
 export function setPanelPlace(at: PanelPlace) {
   if (at === panelPlace) return;
   panelPlace = at;
+  for (const side of SIDES) sendZoom?.(side);
+}
+/** The versions are drawn on a phone's or a tablet's screen: their pages show a finger, not a mouse. */
+export function setTouchScreen(on: boolean) {
+  if (on === touchScreen) return;
+  touchScreen = on;
   for (const side of SIDES) sendZoom?.(side);
 }
 /** Base's page opened once more out of sight (`SessionState.look`): the one frame `look` is heard from. */
@@ -162,11 +194,21 @@ export function createCompareController(
   let keeperRestarted = false;
   let load: () => Promise<void> = async () => {};
   let tick: () => void = () => {};
+  let readPlaces: () => Promise<void> = async () => {};
+  let refresh = () => {};
   let frameLoaded: (side: Side) => void = () => {};
   let onMessage: (e: MessageEvent) => void = () => {};
   let unsubscribe: () => void = () => {};
   let listen: () => () => void = () => () => {};
   let disposeProbe: () => void = () => {};
+  /** The search of a record an edit shows on (place-search.ts): made as the screen comes up, it needs the page. */
+  let searcher: PlaceSearch | null = null;
+  /** When the person last acted in a version or on the screen: the search waits that long after. */
+  let actedAt = 0;
+  const acted = () => {
+    actedAt = Date.now();
+    searcher?.yield();
+  };
 
   const store = simpleStore(initialState(), (set, get) => {
     const app = () => get().view?.apps.find((a) => a.service === get().app) ?? null;
@@ -185,6 +227,8 @@ export function createCompareController(
       if (schema) session.setSchema(schema);
       if (baseTests) session.setBaseTests(baseTests);
       opening.unfollow();
+      // Where the old list was going is no business of the new one.
+      wanted = null;
     };
     /** The review opens on its first item nobody has looked at (review/state.ts, Opening). */
     const opening = new Opening();
@@ -213,9 +257,9 @@ export function createCompareController(
       set({ answers: { base: all.base[service] ?? null, branch: all.branch[service] ?? null } });
     };
     /** The frames load anew from the view: their hellos count from here. */
-    const framesAnew = () => {
+    const framesAnew = (type: "frames" | "again" = "frames") => {
       const sha = get().view?.sides.branch?.sha;
-      if (sha) answered({ type: "frames", sha });
+      if (sha) answered({ type, sha });
     };
 
     /** A write to the review on an older commit is refused here, the keeper is not asked (`canDecide`). */
@@ -296,25 +340,28 @@ export function createCompareController(
      */
     const held: Record<Side, Promise<void> | null> = { base: null, branch: null };
     /**
-     * A scenario's answer step is set by the portal itself — the keeper's route under the token, never the
+     * A scenario's answer step, and its rows of data, are done by the portal itself — the keeper's route under the token, never the
      * page (its code is the branch's) — and its agent hears the step once the rule holds; what comes for that version
      * after it waits its turn. A refusal fails the step there, in the keeper's words. Only the player makes such a step:
      * a frame's own step of that kind is heard by nobody (src/compare/inbound.ts).
      */
     const deliver = (side: Side, msg: PortalMessage) => {
-      const step = msg.type === "perform" && msg.step.type === "answer" ? msg.step : null;
+      const step = msg.type === "perform" && isKeeperStep(msg.step) ? msg.step : null;
       if (!step && !held[side]) return post(side, msg);
       const turn: Promise<void> = (held[side] ?? Promise.resolve()).then(async () => {
         if (msg.type !== "perform" || !step) return post(side, msg);
         try {
-          const { method, path, state } = step;
-          await keeperClient.answerRule(hash, {
-            method: (method ?? "GET").toUpperCase(),
-            path,
-            state,
-          });
+          if (step.type === "data")
+            await keeperClient.putRows(hash, { side, table: step.table, rows: step.rows });
+          else
+            await keeperClient.answerRule(hash, {
+              method: (step.method ?? "GET").toUpperCase(),
+              path: step.path,
+              state: step.state,
+            });
         } catch (e) {
-          const detail = `the portal did not set the answer (${(e as Error).message})`;
+          const what = step.type === "data" ? "put the rows" : "set the answer";
+          const detail = `the portal did not ${what} (${(e as Error).message})`;
           return run(
             session.onAgent(side, {
               type: "performed",
@@ -365,12 +412,64 @@ export function createCompareController(
       for (const r of held) if (r.doc === parting.helloAt[r.side]) void r.send().catch(() => {});
     };
 
+    /** A document's report of its page to the keeper; the versions diverged — it waits for how that ends (`syncParted`). */
+    const report = (side: Side, send: () => Promise<unknown>) => {
+      if (parting.on) parting.pending.push({ side, doc: parting.helloAt[side], send });
+      else void send().catch(() => {});
+    };
+
+    /**
+     * What the documents drew, until the versions have caught up with each other: a version that did the person's click draws
+     * the next screen before the other is there, and «the same in both» would be said of a page nobody compared.
+     */
+    let drew: Array<{ side: Side; app?: string; said: Extract<FrameIntent, { kind: "drawn" }> }> =
+      [];
+    const tellDrawn = () => {
+      if (!drew.length || session.catchingUp || get().diff.state === "loading") return;
+      const told = drew;
+      drew = [];
+      for (const { side, app, said } of told) {
+        const { path, components, elements = [], passing } = said;
+        // Told of a page the person has left meanwhile: what it was beside is not known any more.
+        const parts =
+          passing || path !== get().path
+            ? [{ how: "passing" as const, components, elements }]
+            : session.howDrawn(side, { components, elements });
+        for (const { how, ...of } of parts)
+          report(side, () =>
+            keeperClient.branchmap.drawn(
+              hash,
+              side,
+              path,
+              [...of.components],
+              app,
+              how === "kept" ? undefined : how,
+              of.elements.length ? [...of.elements] : undefined,
+            ),
+          );
+      }
+    };
+
+    /** The edit told to the keeper as looked at where the buttons led (`PressedWay.by`): once a landing. */
+    let arrived: string | null = null;
+    const tellLanded = () => {
+      const { landed } = get();
+      if (landed === arrived) return;
+      const by = landed ? placesOfEdit(get().places, landed)?.way?.by : undefined;
+      // The words came on a page out of sight; they count once they are on this one.
+      if (by?.how === "words" && !session.showsNew(by.words)) return;
+      arrived = landed;
+      if (landed && by) void keeperClient.places.arrived(hash, landed).catch(() => {});
+    };
+
     /** Carry out the session's commands and mirror its state into the screen's store. */
     const run = (cmds: Command[]) => {
       for (const { side, msg } of cmds) deliver(side, msg);
       const switched = session.state.top !== get().top;
       set(session.state);
       syncParted();
+      tellDrawn();
+      tellLanded();
       // Backend observation of finished actions: the keeper compares their requests and queries.
       for (const e of session.drainEffects()) void observe(e);
       // A document no observed action led to — its requests are read now.
@@ -391,7 +490,9 @@ export function createCompareController(
       }
       openOnFirst();
       goWanted();
+      lookAtLed();
       probe?.tick();
+      searcher?.tick();
     };
     probe = new DataProbe({
       hash,
@@ -421,16 +522,73 @@ export function createCompareController(
     const goStep = (d: 1 | -1) => {
       const next = session.stepTarget(d);
       goTo(next?.kind === "entry" ? next.uid : null, () => session.step(d));
+      leadOn();
+    };
+
+    /**
+     * The edit whose way was taken as it was chosen, and the page it leads to: once the page shows it, it is looked at there. `tab` —
+     * the page's other tab was opened for it too.
+     */
+    let led: { uid: string; page: string; tab: boolean } | null = null;
+    /** The edit in hand with no difference of it to look at; null — another thing is, or it is looked at already. */
+    const unseenInHand = () => {
+      const s = get();
+      const uid = pickedEdit(s.selection);
+      const index = editsOf(s.review);
+      if (!uid || !index || pickedEntry(s.selection)) return null;
+      const { here, next } = editRows(s.entries, index, s.path, undefined, s.alone, s.landed);
+      return [...here, ...next].find((r) => r.uid === uid) ?? null;
+    };
+    /** Choosing an edit is going to look at it: nothing of it on screen — its way is taken, whichever input chose it. */
+    const leadOn = () => {
+      led = null;
+      const row = unseenInHand();
+      const s = get();
+      const way = row && !row.here ? wayOf(row, aroundOf(s)) : null;
+      // While the person records their own way, or the versions cannot play a step, nothing takes the page from them.
+      if (s.recording || !canPlay(s.answering)) return;
+      if (!row || !takeWay(row.uid, way, s.path, actions)) return;
+      // Another web app comes on screen first, its list anew: the edit is taken in hand again once its page is compared.
+      if (way?.kind === "page" && way.app) wanted = row.uid;
+      else
+        led = {
+          uid: row.uid,
+          page: way?.kind === "page" ? way.page : way?.kind === "pressed" ? way.way.path : s.path,
+          tab: way?.kind === "state",
+        };
+    };
+    /**
+     * Its page came and shows it: the edit is looked at by that difference, as one chosen there is. Its page came and does not, and
+     * its tab is known now: the way goes on, as it does for one chosen on this page.
+     */
+    const lookAtLed = () => {
+      if (led === null) return;
+      const row = unseenInHand();
+      const s = get();
+      if (row?.uid !== led.uid) led = null;
+      else if (row.here) {
+        led = null;
+        run(session.select(row.uid));
+      } else if (!led.tab && s.path === led.page && unseenOf(s, row.uid) === "unseen") {
+        const way = wayOf(row, aroundOf(s));
+        if (way?.kind !== "state" || s.recording || !canPlay(s.answering)) return;
+        led.tab = true;
+        takeWay(row.uid, way, s.path, actions);
+      }
     };
     const goWanted = () => {
       if (wanted === null || !canPlay(get().answering) || !pageCompared(get())) return;
       const uid = wanted;
       wanted = null;
       run(session.select(uid));
+      led = { uid, page: get().path, tab: false };
     };
 
     const openOnFirst = () => {
-      const step = opening.next(get());
+      // Not from under the person's hands: a dialog opened or a field filled meanwhile keeps the page.
+      const leads = (row: EditRow) =>
+        session.asLoaded() && wayOf(row, aroundOf(get()))?.kind === "page";
+      const step = opening.next({ ...get(), placesKnown: placesKnown() }, leads);
       if (step && "open" in step) actions.open(step.open);
       else if (step) actions.select(step.select);
     };
@@ -497,7 +655,11 @@ export function createCompareController(
       }
     };
 
-    const setReview = (review: ReviewState) => {
+    /** The review as the keeper sent it last: what the screen reads of it depends on the commit on screen. */
+    let sent: ReviewState | null = null;
+    const setReview = (from: ReviewState) => {
+      sent = from;
+      const review = get().pair?.older ? withoutEdits(from) : from;
       const was = get().review;
       set({ review });
       run(session.setReview(review.review.items, review.review.rounds.at(-1)?.n ?? 0));
@@ -519,7 +681,7 @@ export function createCompareController(
       resetList(path, get().app, true);
       run([]);
       set({ dataBand: null, frameLoads: get().frameLoads + 1 });
-      framesAnew();
+      framesAnew("again");
     };
     const loadReview = async () => {
       try {
@@ -533,6 +695,45 @@ export function createCompareController(
         setBranchMap(await keeperClient.branchmap.get(hash));
       } catch {
         loaded("branchmap", false);
+      }
+    };
+    /** The places could not be read: the screen opens without them rather than wait. */
+    let placesFailed = false;
+    /** Every edit of the review the keeper places is in the places read: where it leads is known. */
+    const placesKnown = (): boolean => {
+      const { places, review } = get();
+      if (placesFailed) return true;
+      // A record of a page no link leads to is known by the links of this one (`/projects/p-1` of its forecast).
+      if (searcher?.telling()) return false;
+      const placed = new Set(places?.edits.map((e) => e.uid));
+      return (editsOf(review)?.edits ?? []).every(
+        (i) =>
+          i.subject.kind !== "edit" ||
+          i.subject.tier === "basket" ||
+          i.gone !== undefined ||
+          placed.has(i.id),
+      );
+    };
+    /** Where the edits show (src/places/): read with the map, again after each of its recomputes — «shown» may have moved. */
+    const loadPlaces = async () => {
+      try {
+        set({ places: await keeperClient.places.places(hash) });
+        placesFailed = false;
+      } catch {
+        // No places is no error of the screen: the card says no «Where», and the opening goes on without them.
+        placesFailed = true;
+      }
+      run([]);
+    };
+    readPlaces = loadPlaces;
+    refresh = () => run([]);
+    /** Can an agent take a remark of the branch, and how to connect one (the ladder's rungs 2 and 3). */
+    const loadAgent = async () => {
+      try {
+        const { agent } = await keeperClient.review.wakeState(hash);
+        if (agent) set({ agent });
+      } catch {
+        // Not known: the card asks for nothing it cannot say.
       }
     };
     const LOAD: Record<LoadPart, () => Promise<void>> = {
@@ -557,10 +758,19 @@ export function createCompareController(
           opened = true;
         },
         review: (e) => {
-          if (e.hash === hash) setReview(e);
+          if (e.hash !== hash) return;
+          setReview(e);
+          void loadAgent();
         },
         branchmap: (e) => {
-          if (e.hash === hash) setBranchMap(e.map);
+          if (e.hash !== hash) return;
+          setBranchMap(e.map);
+          void loadPlaces();
+        },
+        places: ({ hash: of, ...reply }) => {
+          if (of !== hash) return;
+          set({ places: reply });
+          run([]);
         },
         // The pair restarts on a new commit or by hand: its proxies close with it, and the
         // keeper brings them back on their ports once it is up — then the frames load anew there.
@@ -608,7 +818,10 @@ export function createCompareController(
       }
       // On an older commit the list is that commit's own, the review's entries are the tip's.
       const moved = session.setOlder(p.older !== undefined, get().path);
-      if (moved) run(moved);
+      if (moved) {
+        run(moved);
+        if (sent) setReview(sent);
+      }
       answered(pairEvent(p));
       if (get().status !== "ready") return;
       // A keeper started anew: asking for the view makes it open the proxies the frames stand on.
@@ -665,7 +878,10 @@ export function createCompareController(
       setTop: (side: Side) => run(session.setTop(side)),
       toggleTop: () => run(session.toggleTop()),
       toggleHighlight: () => run(session.toggleHighlight()),
-      select: (id: string | null) => goTo(id, () => session.select(id)),
+      select: (id: string | null, back?: boolean) => {
+        goTo(id, () => session.select(id, back));
+        leadOn();
+      },
       selectTask: (uid: string | null) => run(session.selectTask(uid)),
       next: () => goStep(1),
       prev: () => goStep(-1),
@@ -674,6 +890,7 @@ export function createCompareController(
       openGroupLens: (key: string | null) => run(session.openGroupLens(key)),
       pickInGroupLens: (uid: string) => run(session.pickInGroupLens(uid)),
       measureLens: () => run(session.measureLens()),
+      setLensRoom: (room: Record<Side, number | null>) => run(session.setLensRoom(room)),
       chooseLensState: (key: string | null) => run(session.chooseLensState(key)),
       setApp: (service: string, path?: string) => {
         if (service === get().app) return;
@@ -718,10 +935,16 @@ export function createCompareController(
         run([]);
         return r;
       },
-      say: async (item: string, input: SayInput) => {
+      say: async (about: string, input: SayInput) => {
         decides();
+        // An objection is to a number's own effect; any other word is the edit's the difference comes from.
+        const own = input.type === "objection" || input.type === "withdraw";
+        const item = own ? about : wordsGoTo(get().review?.review, get().selection, about);
         // Neither version answers — nothing is accepted, whatever input asked (a button, A, a group, the lens, a frame).
         if (input.type === "accept" && !canAccept(get())) throw new Error(PAUSED_ACCEPT_HINT);
+        // Its page is on the way: what it shows is looked at first (the buttons wait too).
+        if (input.type === "accept" && unseenOf(get(), item) === "on-the-way")
+          throw new Error(EDIT_WORDS.onTheWay);
         // A decision is written: the panel no longer points at a button.
         set({ decisionPoint: null });
         // A step done in one version stands under its element — accepted (or taken back) with it.
@@ -737,7 +960,8 @@ export function createCompareController(
         if (seeded) await keeperClient.pairs.resetTo(hash, seeded.id);
         await keeperClient.review.startOver(hash);
       },
-      accept: async (item: string) => {
+      accept: async (about: string) => {
+        const item = wordsGoTo(get().review?.review, get().selection, about);
         await actions.say(item, { type: "accept" });
         const next = nextUnseen(get().entries, get().review, item, get());
         if (next) actions.select(next);
@@ -779,7 +1003,6 @@ export function createCompareController(
         for (const part of get().failed) void LOAD[part]();
       },
       openTestCard: (uid: string | null) => set({ testCard: uid }),
-      openCode: (on: boolean) => set({ codePanel: on }),
       openData: (uid: string | null) => set({ dataBand: uid }),
       openFile: (path: string | null): void => openFileAction(set, get, () => actions)(path),
       runBaseTestsAgain: () => {
@@ -844,6 +1067,16 @@ export function createCompareController(
       open: (path: string) =>
         run(session.playScenarios([{ name: `Open ${path}`, start: path, steps: [] }], "all")),
       openTab: (uid: string, path: string, tab: string) => run(session.openTab(uid, path, tab)),
+      searchPlace: (key: string) => searcher?.search(key),
+      stopSearch: () => searcher?.stop(),
+      walkTo: (uid: string, path: string, steps: readonly PressStep[]) =>
+        run(
+          session.walkTo(
+            uid,
+            path,
+            steps.map(({ step, alone }) => ({ step, ...(alone ? { alone: "branch" } : {}) })),
+          ),
+        ),
     };
 
     onMessage = (e: MessageEvent) => {
@@ -878,28 +1111,20 @@ export function createCompareController(
         document.activeElement === frames[side];
       // While a dialog, a sheet or a menu is open the person's keys are its own, from a frame too.
       const intent = frameIntent(e.data, { holdsFocus, layerOpen: modalLayerOpen() });
+      if (intent?.kind === "session" && PERSON_ACTS.has(intent.msg.type)) acted();
       switch (intent?.kind) {
         // In the app whose frame it is — its paths are read by that app's module map; the
         // keeper keeps only the paths this version's proxy served.
         case "loaded":
-        // The components the document drew there, the same way.
-        case "drawn": {
-          const send = () =>
-            intent.kind === "loaded"
-              ? keeperClient.branchmap.loaded(hash, side, intent.path, intent.urls, a.service)
-              : keeperClient.branchmap.drawn(
-                  hash,
-                  side,
-                  intent.path,
-                  intent.urls,
-                  a.service,
-                  intent.passing,
-                );
-          // The versions diverged — the report waits for how it ends (`syncParted`).
-          if (parting.on) parting.pending.push({ side, doc: parting.helloAt[side], send });
-          else void send().catch(() => {});
+          report(side, () =>
+            keeperClient.branchmap.loaded(hash, side, intent.path, intent.urls, a.service),
+          );
           return;
-        }
+        // The components the document drew there: told once the versions have met, with how they were drawn.
+        case "drawn":
+          drew.push({ side, app: a.service, said: intent });
+          tellDrawn();
+          return;
         // The proxy's 502 page (no agent there) says the version's server did not answer.
         case "down":
           answered({ type: "down", side, status: intent.status, error: intent.error });
@@ -907,6 +1132,10 @@ export function createCompareController(
         // The view's zoom asked in the site: the stage's gestures do it (ZoomParts.tsx).
         case "view":
           frameView?.(side, intent);
+          return;
+        // The window drawn as a picture for the lens (lens-snap.ts).
+        case "snap":
+          snapped(side, intent);
           return;
         // The panel's keys pressed while the focus is in the site.
         case "navigate":
@@ -962,8 +1191,9 @@ export function createCompareController(
         void loadSchema();
         void loadBaseTests();
         void loadReview();
-        void loadBranchMap();
+        void loadBranchMap().then(loadPlaces);
         void loadNoise();
+        void loadAgent();
       } catch (e) {
         set({ status: "error", error: (e as Error).message });
       }
@@ -1013,15 +1243,61 @@ export function createCompareController(
   store.attach = () => {
     live = true;
     window.addEventListener("message", onMessage);
+    window.addEventListener("pointerdown", acted, true);
+    window.addEventListener("keydown", acted, true);
+    // A screen with no page of its own (the controller's tests) searches nothing.
+    if (typeof document !== "undefined")
+      searcher ??= placeSearch({
+        hash,
+        client: keeperClient.places,
+        get: store.get,
+        document,
+        size: () => {
+          const f = frames.branch ?? frames.base;
+          return { width: f?.clientWidth || 1280, height: f?.clientHeight || 800 };
+        },
+        busy: () => {
+          const s = store.get();
+          return (
+            s.status !== "ready" ||
+            !!s.recording ||
+            s.run?.status.state === "running" ||
+            comparingNow(s) ||
+            Date.now() - actedAt < ACT_QUIET_MS
+          );
+        },
+        screen: (service, side) => {
+          const { view, app } = store.get();
+          const origin = view?.apps.find((x) => x.service === app)?.[side];
+          const window = frames[side]?.contentWindow;
+          return app === service && window && origin ? { window, origin } : null;
+        },
+        readPlaces: () => readPlaces(),
+        changed: () => refresh(),
+      });
     pollTimer = window.setInterval(() => tick(), POLL_MS);
     loadListeners.add(frameLoaded);
+    onSnapSend((side, msg) => {
+      const { view, app } = store.get();
+      const a = view?.apps.find((x) => x.service === app);
+      const w = frames[side]?.contentWindow;
+      if (w && a) w.postMessage({ twinfork: 1, pair: hash, side, ...msg }, a[side]);
+    });
     sendZoom = (side) => {
       const { view, app } = store.get();
       const a = view?.apps.find((x) => x.service === app);
       const w = frames[side]?.contentWindow;
       if (w && a)
         w.postMessage(
-          { twinfork: 1, pair: hash, side, type: "zoom", ...zooms[side], panel: panelPlace },
+          {
+            twinfork: 1,
+            pair: hash,
+            side,
+            type: "zoom",
+            ...zooms[side],
+            panel: panelPlace,
+            ...(touchScreen ? { touch: true } : {}),
+          },
           a[side],
         );
     };
@@ -1035,7 +1311,13 @@ export function createCompareController(
     disposeProbe();
     live = false;
     window.removeEventListener("message", onMessage);
+    window.removeEventListener("pointerdown", acted, true);
+    window.removeEventListener("keydown", acted, true);
+    // The screen went away: its search ends with it (what it found stays the keeper's).
+    searcher?.stop();
+    searcher = null;
     loadListeners.delete(frameLoaded);
+    onSnapSend(null);
     sendZoom = null;
     unsubscribe();
     clearTimeout(hideTimer);

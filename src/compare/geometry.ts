@@ -596,6 +596,8 @@ export function ownGeometry(
       // Wholly above or left of the page in both versions (a skip link kept at `top: -100%` until focused): no one sees
       // it move — a page grown below it carried it further off (bakerydemo, 2026-12-13).
       if (offPage(m.x.rect) && offPage(m.y.rect)) return;
+      // On its way in one of the snapshots: what it did to its neighbours is read all the same.
+      if (m.x.moving || m.y.moving) return;
       const t = own?.(m.a, m.b) === true ? OWN_CODE : CASCADE;
       const wide = t.sizeOff(m.x.rect.w, m.y.rect.w) && !widthFollows(m, k, f, causes, t);
       const tall = t.sizeOff(m.x.rect.h, m.y.rect.h) && !heightFollows(m, k, f, causes, t);

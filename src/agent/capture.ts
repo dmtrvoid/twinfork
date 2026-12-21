@@ -33,8 +33,8 @@ import { maskOwn, maskOwnUrl } from "../text/own.js";
 import { DIALOG_ROLES } from "../text/rules.js";
 import type { Side } from "../types.js";
 import { brokenPage } from "./broken.js";
-import { here } from "./dom.js";
-import { type Inherited, lookInMotion, ownLook, svgColours } from "./look.js";
+import { here, type Origin, originOf } from "./dom.js";
+import { type Inherited, inMotion, ownLook, svgColours } from "./look.js";
 import { openersOf } from "./opener.js";
 import { currentOwn } from "./own.js";
 import {
@@ -55,6 +55,7 @@ import {
   textOf,
 } from "./own-dom.js";
 import { secretField } from "./step-rules.js";
+import { svgPrint } from "./svg-print.js";
 import { wideLayout } from "./wide.js";
 
 export const OVERLAY_ID = "__twinfork_overlay";
@@ -315,7 +316,14 @@ function attrValue(name: string, raw: string, T: string, origin: string, times: 
 }
 
 /** Every attribute of the element but what `NOT_ATTRS` names, in one order whatever order the page wrote them in. */
-function attrsOf(el: Element, T: string, origin: string, times: Times): Record<string, string> {
+function attrsOf(
+  el: Element,
+  T: string,
+  origin: string,
+  times: Times,
+  /** What an svg paints in (`svgColours`). */
+  colours: () => string | undefined,
+): Record<string, string> {
   const attrs: Record<string, string> = {};
   for (const name of attrNamesOf(el).sort()) {
     if (NOT_ATTRS.has(name) || isGeneratedAttr(name) || isState(name, el, T)) continue;
@@ -325,8 +333,8 @@ function attrsOf(el: Element, T: string, origin: string, times: Times): Record<s
     attrs[name] = attrValue(name, attr(el, name) ?? "", T, origin, times);
   }
   if (T === "SVG") {
-    const colours = svgColours(el);
-    if (colours) attrs.colours = colours;
+    const painted = colours();
+    if (painted) attrs.colours = painted;
   }
   // A button's value is its caption, whether the page wrote it or the browser's default.
   if (T === "INPUT" && ["submit", "button"].includes((el as HTMLInputElement).type)) {
@@ -435,16 +443,22 @@ function captionOf(label: Element, field: Element): string {
 /** Roles of words that come and go to be read out, whatever they say. */
 const MESSAGE_ROLES = new Set(["alert", "status"]);
 
-/** A message about a field, by the page's own markup: the field is described by it, or it is a live message. */
-function aboutField(el: Element, describes: ReadonlySet<string>): boolean {
+/** A live message by the page's own markup: what comes there is read out. */
+function isLive(el: Element): boolean {
   const live = attr(el, "aria-live");
-  return (
-    describes.has(idOf(el)) ||
-    MESSAGE_ROLES.has(attr(el, "role") ?? "") ||
-    live === "polite" ||
-    live === "assertive"
-  );
+  return MESSAGE_ROLES.has(attr(el, "role") ?? "") || live === "polite" || live === "assertive";
 }
+
+/**
+ * Clipped to a point: how a page keeps words for a screen reader alone — every «visually hidden» class and the route
+ * announcers of the frameworks are a box of 1×1 that shows nothing of what is in it.
+ */
+const unseen = (r: DOMRect, overflow: string) =>
+  r.width <= 1 && r.height <= 1 && overflow !== "visible";
+
+/** A message about a field, by the page's own markup: the field is described by it, or it is a live message. */
+const aboutField = (el: Element, describes: ReadonlySet<string>): boolean =>
+  describes.has(idOf(el)) || isLive(el);
 
 function labelOf(el: Element): string | undefined {
   const aria = attr(el, "aria-label");
@@ -491,27 +505,19 @@ const humanize = (s: string) => {
   return t ? t[0]?.toUpperCase() + t.slice(1) : AREA.list;
 };
 
-function isVisible(el: Element, r: DOMRect): boolean {
-  if (r.width === 0 && r.height === 0 && tagOf(el) !== "INPUT") return false;
-  const checked = checkVisibilityOf(el, { opacityProperty: true, visibilityProperty: true });
+/** `moving` — it, or what it is in, is fading or growing now: as good as seen, whatever it has come to. */
+function isVisible(el: Element, r: DOMRect, moving: boolean): boolean {
+  if (r.width === 0 && r.height === 0 && tagOf(el) !== "INPUT" && !moving) return false;
+  const checked = checkVisibilityOf(el, { opacityProperty: !moving, visibilityProperty: true });
   if (checked !== undefined) return checked;
   const cs = getComputedStyle(el);
-  return cs.display !== "none" && cs.visibility !== "hidden" && cs.opacity !== "0";
+  return cs.display !== "none" && cs.visibility !== "hidden" && (moving || cs.opacity !== "0");
 }
-
-/** Where a box's content starts on the screen, its own scroll taken out. */
-type Origin = { x: number; y: number };
 
 /** Its coordinates ride the scroll of the page: `SnapNode.place` means nothing for it. */
 function pinned(el: Element): boolean {
   const { position } = getComputedStyle(el);
   return position === "fixed" || position === "sticky";
-}
-
-/** The page's own scroller rides its scroll already (its box moves up with it); a panel's content moves inside its box. */
-function originOf(el: Element, r: DOMRect): Origin {
-  const page = el === document.documentElement || el === document.scrollingElement;
-  return page ? { x: r.left, y: r.top } : { x: r.left - el.scrollLeft, y: r.top - el.scrollTop };
 }
 
 const placeIn = (box: Origin, r: DOMRect) => ({
@@ -527,11 +533,13 @@ export interface Captured {
   hash: string;
   /** Open shadow roots walked into: their changes are the page's changes too. */
   roots: ShadowRoot[];
+  /** The ends of what was on its way to another place, size or visibility (`SnapNode.moving`); [] — nothing was. */
+  ends: Promise<unknown>[];
 }
 
 const skipped = (el: Element) => SKIP.has(tagOf(el).toUpperCase()) || idOf(el) === OVERLAY_ID;
 
-/** SVG with words in it: the svg is one element, its text is not compared. */
+/** SVG with words in it: one element; what is inside is compared as a whole (`svgPrint`), never told apart. */
 const svgHasText = (el: Element) =>
   [...el.querySelectorAll("text, foreignObject")].some((t) => t.textContent?.trim());
 
@@ -611,7 +619,7 @@ export function capture(side: Side, seq: number, status: number, login: LoginSta
   if (document.getElementsByTagName("*").length > MAX_NODES) cut();
   let taken = walkPage(keep, origin, sx, sy);
   if (taken.overflow && !keep && cut()) taken = walkPage(keep, origin, sx, sy);
-  const { nodes, refs, roots, uncompared, drew } = taken;
+  const { nodes, refs, roots, uncompared, drew, ends } = taken;
   lastTaken = new WeakSet(refs);
   // A hidden element's way: what opens the hidden thing it is in (opener.ts).
   for (const [i, k] of openersOf(refs, (n) => nodes[n]?.visible !== false)) {
@@ -641,7 +649,7 @@ export function capture(side: Side, seq: number, status: number, login: LoginSta
     ...(broken ? { broken } : {}),
   };
   // Fingerprint of what the diff compares (compared.ts).
-  return { snapshot, refs, hash: fingerprint(snapshot), roots };
+  return { snapshot, refs, hash: fingerprint(snapshot), roots, ends };
 }
 
 /** One walk of the page in document order: everything, or only what `keep` holds. */
@@ -655,7 +663,7 @@ function walkPage(keep: Set<Element> | null, origin: string, sx: number, sy: num
   let drew = false;
   // What is left of the snapshot's room for the text kept past the 200th character (`TAIL_BUDGET`).
   let tailRoom = TAIL_BUDGET;
-  const moving = lookInMotion();
+  const motion = inMotion();
 
   type Ctx = {
     inAtomic: boolean;
@@ -665,6 +673,13 @@ function walkPage(keep: Set<Element> | null, origin: string, sx: number, sy: num
     box: Origin | null;
     /** What the parent passes on: its text colour and font; null — the root has no parent. */
     look: Inherited | null;
+    /** What it is in is on its way (`SnapNode.moving`). */
+    moving: boolean;
+    /** What it is in changes its colour now (`Motion.ink`). */
+    inked: boolean;
+    /** It is in a box nobody sees (`unseen`); in a live region. */
+    unseen: boolean;
+    live: boolean;
   };
   /** Whether `el` went into the snapshot (false: skipped or cut). */
   const walk = (el: Element, parent: number, c: Ctx): boolean => {
@@ -682,7 +697,11 @@ function walkPage(keep: Set<Element> | null, origin: string, sx: number, sy: num
     const r = rectOf(el);
     const rect: Rect = { x: r.left + sx, y: r.top + sy, w: r.width, h: r.height };
     const boxed = r.width > 0 || r.height > 0;
-    const place = c.box && boxed && !pinned(el) ? placeIn(c.box, r) : undefined;
+    const style = getComputedStyle(el);
+    const hidden = c.unseen || (boxed && unseen(r, style.overflow));
+    const live = c.live || isLive(el);
+    const announces = hidden && live;
+    const place = c.box && boxed && !announces && !pinned(el) ? placeIn(c.box, r) : undefined;
     const testid = attr(el, "data-testid") ?? attr(el, "data-test-id") ?? undefined;
     // A name is an id of a field or a frame: one an embed generates (`apiproxy874e8e5…`) is no identity, as `id` (stableId).
     const name = stableId(attr(el, "name"));
@@ -695,7 +714,8 @@ function walkPage(keep: Set<Element> | null, origin: string, sx: number, sy: num
     );
     if (said) times.text = said;
     if (more) tailRoom -= more.length;
-    const attrs = attrsOf(el, T, origin, times);
+    const inked = c.inked || motion.ink.has(el);
+    const attrs = attrsOf(el, T, origin, times, () => svgColours(el, inked, motion.ink));
     const state = stateOf(el, T, times);
     const media = MEDIA.has(T);
     const interactive = role !== undefined && INTERACTIVE_ROLES.has(role);
@@ -706,11 +726,12 @@ function walkPage(keep: Set<Element> | null, origin: string, sx: number, sy: num
     const classes = stableClasses(classesOf(el));
     if (T === "CANVAS") uncompared.canvases++;
     if (closedHosts.has(el)) uncompared.closed++;
-    const visible = isVisible(el, r);
+    const moving = c.moving || motion.spot.has(el);
+    const visible = isVisible(el, r, moving);
     if (visible && (text !== "" || media || interactive)) drew = true;
     // An svg says its colours by its shapes (`svgColours`); what is hidden paints nothing.
-    const { look, passes } = ownLook(getComputedStyle(el), c.look, moving.has(el));
-    if (visible && T !== "SVG") Object.assign(attrs, look);
+    const { look, passes } = ownLook(style, c.look, motion.look.has(el));
+    if (visible && T !== "SVG" && !announces) Object.assign(attrs, look);
     const i = nodes.length;
     const node: SnapNode = {
       i,
@@ -727,6 +748,7 @@ function walkPage(keep: Set<Element> | null, origin: string, sx: number, sy: num
       visible,
       rect,
       ...(place ? { place } : {}),
+      ...(moving ? { moving: true as const } : {}),
       meaningful,
       area,
       sig: sigOf(tag, classes),
@@ -736,11 +758,16 @@ function walkPage(keep: Set<Element> | null, origin: string, sx: number, sy: num
       ...(Object.keys(times).length ? { times } : {}),
       ...(c.shadow ? { shadow: true as const } : {}),
       ...(modal(el) ? { modal: true as const } : {}),
+      ...(announces ? { announces: true as const } : {}),
     };
     nodes.push(node);
     refs.push(el);
     if (T === "SVG") {
-      if (svgHasText(el)) uncompared.svgText++;
+      if (svgHasText(el)) {
+        uncompared.svgText++;
+        const print = svgPrint(el);
+        if (print) node.drawing = print;
+      }
       return true;
     }
     const inner: Ctx = {
@@ -750,6 +777,10 @@ function walkPage(keep: Set<Element> | null, origin: string, sx: number, sy: num
       // A box of no size (display: contents) measures nothing: its children stand in the box above it.
       box: boxed ? originOf(el, r) : c.box,
       look: passes,
+      inked,
+      moving,
+      unseen: hidden,
+      live,
     };
     let whole = true;
     // What is rendered first: an open shadow root's elements, then the light ones (slotted).
@@ -768,6 +799,10 @@ function walkPage(keep: Set<Element> | null, origin: string, sx: number, sy: num
     shadow: false,
     box: null,
     look: null,
+    moving: false,
+    inked: false,
+    unseen: false,
+    live: false,
   });
-  return { nodes, refs, roots, uncompared, overflow, drew };
+  return { nodes, refs, roots, uncompared, overflow, drew, ends: motion.ends };
 }

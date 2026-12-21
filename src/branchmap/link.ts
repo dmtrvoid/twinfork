@@ -29,12 +29,23 @@ import {
 import type { ImportGraph } from "./graph.js";
 import type { RouteDef } from "./routes.js";
 import { rowChangesOf } from "./row-changes.js";
-import { addressesFor, matches, routeOf } from "./templates.js";
-import type { BranchMap, EditAt, FileGroup, Layer, MapFile, SeenBy, ServedBy } from "./types.js";
+import { addressesFor, clientCallPattern, hits, matches, routeOf } from "./templates.js";
+import type {
+  BranchMap,
+  EditAt,
+  FileGroup,
+  HowDrawn,
+  Layer,
+  MapFile,
+  SeenBy,
+  ServedBy,
+} from "./types.js";
 
 export interface LinkVersion {
   graph: ImportGraph;
   routes: RouteDef[];
+  /** Routes whose address is computed (`findRoutes`). */
+  unread?: RouteDef[];
 }
 
 export interface LinkInput {
@@ -59,15 +70,22 @@ export interface LinkInput {
   drawn?: Map<string, Set<string>>;
   /**
    * Of `drawn`, the files a page's documents drew only in passing
-   * snapshots (a hover — a state no route reaches, agent's `PassingStates`). Missing — none.
+   * snapshots (a hover — a state no route reaches, agent's `PassingStates`) or where nothing was compared. Missing — none.
    */
   passing?: Map<string, Set<string>>;
+  /**
+   * Of `drawn`, which components of the file (`MapFile.drew`): page → file → component → how. A file missing
+   * here — which is not known: told before a page named them.
+   */
+  components?: NamedOnPages;
+  /** The elements of each file the documents drew (`MapFile.elements`), the same way. */
+  elements?: NamedOnPages;
   /** Every entry of the review (element, page, diverged, API, schema). */
   entries: Entry[];
   /**
-   * Files whose changed lines are other than when they were last seen (their `digest`): the
-   * agent changed them again. Such a file is not seen through its items until a page that shows it is visited
-   * on the commit under review (`fresh`).
+   * Files whose changed lines are other than when a page last showed them (their `digest`): the
+   * agent changed them again. Such a file is on no page opened, whatever the pages of the rounds before said of it, until a
+   * page that shows it is visited on the commit under review (`fresh`).
    */
   changed?: ReadonlySet<string>;
   /** The pages (`pageKey`) visited on the commit under review. */
@@ -116,6 +134,13 @@ export interface LinkInput {
    */
   placeOf?(path: string): EditAt | null;
 }
+
+/** Page → file → what of the file a document drew there, by name → how. */
+export type NamedOnPages = ReadonlyMap<string, ReadonlyMap<string, ReadonlyMap<string, HowDrawn>>>;
+
+/** Of two drawings of one thing, the one that says more: what was compared, before what one version showed alone. */
+export const drawnBetter = (a: HowDrawn | undefined, b: HowDrawn): HowDrawn =>
+  a === "kept" || b === "passing" ? (a ?? b) : b;
 
 /**
  * The place of the edit goes with a file no item of its own
@@ -383,10 +408,16 @@ export function linkFiles(input: LinkInput): BranchMap {
   ];
 
   const fresh = [...(input.fresh ?? [])].map(visitOf);
-  /** A page visited on the commit under review shows the file: it loaded it there, or the file is on that page. */
+  /**
+   * A page visited on the commit under review shows the file: it is on that page, or — of a file on no page of its own — it
+   * loaded it there. A dev server gives the first page every file of the app: what loaded a page's file shows it no more than
+   * that.
+   */
   const shownAnew = (f: WorkFile) =>
     fresh.some(
-      (v) => showsApp(f.app, v.app) && (input.loaded.get(v.key)?.has(f.path) || fits(f, v.page)),
+      (v) =>
+        showsApp(f.app, v.app) &&
+        (fits(f, v.page) || (!f.routes.length && !!input.loaded.get(v.key)?.has(f.path))),
     );
 
   const files: WorkFile[] = input.files.map((d) => {
@@ -539,7 +570,9 @@ export function linkFiles(input: LinkInput): BranchMap {
   const pageRoutes = input.branch.routes.filter((r) => r.server && !r.layout && !r.api);
   const appOfRoute = (r: RouteDef) => webAppOf(ownerOf(r.definedIn, input.services), input.web);
   for (const f of files) {
-    f.at = placed(groupOf(f, visitedBy(f.app), input.branch.routes), input.placeOf?.(f.path));
+    const visited = visitedBy(f.app);
+    f.at = placed(groupOf(f, visited, input.branch.routes), input.placeOf?.(f.path));
+    if (f.layer === "web") Object.assign(f, drewOf(f, visited));
   }
   const out = files.map(({ plus, minus, app: _a, ...f }) => {
     const edit = editShape({ plus, minus });
@@ -573,6 +606,32 @@ export function linkFiles(input: LinkInput): BranchMap {
     return drew.every((k) => input.passing?.get(k.key)?.has(f.path)) ? "passing" : true;
   }
 
+  /** The components and the elements of `f` drawn on the pages that show it (`MapFile.drew`, `elements`). */
+  function drewOf(f: WorkFile, visitedPages: string[]): Pick<MapFile, "drew" | "elements"> {
+    const on =
+      f.at.group === "behind-action"
+        ? f.at.on
+        : f.at.group === "seen" && !f.at.by
+          ? visitedPages.filter((p) => f.loadedOn.includes(p) || fits(f, p))
+          : [];
+    const keys = visits.flatMap((v) =>
+      on.includes(v.page) && showsApp(f.app, v.app) && input.drawn?.has(v.key) ? [v.key] : [],
+    );
+    if (!keys.length) return {};
+    const drew: NonNullable<MapFile["drew"]> = {};
+    const elements: NonNullable<MapFile["elements"]> = {};
+    const add = (to: typeof drew, named: Iterable<[string, HowDrawn]>) => {
+      for (const [name, how] of named) to[name] = drawnBetter(to[name], how);
+    };
+    for (const key of keys) {
+      if (!input.drawn?.get(key)?.has(f.path)) continue;
+      const how = input.passing?.get(key)?.has(f.path) ? "passing" : "kept";
+      add(drew, input.components?.get(key)?.get(f.path) ?? [["", how]]);
+      add(elements, input.elements?.get(key)?.get(f.path) ?? []);
+    }
+    return { drew, ...(Object.keys(elements).length ? { elements } : {}) };
+  }
+
   function groupOf(
     f: (typeof files)[number],
     visitedPages: string[],
@@ -596,7 +655,18 @@ export function linkFiles(input: LinkInput): BranchMap {
             );
       return parts.length ? { inPart: parts } : {};
     };
+    /** Changed again since a page showed it: not shown yet, at a page that showed it before. */
+    const unseenAgain = (on: string[]): FileGroup | null =>
+      !input.changed?.has(f.path) || shownAnew(f)
+        ? null
+        : {
+            group: "unseen",
+            open: on[0] ?? (f.everywhere ? "/" : null),
+            template: f.everywhere ? null : (f.routes[0] ?? null),
+          };
     const behind = (on: string[]): FileGroup => {
+      const again = on.length && edit.touches !== "nothing" ? unseenAgain(on) : null;
+      if (again) return again;
       const drawn = drawnOn(f, on);
       return {
         group: "behind-action",
@@ -639,13 +709,7 @@ export function linkFiles(input: LinkInput): BranchMap {
           : serverPage(f, visitedPages, inPart, true);
       if (shared?.group === "unseen") return shared;
       const on = visitedPages.filter((p) => f.loadedOn.includes(p) || fits(f, p));
-      if (!input.changed?.has(f.path) || shownAnew(f)) return { group: "seen", ...inPart(on) };
-      // Changed again since it was seen: not seen, at a page that showed it before.
-      return {
-        group: "unseen",
-        open: on[0] ?? (f.everywhere ? "/" : null),
-        template: f.everywhere ? null : (f.routes[0] ?? null),
-      };
+      return unseenAgain(on) ?? { group: "seen", ...inPart(on) };
     }
     const server =
       f.status === "deleted" || edit.touches === "nothing"
@@ -937,19 +1001,6 @@ const ENDPOINTS_SHOWN = 6;
 
 const SIDES = ["base", "branch"] as const;
 
-/**
- * «GET /api/books/:id» is hit by the request «GET /api/books/42» — the method, and the
- * path by the template (`{id}`, `<id>`, `[id]` are `:id`); code that drops the mount prefix «/api» is hit with it, as
- * `endpointPattern` reads it.
- */
-export function hits(endpoint: string, request: string): boolean {
-  const [method, written = ""] = endpoint.split(" ");
-  const [asked, path = ""] = request.split(" ");
-  if (method !== asked) return false;
-  const t = written.replace(/\{(\w+)\}|<(\w+)>|\[(\w+)\]/g, (_, a, b, c) => `:${a ?? b ?? c}`);
-  return matches(t, path) || (!t.startsWith("/api/") && matches(`/api${t === "/" ? "" : t}`, path));
-}
-
 /** `/api/projects/:id/tasks` as it can be written in backend code (`:id`, `{id}`, `[id]`, `<id>`). */
 function endpointPattern(template: string): RegExp {
   const segs = template
@@ -960,18 +1011,6 @@ function endpointPattern(template: string): RegExp {
   const body = segs.join("/");
   const withoutApi = body.replace(/^api\//, "");
   return new RegExp(`["'\`](?:/api)?/(?:${body}|${withoutApi})["'\`]`);
-}
-
-/**
- * `/api/projects/:id/expenses` as a client calls it: a parameter is a template's `${…}`, a `:name`, or a value of its own
- * (`/api/projects/proj-1/expenses`). Only a whole path: a prefix of it (`/api/projects/:id`) is another endpoint.
- */
-export function clientCallPattern(template: string): RegExp {
-  const segs = template
-    .split("/")
-    .filter(Boolean)
-    .map((s) => (s.startsWith(":") ? "(?:\\$\\{[^}]*\\}|:\\w+|[\\w.~%-]+)" : escapeRe(s)));
-  return new RegExp(`/${segs.join("/")}(?![\\w/-])`);
 }
 
 /** Where to look for an item: the changed files it was credited to. */

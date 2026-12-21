@@ -4,30 +4,37 @@
 //                    (the pair up, a frame's report under the token, a change of the review); the map the keeper is
 //                    writing now is waited for, so no reader sees files the review does not have yet (map-writes.ts)
 //   POST loaded      {side, path, urls, app?}: files a document of a version loaded on a page
-//   POST drawn       {side, path, urls, app?, passing?}: files of the React components it drew there; `passing` — only in a passing snapshot, a hover
+//   POST drawn       {side, path, components: [{file, name, line?}], elements?: [{file, line, column?}], app?, how?}: the React components it drew
+//                    there, and where the elements it drew are written; `how` — not on a page that was compared (`HowDrawn`)
 //   POST parted      {on}: the versions diverged on the screen, or no longer are: while they are, no
 //                    page becomes seen
 // A portal without branch maps (status only) answers 503.
 import type { BranchMaps } from "../branchmap/service.js";
+import { componentsOf, elementsOf } from "../compare/inbound.js";
 import { type PairCtx, type Route, readJson, send } from "../router.js";
 import { SIDES, type Side } from "../types.js";
 import { liveRow } from "./pair-route.js";
 
-/** The agent's report of a page's paths, in which app: `loaded` and `drawn` take the same body. */
+/** The agent's report of a page, in which app: the files it loaded, the components and the elements it drew. */
 const report =
   (to: "loaded" | "drawn") =>
   async ({ req, res, pair }: PairCtx, live: BranchMaps) => {
     const body = (await readJson(req)) as Record<string, unknown>;
     const side = body.side as Side;
-    const urls = body.urls;
-    if (!SIDES.includes(side) || typeof body.path !== "string" || !Array.isArray(urls)) {
-      return send(res, 400, { error: "bad report" });
-    }
+    const { path, urls } = body;
     const app = typeof body.app === "string" ? body.app : undefined;
-    // Drawn only in a passing snapshot (a hover).
-    if (to === "drawn")
-      await live.drawn(pair, side, body.path, urls.map(String), app, body.passing === true);
-    else await live.loaded(pair, side, body.path, urls.map(String), app);
+    const bad = () => send(res, 400, { error: "bad report" });
+    if (!SIDES.includes(side) || typeof path !== "string") return bad();
+    if (to === "drawn") {
+      const components = componentsOf(body.components);
+      const elements = elementsOf(body.elements);
+      if (!components || !elements) return bad();
+      const how = body.how === "alone" || body.how === "passing" ? body.how : "kept";
+      await live.drawn(pair, side, path, components, app, how, elements);
+    } else {
+      if (!Array.isArray(urls)) return bad();
+      await live.loaded(pair, side, path, urls.map(String), app);
+    }
     send(res, 200, { ok: true });
   };
 

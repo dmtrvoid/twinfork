@@ -55,7 +55,7 @@ import { OBJECTION } from "../../../../text/review-words.js";
 import { useWorkspace } from "../../shell/layout";
 import { Change } from "../headline";
 import { useCompare } from "../model";
-import { ItemActions } from "../review/ItemActions";
+import { ACTS, ItemActions } from "../review/ItemActions";
 import { AgentWord, StateMark } from "../review/marks";
 import { split, useReviewView } from "../review/state";
 import { ObjectionThread } from "../review/Thread";
@@ -354,9 +354,20 @@ function DataBandButton({ uid }: { uid: string }) {
  * sentence, why there is no place in the code, the tree of the cause and «Seen on»; then the row «✓ Accept» ·
  * «✎ Comment» · «? Question» · the quiet «Details for the agent» at the right, which opens the chain under it.
  */
-export function DataDetail({ entry }: { entry: DataEntry }) {
+export function DataDetail({ entry, own = true }: { entry: DataEntry; own?: boolean }) {
   const { root } = entry;
   const [open, setOpen] = useState(false);
+  const details = (
+    <Button
+      variant="ghost"
+      size="22"
+      aria-expanded={open}
+      onClick={() => setOpen(!open)}
+      className="ml-auto"
+    >
+      {open ? "Hide details" : "Details for the agent"}
+    </Button>
+  );
   return (
     <div>
       <NoiseEvidence root={root} />
@@ -368,21 +379,15 @@ export function DataDetail({ entry }: { entry: DataEntry }) {
       <Sentence root={root} />
       {root.verdict !== "file" && <NoCodePlace root={root} />}
       <CauseTree entry={entry} selected />
-      <ItemActions
-        id={entry.uid}
-        lens={<DataBandButton uid={entry.uid} />}
-        more={
-          <Button
-            variant="ghost"
-            size="22"
-            aria-expanded={open}
-            onClick={() => setOpen(!open)}
-            className="ml-auto"
-          >
-            {open ? "Hide details" : "Details for the agent"}
-          </Button>
-        }
-      />
+      {/* Inside an edit's card the decision is the edit's: here only what shows more of the number. */}
+      {own ? (
+        <ItemActions id={entry.uid} lens={<DataBandButton uid={entry.uid} />} more={details} />
+      ) : (
+        <div className={ACTS}>
+          <DataBandButton uid={entry.uid} />
+          {details}
+        </div>
+      )}
       {open && <Chain root={root} />}
     </div>
   );

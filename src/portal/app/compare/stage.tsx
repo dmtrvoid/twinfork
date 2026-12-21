@@ -15,11 +15,12 @@ import {
   registerFrame,
   registerLookFrame,
   setFrameZoom,
+  setTouchScreen,
 } from "./controller";
 import { DeviceBezel, DeviceDetails } from "./DeviceFrame";
 import { DivergedFrame } from "./DivergedFrame";
 import { useDataFrame } from "./data-probe";
-import { screenCorners, useDeviceScreen } from "./device";
+import { isTouchScreen, screenCorners, useDeviceScreen } from "./device";
 import {
   type CellBox,
   cellClip,
@@ -33,11 +34,12 @@ import {
 import { useIsWide } from "./hooks";
 import { LensBand, LensFramesBand, useLensShape } from "./Lens";
 import { lensTarget } from "./lens-slots";
-import { MobileHint } from "./MobileHint";
+import { MobileHint, useAutoPhone } from "./MobileHint";
 import { useCompare } from "./model";
+import { NothingChangedTag } from "./NothingChanged";
 import { FixTurnTag } from "./panel/FixTurn";
 import { useSplitAxis } from "./split-axis";
-import { useViewLayout } from "./view-zoom";
+import { followSelection, GLIDE_MS, useViewLayout, useViewZoom } from "./view-zoom";
 import { WindowEnd, ZoomGestures, ZoomMap } from "./ZoomParts";
 
 // The «Side by side» labels carry the version colour: filled on the leading side, ringed on the other.
@@ -52,6 +54,8 @@ const LABEL_PLAIN: Record<Side, string> = {
 
 /** Over the band and the sheet (z 50), under the dim of the page above the band and the curtain (61). */
 const LENS_FRAME_Z = 60;
+/** What «Before · base» and «After · branch» take of their line. */
+const SIDE_LABEL = 100;
 
 type Placed = Record<Side, CSSProperties | null>;
 const NOWHERE: Placed = { base: null, branch: null };
@@ -61,6 +65,7 @@ const cellOf = (n: number): 0 | 1 => (n === 0 ? 0 : 1);
 
 export function Stage() {
   const { state, actions } = useCompare();
+  useAutoPhone();
   // The lens's one shape (lens-rows.ts): the iframes move over its slots only while it has one.
   const shape = useLensShape();
   const wide = useIsWide();
@@ -94,6 +99,19 @@ export function Stage() {
   const viewport = { w: geo.width, h: geo.height };
   // The branch's probe frame, when one is out (src/portal/app/compare/data-probe.ts).
   const dataFrame = useDataFrame();
+  // The selection moved to an element: the view zoomed past its cell glides to it, an element too large gets a scale it fits
+  // at (view-zoom.ts, `followSelection`). The lens has its own place for it.
+  const followed = split ? state.leader : state.top;
+  const selRect = state.selRects[followed];
+  const { glide, refollow } = useViewZoom();
+  // Not the scale: the person zooming in on the element is not undone — only a scale the follow set itself is followed again.
+  const selKey = selRect ? `${followed}:${JSON.stringify(selRect)}:${refollow ?? 0}` : "";
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the key stands for the rect, the side and the scale
+  useEffect(() => {
+    if (!selRect || lensOn || geo.cells[0].w <= 1) return;
+    followSelection(geo, split ? cellOf(SIDES.indexOf(followed)) : 0, selRect);
+  }, [selKey, lensOn]);
+  const gliding = (glide ?? 0) > 0;
   // The rAF loop reads the latest rects and sizes without restarting on every update.
   const now = useRef({ rects: state.lensRects, viewport });
   now.current = { rects: drawnRects(state.lensRects).rects, viewport };
@@ -161,6 +179,8 @@ export function Stage() {
   useEffect(() => {
     if (!lensOn) for (const side of SIDES) setFrameZoom(side, geo.k, pannable);
   }, [lensOn, geo.k, pannable]);
+  const touch = isTouchScreen(device);
+  useEffect(() => setTouchScreen(touch), [touch]);
 
   /** Where an iframe stands: its view's place, or (the lens open) its slot — hidden while it has none. */
   const styleOf = (side: Side, n: number): CSSProperties => {
@@ -180,6 +200,7 @@ export function Stage() {
       height: geo.height,
       transform: `scale(${geo.k})`,
       transformOrigin: "0 0",
+      transition: gliding ? `left ${GLIDE_MS}ms ease, top ${GLIDE_MS}ms ease` : undefined,
       clipPath: cellClip(geo, own),
       boxShadow: split && !device?.frame ? "0 0 0 1px var(--border)" : undefined,
       borderRadius: device ? screenCorners(device) : undefined,
@@ -318,15 +339,20 @@ export function Stage() {
           ),
         )}
       {app && split && !(shape === "band" && axis === "stacked") && (
-        // The fix round: the agent's turn is over — on the labels' line, at the right edge of the branch's frame.
-        <FixTurnTag
-          className="pointer-events-none absolute z-10 -translate-x-full"
+        // On the labels' line, at the right edge of the branch's frame: the page is the same in both; the fix round — the
+        // agent's turn is over. No wider than the label beside them leaves.
+        <div
+          className="pointer-events-none absolute z-10 flex -translate-x-full justify-end gap-1.5"
           style={{
             left: visible(1).left + visible(1).width,
             top: Math.max(geo.cells[1].top, visible(1).top) - LABEL - 2,
             height: LABEL - 2,
+            maxWidth: Math.max(0, visible(1).width - SIDE_LABEL),
           }}
-        />
+        >
+          <NothingChangedTag />
+          <FixTurnTag />
+        </div>
       )}
       {/* The version that did not follow: dimmed, with the card — or ringed while the person points (DivergedFrame). */}
       {app && !lensOn && state.diverged && (

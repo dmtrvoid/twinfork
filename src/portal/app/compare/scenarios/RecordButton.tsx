@@ -147,6 +147,7 @@ const GLYPH: Record<Step["type"], string> = {
   keys: "⌨",
   drag: "⇢",
   answer: "⇄",
+  data: "≡",
 };
 
 /** One frame for both shapes of the form: a dialog at the centre, a bottom sheet in the narrow window. */

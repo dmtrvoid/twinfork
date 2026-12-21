@@ -3,7 +3,7 @@
 // switches and reloads both versions where the screen is; each mode keeps its own cookies.
 // The chip is the user's letter in a circle and a chevron; «Logged out» is a
 // dashed «?» instead of the letter, and the words are in the hint and in the menu (title «Logged out» /
-// «Logged in: <user>»).
+// «Logged in: <user>»). The «?» too while the auto login did not get through: the mode is the test user's, nobody is in.
 import { ChevronDown } from "lucide-react";
 import {
   DropdownMenu,
@@ -14,6 +14,8 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { FOCUS_OUTLINE } from "@/components/ui/work";
 import { cn } from "@/lib/utils";
+import { NOT_LOGGED_IN } from "../../../text/review-words.js";
+import { SIDES } from "../../../types.js";
 import { setLoginInAddress } from "../router";
 import { useCompare } from "./model";
 
@@ -21,6 +23,8 @@ export function LoginMenu() {
   const { state } = useCompare();
   const login = state.view?.login;
   if (!login) return null;
+  const guest = login.on && SIDES.some((s) => ["guest", "failed"].includes(state.login[s]));
+  const signedIn = login.on && !guest;
   const options: Array<[boolean, string, string]> = [
     [
       false,
@@ -36,7 +40,7 @@ export function LoginMenu() {
           type="button"
           aria-label="Login mode"
           data-login={login.on ? "on" : "off"}
-          title={login.on ? `Logged in: ${login.user}` : "Logged out"}
+          title={guest ? NOT_LOGGED_IN.chip : login.on ? `Logged in: ${login.user}` : "Logged out"}
           className={cn(
             "inline-flex h-5.5 shrink-0 items-center gap-0.5 rounded-md px-0.5 text-muted-foreground hover:bg-muted",
             FOCUS_OUTLINE,
@@ -45,12 +49,12 @@ export function LoginMenu() {
           <span
             className={cn(
               "grid size-4.5 shrink-0 place-items-center rounded-full text-caption font-semibold",
-              login.on
+              signedIn
                 ? "bg-foreground text-background"
                 : "border-pill border-dashed border-muted-foreground/60 text-muted-foreground",
             )}
           >
-            {login.on ? (login.user[0] ?? "?").toUpperCase() : "?"}
+            {signedIn ? (login.user[0] ?? "?").toUpperCase() : "?"}
           </span>
           <ChevronDown className="size-3!" />
         </button>

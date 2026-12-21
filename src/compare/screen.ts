@@ -6,11 +6,13 @@
 import { HOME_LOOKS_MAX } from "../text/rules.js";
 import { otherSide as other, SIDES, type Side } from "../types.js";
 import { type Anchor, AnchorIndex, sameControl } from "./anchor.js";
+import { Announced } from "./announced.js";
 import { lookOf } from "./compared.js";
 import { diffSnapshots, emptyDiff, HOME_PATH, summarize } from "./diff.js";
 import type { Command } from "./engine.js";
 import type { Reach } from "./hover-repeats.js";
 import { nodeLabel } from "./labels.js";
+import { type LensShift, lensShiftOf } from "./lens-shift.js";
 import type { OwnCode } from "./own-code.js";
 import {
   type AgentMessage,
@@ -46,6 +48,20 @@ export function withItems(diff: PageDiff, items: DiffItem[]): PageDiff {
   return { ...diff, items, counts: summarize(items), groups };
 }
 
+/**
+ * How far the node `k` had its content scrolled when the snapshot was taken: what a child's place in the content
+ * (`SnapNode.place`) has over where it stood in the box. No child to tell by — not scrolled.
+ */
+function scrolledBy(nodes: readonly SnapNode[], k: number): { x: number; y: number } {
+  const box = nodes[k]?.rect;
+  const child = nodes.find((n) => n.parent === k && n.place);
+  if (!box || !child?.place) return { x: 0, y: 0 };
+  const { place, rect } = child;
+  // A place is said in whole px, a box is not: less than a px is the rounding.
+  const past = (d: number) => (Math.abs(d) < 1 ? 0 : d);
+  return { x: past(place.x - (rect.x - box.x)), y: past(place.y - (rect.y - box.y)) };
+}
+
 export class Screen {
   private snaps: Record<Side, Snapshot | null> = { base: null, branch: null };
   private index: Record<Side, AnchorIndex | null> = { base: null, branch: null };
@@ -62,6 +78,8 @@ export class Screen {
   private home: Record<Side, Set<string>> = { base: new Set(), branch: new Set() };
   /** What each version has shown on this page of its document (`Fading`). */
   private shown: Record<Side, ShownHere> = { base: new ShownHere(), branch: new ShownHere() };
+  /** What each version's document has said to a screen reader (`SnapNode.announces`). */
+  private announced = new Announced();
   /** The addresses the versions stand on and will not leave for one (`compareApart`). */
   private apart: string | null = null;
   /** The version's newest snapshot that is no hover's (`Snapshot.hovered`). */
@@ -134,6 +152,7 @@ export class Screen {
   set(side: Side, snapshot: Snapshot | null) {
     this.snaps[side] = snapshot;
     this.brought[side] = this.shown[side].see(snapshot);
+    this.announced.hear(side, snapshot);
     if (!snapshot?.hovered) this.kept[side] = snapshot;
     if (snapshot?.path === HOME_PATH && settled(snapshot)) {
       const looks = this.home[side];
@@ -169,19 +188,29 @@ export class Screen {
     return true;
   }
 
+  /** Laid out in windows of two sizes: the frames were resized, and one of the versions is not taken again yet. */
+  get resizing(): boolean {
+    const { base, branch } = this.snaps;
+    return !!base?.viewport && !!branch?.viewport && !sameSize(base.viewport, branch.viewport);
+  }
+
   private compare() {
     const { base, branch } = this.snaps;
-    // Laid out in windows of two sizes — the frames were resized between the two snapshots: what the window's size moves is
-    // no change of the branch. The diff stays as it was until both versions are taken at one size (the agent takes the
-    // page again on a resize).
-    if (base?.viewport && branch?.viewport && !sameSize(base.viewport, branch.viewport)) return;
+    // What the window's size moves is no change of the branch. The diff stays as it was until both versions are taken at one
+    // size (the agent takes the page again on a resize).
+    if (this.resizing) return;
     this.compares++;
     if (base && branch && base.path === branch.path) this.apart = null;
     this.silent = false;
     // Versions on different pages are not compared (yet): no diff, no pairs.
     this.wholeDiff =
       base && branch && (base.path === branch.path || this.apart === addresses(base, branch))
-        ? this.undrawn(this.quiet(diffSnapshots(base, branch, this.home, this.own), base, branch))
+        ? this.unheard(
+            this.undrawn(
+              this.quiet(diffSnapshots(base, branch, this.home, this.own), base, branch),
+            ),
+            { base: base.nodes, branch: branch.nodes },
+          )
         : emptyDiff();
     this.withoutNoise();
     this.toOther = {
@@ -223,6 +252,12 @@ export class Screen {
           diff.items.filter((i) => !shows(i)),
         )
       : diff;
+  }
+
+  /** Without what both versions have said to a screen reader, each at its own moment (announced.ts). */
+  private unheard(diff: PageDiff, nodes: Record<Side, readonly SnapNode[]>): PageDiff {
+    const left = diff.items.filter((i) => !this.announced.saidByBoth(i, nodes));
+    return left.length < diff.items.length ? withItems(diff, left) : diff;
   }
 
   /**
@@ -389,9 +424,9 @@ export class Screen {
   }
 
   /**
-   * Where an element `side` does not have would stand there: its box in the other version, from the top left of node `i` —
-   * its nearest ancestor both versions draw. Nearer that ancestor's right edge, it keeps its distance from that edge (the
-   * ancestor may be wider here). null — `side` has the element, or neither has a box to measure by.
+   * Where an element `side` does not have would stand there: its box in the other version, from where the content of node
+   * `i` starts (that node's own scroll taken out: the versions may be scrolled apart) — its nearest ancestor both versions
+   * draw. Nearer that ancestor's right edge, it keeps its distance from that edge (the ancestor may be wider here). null — `side` has the element, or neither has a box to measure by.
    */
   placeOf(item: DiffItem, side: Side): { i: number; place: Rect } | null {
     if (item[side] !== undefined || item.repeat?.[side].length) return null;
@@ -405,12 +440,34 @@ export class Screen {
       const was = nodes[k]?.rect;
       const now = i === undefined ? undefined : this.snaps[side]?.nodes[i]?.rect;
       if (i === undefined || !was || !now || !hasBox(was) || !hasBox(now)) continue;
-      const left = own.rect.x - was.x;
+      const scrolled = scrolledBy(nodes, k);
+      const left = own.rect.x - was.x + scrolled.x;
       const right = was.w - left - own.rect.w;
       const x = right < left ? now.w - right - own.rect.w : left;
-      return { i, place: { x, y: own.rect.y - was.y, w: own.rect.w, h: own.rect.h } };
+      const y = own.rect.y - was.y + scrolled.y;
+      return { i, place: { x, y, w: own.rect.w, h: own.rect.h } };
     }
     return null;
+  }
+
+  /** The neighbours an added or removed element moved, for its lens (lens-shift.ts). */
+  shiftOf(item: DiffItem): LensShift | null {
+    if (item.kind !== "added" && item.kind !== "removed") return null;
+    const from: Side = item.kind === "added" ? "branch" : "base";
+    const to = other(from);
+    const i = item[from];
+    const at = this.placeOf(item, to);
+    const base = this.snaps.base?.nodes;
+    const branch = this.snaps.branch?.nodes;
+    if (i === undefined || !at || !base || !branch) return null;
+    const nodes = { base, branch };
+    const box = nodes[to][at.i]?.rect;
+    if (!box) return null;
+    // The place as that snapshot has it on screen, next to its neighbours' boxes.
+    const scrolled = scrolledBy(nodes[to], at.i);
+    const x = box.x + at.place.x - scrolled.x;
+    const y = box.y + at.place.y - scrolled.y;
+    return lensShiftOf(from, i, nodes, this.toOther[from], { ...at.place, x, y });
   }
 
   /**

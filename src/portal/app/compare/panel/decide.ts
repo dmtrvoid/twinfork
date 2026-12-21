@@ -7,6 +7,8 @@
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import { acceptCalls } from "../../../../compare/groups.js";
 import type { PointedGroup } from "../../../../compare/highlight.js";
+import { pickedEdit } from "../../../../compare/rows.js";
+import { nextRow } from "../../../../compare/walk.js";
 import type { CompareActions, CompareState } from "../model";
 
 /**
@@ -253,10 +255,11 @@ function at(state: CompareState): { k: number; member: number } {
 }
 
 /** Go to decision `d`: choose the group, or select the entry or the task. */
-function goTo(d: DecisionRow, state: CompareState, actions: CompareActions) {
+function goTo(d: DecisionRow, state: CompareState, actions: CompareActions, back = false) {
   if (d.kind === "group") return chooseGroup(d.key, state, actions);
   set({ chosen: null });
   if (d.kind === "task") actions.selectTask(d.uid);
+  else if (back) actions.select(d.uid, true);
   else actions.select(d.uid);
 }
 
@@ -265,13 +268,13 @@ function goTo(d: DecisionRow, state: CompareState, actions: CompareActions) {
  * selected, the next / previous member — past the last the next decision, before the first the group itself (decision
  * 2026-11-12, rail-groups). A group whose members are on screen (`shown`: an unfolded card's cards, the rail's open tray) is
  * walked into from its card, and its last member comes before the next decision; a folded group is one
- * step. false — no tab's walk on screen (`tab`), the keys walk the list.
+ * step. Among the branch's edits K goes to the one the person came from, and J after it on again (compare/walk.ts): the list is
+ * another one on every page. false — no tab's walk on screen (`tab`), the keys walk the list.
  */
 export function stepDecision(by: 1 | -1, state: CompareState, actions: CompareActions): boolean {
   if (!now.tab) return false;
-  const n = now.order.length;
   // A tab that lists nothing has nowhere to go: not to an item it does not show.
-  if (!n) return true;
+  if (!now.order.length) return true;
   const { k, member } = at(state);
   const here = now.order[k];
   // A step's tree: from the step J goes to its first consequence.
@@ -303,12 +306,13 @@ export function stepDecision(by: 1 | -1, state: CompareState, actions: CompareAc
       return true;
     }
   }
-  const next = now.order[k < 0 ? (by > 0 ? 0 : n - 1) : (k + by + n) % n];
+  const rows = now.order.map((d) => (d.kind === "entry" ? d.uid : null));
+  const next = now.order[nextRow(state.walk.way, rows, k, pickedEdit(state.selection), by)];
   if (!next) return true;
   // Backwards into a group with its members on screen: the last of them, as J left by the last.
   const last = next.kind === "group" ? next.shown?.at(-1) : undefined;
   if (by < 0 && last) actions.select(last);
-  else goTo(next, state, actions);
+  else goTo(next, state, actions, by < 0);
   return true;
 }
 

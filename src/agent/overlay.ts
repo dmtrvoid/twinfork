@@ -135,6 +135,8 @@ const lookOf = (base: string, m: Mark): string =>
 export interface EntryDecor {
   kind: "entry";
   callout: string | null;
+  /** The callout is lines, one a row (`FocusDecor.lines`). */
+  lines?: true;
   /** The element stands out of the page — while the item is selected; the dimming — until the person presses something there. */
   spotlight: boolean;
   /** Nothing of the item is in this version: the page is dimmed whole. */
@@ -740,14 +742,14 @@ export class Overlay {
     text.className = f.card && f.decide ? "tx vv" : "tx";
     // Only the element's name: the element is right here, ringed, and the card in the panel names it. The callout keeps to
     // one line — a card under the element was what the eye went to first (10 of 10 on a wide screen, 2026-12-10).
-    const short = !!f.card && f.decide && !/ → |\n/.test(f.callout ?? "");
+    const short = !!f.card && f.decide && !f.lines && !/ → /.test(f.callout ?? "");
     if (short) c.classList.add("short");
     // At the first arrow only: the words after it may hold one of their own («… raise / fold. → «Me» — …»).
     const words = f.callout ?? "";
     const arrow = words.indexOf(" → ");
     const [before, after] = arrow < 0 ? [words] : [words.slice(0, arrow), words.slice(arrow + 3)];
     // A reworked element's lines, one per row, as its card says them — no «before → after» of a text.
-    if (f.callout?.includes("\n"))
+    if (f.lines && f.callout)
       for (const line of f.callout.split("\n")) {
         const l = document.createElement("div");
         l.className = "ln";

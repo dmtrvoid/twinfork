@@ -2,6 +2,7 @@
 // screen can show is looked at first — the first press selects its card (`shown`), the next one accepts; what no page
 // shows (an API answer, the schema, a file) is accepted at once. An accepted one is taken back the same way; a comment or a
 // question waits for the agent — its mark only selects, the card has its buttons.
+// Nor does it ever accept what was not seen: that is the card's own button, in its own words — the mark selects, then points at it.
 // The press carries what it decides (`decides`), so the second click of a double one, or a circle that came under the
 // pointer, decides nothing (fresh-press.ts).
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -16,6 +17,7 @@ import { askCritical } from "../panel/critical-ask";
 import { useSay } from "./ItemActions";
 import { markSaid, markTestId, shapeOf } from "./marks";
 import type { Mark } from "./state";
+import { useUnseen } from "./unseen";
 
 export function AcceptMark({
   id,
@@ -37,13 +39,16 @@ export function AcceptMark({
   /** The accept to write — a file's says whether its lines were opened. */
   accept?: Extract<SayInput, { type: "accept" | "unaccept" }>;
 }) {
-  const { state } = useCompare();
+  const { state, actions } = useCompare();
   const { say, busy, can, accepts, held, error } = useSay();
   const accepted = mark.verdict === "accepted";
-  const acts = can && (selected || !shown) && mark.verdict !== "remark";
+  const unseen = useUnseen(id);
+  const blind = unseen === "unseen" || unseen === "on-the-way";
+  const acts = can && (selected || !shown) && mark.verdict !== "remark" && !blind;
   const critical = state.entries.some((e) => e.uid === id && isCriticalTest(e));
   const off = busy || (!accepted && !accepts);
   const press = () => {
+    if (blind && selected) return actions.pointDecision("accept");
     if (!acts) return onSelect();
     if (off) return;
     if (accepted) void say(id, { type: "unaccept" });
@@ -52,7 +57,9 @@ export function AcceptMark({
     else void say(id, accept, selected && accept.note === undefined);
   };
   const word = !acts
-    ? MARK_PRESS.select
+    ? blind && selected
+      ? MARK_PRESS.unseen
+      : MARK_PRESS.select
     : accepted
       ? MARK_PRESS.undo
       : critical

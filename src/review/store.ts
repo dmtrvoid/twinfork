@@ -19,9 +19,10 @@ import { fromBranch } from "./checked.js";
 import { isLeft } from "./counting.js";
 import { joinInto, lift, mergeReviews } from "./join.js";
 import { sayTo } from "./say.js";
-import { signatureOf } from "./signature.js";
+import { carried, settled } from "./settle.js";
+import { resultsHold, signatureOf, valuesOf } from "./signature.js";
 import { startedOver, startedOverNow } from "./start-over.js";
-import { isEntry, isSessionAction, isTask } from "./subject.js";
+import { isEdit, isEntry, isSessionAction, isTask } from "./subject.js";
 import {
   type Message,
   type ObjectionInput,
@@ -251,6 +252,10 @@ export class ReviewStore {
     for (const [from, into] of Object.entries(update.moved ?? {}))
       this.review = joinInto(this.review, from, into);
     const items = new Map(this.review.items.map((i) => [i.id, i]));
+    // The review becomes one of edits: what it has of an earlier time is taken over once (settle.ts).
+    const first =
+      !this.review.items.some((i) => isEdit(i.subject)) && !!update.upsert?.some(isEdit);
+    const had = first && this.review.items.length > 0;
 
     for (const subject of update.upsert ?? []) {
       const id = subject.uid;
@@ -272,7 +277,10 @@ export class ReviewStore {
         // An entry the person left is not seen by being left — it keeps the round it was seen in.
         const seenIn = isLeft(fresh) ? have.seenIn : round;
         // The round its look last changed in — what the «Round N» tab calls changed on screen.
-        const changed = signatureOf(have.subject) !== signatureOf(fresh);
+        const changed =
+          signatureOf(have.subject) !== signatureOf(fresh) ||
+          // The same lines of an edit with another result where it was seen.
+          (fresh.kind === "edit" && !resultsHold(valuesOf(have.subject) ?? [], fresh.shown));
         const changedIn = changed ? round : have.changedIn;
         items.set(id, {
           ...rest,
@@ -286,7 +294,8 @@ export class ReviewStore {
           subject: fresh,
           files: [],
           seenIn: round,
-          ...(startedOverNow(this.review) ? {} : { firstIn: round }),
+          // An edit the review had before as its differences is not what the round brought.
+          ...(startedOverNow(this.review) || (had && isEdit(fresh)) ? {} : { firstIn: round }),
           // A finding of the screen: when it was found (a file of the branch is none).
           ...(isEntry(fresh) ? { foundAt: this.now().getTime() } : {}),
           thread: [],
@@ -296,6 +305,10 @@ export class ReviewStore {
     for (const [id, files] of Object.entries(update.files ?? {})) {
       const have = items.get(id);
       if (have) items.set(id, { ...have, files: [...files] });
+    }
+    for (const [id, edits] of Object.entries(update.edits ?? {})) {
+      const have = items.get(id);
+      if (have) items.set(id, { ...have, edits: [...edits] });
     }
     for (const id of update.gone ?? []) {
       const have = items.get(id);
@@ -314,6 +327,8 @@ export class ReviewStore {
       { ...this.review, items: [...items.values()] },
       found.map((s) => s.uid),
     );
+    if (first) this.review = carried(this.review, round);
+    this.review = settled(this.review);
     // The tab compared the page of `opened` — with what its list found, in this one update.
     const opened = update.opened;
     if (opened !== undefined)
@@ -391,7 +406,8 @@ export class ReviewStore {
 
   /** Join the branch's file (the agent's replies, an earlier return) into this review. */
   absorb(theirs: ReviewFile): void {
-    const merged = mergeReviews(this.review, theirs);
+    // An answer of the agent's to a comment it knows on a difference: the comment is the edit's now.
+    const merged = settled(mergeReviews(this.review, theirs));
     if (JSON.stringify(merged) === JSON.stringify(this.review)) return;
     this.review = merged;
     this.commit();

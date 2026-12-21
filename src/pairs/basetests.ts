@@ -24,6 +24,7 @@ import { join } from "node:path";
 import { pickTests } from "../basetests/affected.js";
 import { commandFor } from "../basetests/command.js";
 import { parseJunit } from "../basetests/junit.js";
+import { passedOf } from "../basetests/proof.js";
 import {
   basePassNeeded,
   controlAsked,
@@ -41,6 +42,7 @@ import type {
   RunLetter,
   RunStage,
   TestCase,
+  TestReach,
   TestsMode,
 } from "../basetests/types.js";
 import { SHOW_CODE_KINDS } from "../basetests/types.js";
@@ -81,7 +83,8 @@ export const copyDir = (pair: Pair, repoName: string) => join(pair.dir, "basetes
 export const logFile = (pair: Pair) => join(pair.dir, "basetests", "run.log");
 /** A test file's path names that file, not a pattern: `app/[slug]/page.test.tsx` is no glob over `app/s/…`. */
 const LITERAL = { GIT_LITERAL_PATHSPECS: "1" };
-const keyOf = (pair: Pair) => `${pair.sides.base.sha} ${pair.sides.branch.sha}`;
+/** What a run of the pair's tests is of: its two commits (`BaseTestsState.key`). */
+export const keyOf = (pair: Pair) => `${pair.sides.base.sha} ${pair.sides.branch.sha}`;
 
 /** A run that failed in `stage`: the stage and the words go on screen. */
 class StageFailure extends Error {
@@ -522,7 +525,29 @@ export class BaseTestsRunner extends EventEmitter<{ change: [string] }> {
         judgement = judge(files, { base: baseRuns, branch: branchRuns, control });
       }
       const cross = new Map<string, FileRun>();
-      if (basePassNeeded(files, { base: baseRuns, branch: branchRuns, control }, judgement)) {
+      // The code the branch changed (not tests): what a test reaches says what it proves (7, 8).
+      const changedCode = new Set(
+        names.filter((n) => n.status !== "D" && !isTestFile(n.path)).map((n) => n.path),
+      );
+      const reachOf = new Map<string, string[]>();
+      const reaches = (path: string): string[] => {
+        let r = reachOf.get(path);
+        if (!r) {
+          r = changedCode.size ? graphOf().reaches(path, changedCode) : [];
+          reachOf.set(path, r);
+        }
+        return r;
+      };
+      // A new test of the branch that reaches changed code says the old behaviour holds only if it passes on base too (C = D,
+      // proof.ts): the pass happens for it as well.
+      const newProof = files.some(
+        (f) =>
+          f.change === "added" && branchRuns.get(f.path)?.ok === true && reaches(f.path).length > 0,
+      );
+      if (
+        newProof ||
+        basePassNeeded(files, { base: baseRuns, branch: branchRuns, control }, judgement)
+      ) {
         const asked = controlAsked(judgement);
         say(`$ pass on base ${base.slice(0, 7)}: control ${asked.join(", ") || "none"}`);
         await resetTo(base);
@@ -543,14 +568,11 @@ export class BaseTestsRunner extends EventEmitter<{ change: [string] }> {
         judgement = judge(files, { base: baseRuns, branch: branchRuns, control, cross });
       }
       // 7. the code the branch changed that an item's test reaches (shown under «locked», «loosened», «changed»)
-      const changedCode = new Set(
-        names.filter((n) => n.status !== "D" && !isTestFile(n.path)).map((n) => n.path),
-      );
       const codeDiffs: Record<string, CodeDiff[]> = {};
       const shows = judgement.findings.filter((f) => SHOW_CODE_KINDS.has(f.kind));
       if (shows.length && changedCode.size) {
         for (const f of shows) {
-          const reached = graphOf().reaches(f.path, changedCode).slice(0, KEPT_CODE_DIFFS);
+          const reached = reaches(f.path).slice(0, KEPT_CODE_DIFFS);
           const out: CodeDiff[] = [];
           for (const path of reached) {
             const diff = await git(
@@ -570,6 +592,20 @@ export class BaseTestsRunner extends EventEmitter<{ change: [string] }> {
           if (out.length) codeDiffs[f.path] = out;
         }
       }
+      // 8. every test file that reaches changed code, with what its runs said: whether a change is a refactoring (proof.ts)
+      const reach: Record<string, TestReach> = {};
+      for (const f of files) {
+        if (f.change === "deleted") continue;
+        const code = reaches(f.path);
+        if (!code.length) continue;
+        const run = (f.change === "added" ? branchRuns : baseRuns).get(f.path);
+        const d = cross.get(f.path)?.ok;
+        reach[f.path] = {
+          code,
+          ...(run?.cases.length ? { passed: passedOf(run) } : {}),
+          ...(d === undefined ? {} : { d }),
+        };
+      }
       const count = [...baseRuns.values()].reduce((n, r) => n + r.cases.length, 0);
       const endedAt = Date.now();
       const took = endedAt - (this.states.get(pair.hash)?.startedAt ?? endedAt);
@@ -581,6 +617,7 @@ export class BaseTestsRunner extends EventEmitter<{ change: [string] }> {
         endedAt,
         judgement,
         codeDiffs,
+        reach,
         cases: report ? count : null,
       });
     } catch (e) {

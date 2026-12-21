@@ -6,6 +6,7 @@
 
 import type { GroupLensView } from "../../../compare/group-lens.js";
 import { fieldWords, isTailUnsaid } from "../../../compare/labels.js";
+import type { LensShift } from "../../../compare/lens-shift.js";
 import {
   type DataEntry,
   type ElementEntry,
@@ -236,6 +237,28 @@ export function absentWord(
   undrawn = false,
 ): string | null {
   return rect ? null : lackWord(entry, side, undrawn);
+}
+
+/**
+ * Over the place an added or removed element has in the version without it: the neighbour that stands there, by name,
+ * when it moved (`lens-shift.ts`); else that what is seen there is not the element.
+ */
+export function placeWord(
+  entry: Pick<ElementEntry, "kind"> | undefined,
+  side: "base" | "branch",
+  shift: LensShift | null,
+): string {
+  const name = shift?.stander?.name;
+  if (name && entry && NOT_IN[entry.kind] === side)
+    return side === "base" ? LENS_WORDS.shift.stood(name) : LENS_WORDS.shift.stands(name);
+  return lackWord(entry, side, false, true);
+}
+
+/** The line under the lens's head on the neighbours an added or removed element moved; none moved — "". */
+export function shiftLine(entry: Pick<ElementEntry, "kind">, shift: LensShift | null): string {
+  if (!shift || (entry.kind !== "added" && entry.kind !== "removed")) return "";
+  const { where, area, names, count, dir } = shift;
+  return LENS_WORDS.shift.line(entry.kind, where, area, names, count, dir);
 }
 
 /** Why `side` has no such element to show: said in an empty crop, or over the place the element has in the other version. */

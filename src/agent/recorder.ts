@@ -4,7 +4,7 @@
 // Synthetic events of a performed step are untrusted, so they are never recorded back: no loop.
 // Typing into what the page draws itself (an editable block, an editor's hidden field) is carried as keys, not a value.
 // What the engine cannot carry over (drag, the app's own context menu) is said as «unrepeated» instead of vanishing.
-import type { Anchor, AnchorFit } from "../compare/anchor.js";
+import type { Anchor, AnchorFit, Point } from "../compare/anchor.js";
 import type { AgentConfig, AgentMessage } from "../compare/protocol.js";
 import {
   EDIT_KEYS,
@@ -33,6 +33,7 @@ import {
   pickedOf,
   submitsOnEnter,
 } from "./dom.js";
+import { isLoginPage } from "./login.js";
 import { tagOf } from "./own-dom.js";
 import type { Page } from "./page.js";
 import {
@@ -40,7 +41,7 @@ import {
   keysAfter,
   recordedUntargeted,
   sameOriginPath,
-  secretField,
+  secretOf,
   unstableClick,
   unstableInput,
 } from "./step-rules.js";
@@ -108,6 +109,12 @@ const KEYS_SETTLE_MS = 80;
 
 /** How far the pointer may go between press and release and still be a press, not a drag (px). */
 const PRESS_SLOP_PX = 5;
+/** A pointer that went this far and came back to where it was pressed dragged all the same (px); nearer — an unsteady press. */
+const DRAG_BACK_PX = 20;
+/** Moves nearer than this to the one before say nothing of the way (px). */
+const WAY_STEP_PX = 2;
+/** The most moves kept of a drag's way: past it every other one goes. */
+const WAY_MAX = 300;
 /** The browser's click on what a drag began and ended in comes in the same task as its release; this is plenty. */
 const DRAG_CLICK_MS = 100;
 
@@ -138,6 +145,11 @@ interface Pressed {
   since: number;
   /** The page's content at the press, before its handlers ran: the click's «before» (ActionWindow). */
   content: string;
+  /** The element's box at the press: one that stays where it was is not dragged along. */
+  box: DOMRect;
+  /** The pointer's moves since, px from the press, and how far from it they went. */
+  way: Point[];
+  far: number;
 }
 
 /** Our own overlay (the highlight): nothing of the person's happens on it. */
@@ -192,6 +204,12 @@ export class Recorder {
   private keyed: { el: Element; keys: TypedKey[]; timer: number; press: Press } | null = null;
   /** The person's press (pointerdown) whose click has not come: its target as it was then, where and when. */
   private pressed: Pressed | null = null;
+  /**
+   * The press is let go and no click has come of it yet: makes it the click it was. The browser's own comes in the task of
+   * the release, so a key heard first means none will — and the press goes over before the key (a fast hand, a busy
+   * machine: the first letter was typed into the line the caret had been in).
+   */
+  private clickless: (() => void) | null = null;
   /** When a drag step was made: the browser's click that may follow it is part of it. */
   private draggedAt = -Infinity;
 
@@ -199,9 +217,40 @@ export class Recorder {
     this.listen();
   }
 
+  /** Makes a field's typing its step now (set up by `listen`). */
+  private commit: (el: Field) => unknown = () => null;
+
+  /**
+   * The page leaves for another address while typing is not settled yet: it settles now, on the page it was typed on — its
+   * timer would make the step on the next page, where the other version has no such field. Whether a step was made.
+   */
+  settleTyping(): boolean {
+    const keyed = this.keyed !== null;
+    this.flushKeys();
+    const fields = [...this.typing.keys()];
+    for (const el of fields) this.commit(el);
+    return keyed || fields.length > 0;
+  }
+
   /** The person is typing, and the step it makes is not reported yet. */
   get typingNow(): boolean {
     return this.typing.size > 0 || this.keyed !== null;
+  }
+
+  /** The person holds the pointer down: what the page draws meanwhile (a range painted, a clip moved) is of a step to come. */
+  get holding(): boolean {
+    return this.pressed !== null;
+  }
+
+  /**
+   * The press is over. The page drawn while it was held went out as ahead of its steps: when no step came of it, the
+   * portal is told the page as it stands, or it would wait for one.
+   */
+  private released(since: number) {
+    setTimeout(() => {
+      if (this.holding || this.typingNow || this.host.actionWindow.busy) return;
+      if (this.host.page.lastChange >= since) this.host.page.capture(true);
+    }, DRAG_CLICK_MS);
   }
 
   /** A key typed into an element whose text the page draws itself: text runs together, an editing key stands alone. */
@@ -241,9 +290,30 @@ export class Recorder {
     );
   }
 
+  /** Runs of typing told as echoes, numbered in this document; each field's current one and its anchor. */
+  private echoRuns = 0;
+  private echoRun = new WeakMap<Field, { run: number; target: Anchor } | null>();
+
+  /**
+   * What a field holds as the person types, for the other version to show at once (`echo`): its anchor and node are taken
+   * once for the run of typing (a capture of the page, not one per key) — the portal pairs it once per run (`run`). A field
+   * newer than the published snapshot has no node: it goes with its step only.
+   */
+  private echo(el: Field, starts: boolean) {
+    if (starts || !this.echoRun.has(el)) {
+      const t = this.targetOf(el);
+      this.echoRun.set(el, t ? { run: ++this.echoRuns, target: t.anchor } : null);
+    }
+    const run = this.echoRun.get(el);
+    const { page } = this.host;
+    const i = page.indexOf(el);
+    if (run && i !== undefined)
+      this.host.post({ type: "echo", ...run, seq: page.seq, i, value: el.value });
+  }
+
   private onLoginPage() {
     const l = this.host.cfg.login;
-    return !!l && location.pathname === l.path;
+    return !!l && isLoginPage(l, location.pathname, location.hash);
   }
 
   /**
@@ -306,18 +376,24 @@ export class Recorder {
 
   /**
    * The pointer was pressed, moved and let go at (x, y). A drag the page drew as it went (its markup changed since the
-   * press) is a step: from the pressed element to what is under the release — not the element dragged along under the
-   * pointer. A drag that changed nothing (text selected) is no step.
+   * press) is a step: from the pressed element, along the pointer's way, to what is under the release — not the element
+   * dragged along under the pointer. Let go past the window's edge, it ends at the edge. A drag that changed nothing (text
+   * selected) is no step. Whether it made one.
    */
-  private dragged(p: Pressed, x: number, y: number) {
-    if (this.host.page.lastChange < p.since) return;
+  private dragged(p: Pressed, upX: number, upY: number): boolean {
+    if (this.host.page.lastChange < p.since) return false;
+    const x = Math.min(Math.max(upX, 0), innerWidth - 1);
+    const y = Math.min(Math.max(upY, 0), innerHeight - 1);
     // What the page drew for the drag (a proxy under the pointer, a placeholder) is not where it went: the other version
     // has none of it until its own drag — golden-layout's proxy stood there, and the repeat waited for it in vain.
     const born = this.bornDuringPress();
     const over = document.elementsFromPoint(x, y).filter((el) => !ours(el) && !born(el));
-    const drop = over.find((el) => !p.t.el.contains(el) && !p.el.contains(el)) ?? over[0];
+    const box = p.el.getBoundingClientRect();
+    const stayed = p.el.isConnected && box.x === p.box.x && box.y === p.box.y;
+    const drop =
+      (stayed ? null : over.find((el) => !p.t.el.contains(el) && !p.el.contains(el))) ?? over[0];
     const to = drop ? this.targetOf(drop) : null;
-    if (!to) return;
+    if (!to) return false;
     this.flushKeys();
     this.draggedAt = performance.now();
     const at = clickShare(p.x, p.y, p.t.el.getBoundingClientRect());
@@ -329,10 +405,25 @@ export class Recorder {
         ...(at ? { at } : {}),
         to: to.anchor,
         ...(toAt ? { toAt } : {}),
+        way: [...p.way, { x: Math.round(x - p.x), y: Math.round(y - p.y) }],
       },
       p.t,
       unstableClick(p.t.fit),
+      null,
+      false,
+      p,
     );
+    return true;
+  }
+
+  /** The pointer moved while pressed: its way is kept. */
+  private along(p: Pressed, e: PointerEvent) {
+    const at = { x: Math.round(e.clientX - p.x), y: Math.round(e.clientY - p.y) };
+    p.far = Math.max(p.far, Math.hypot(at.x, at.y));
+    const last = p.way.at(-1) ?? { x: 0, y: 0 };
+    if (Math.hypot(at.x - last.x, at.y - last.y) < WAY_STEP_PX) return;
+    p.way.push(at);
+    if (p.way.length > WAY_MAX) p.way = p.way.filter((_, k) => k % 2 === 1);
   }
 
   /** Elements added to the page since the press began (`watchBorn`), and the observer that collects them. */
@@ -460,15 +551,33 @@ export class Recorder {
         if (t) {
           const since = performance.now();
           const content = this.host.page.fresh().hash;
-          this.pressed = { t, el, x: e.clientX, y: e.clientY, since, content };
+          this.pressed = {
+            t,
+            el,
+            x: e.clientX,
+            y: e.clientY,
+            since,
+            content,
+            box: el.getBoundingClientRect(),
+            way: [],
+            far: 0,
+          };
           this.watchBorn();
         }
       },
       { capture: true, passive: true },
     );
     addEventListener(
+      "pointermove",
+      (e) => {
+        if (this.pressed && e.isTrusted && e.isPrimary) this.along(this.pressed, e);
+      },
+      { capture: true, passive: true },
+    );
+    addEventListener(
       "pointercancel",
       () => {
+        if (this.pressed) this.released(this.pressed.since);
         this.pressed = null;
         this.bornDuringPress();
       },
@@ -479,23 +588,35 @@ export class Recorder {
       (e) => {
         const p = this.pressed;
         if (!p || !e.isTrusted || !e.isPrimary) return;
+        this.released(p.since);
         // A click follows in the same task; a pointer that went far is a drag, not a press.
-        if (Math.hypot(e.clientX - p.x, e.clientY - p.y) > PRESS_SLOP_PX) {
+        const away = Math.hypot(e.clientX - p.x, e.clientY - p.y) > PRESS_SLOP_PX;
+        const drag = away || p.far > DRAG_BACK_PX;
+        if ((drag && this.dragged(p, e.clientX, e.clientY)) || away) {
           this.pressed = null;
-          this.dragged(p, e.clientX, e.clientY);
           return;
         }
         // A press, not a drag: what the page adds now is no drag's drawing.
         this.bornDuringPress();
-        setTimeout(() => {
+        const clickless = () => {
+          this.clickless = null;
           if (this.pressed !== p) return;
           this.pressed = null;
           this.flushKeys();
           this.clickStep(p.t, p.el, p.x, p.y, true, p);
+        };
+        this.clickless = clickless;
+        setTimeout(() => {
+          if (this.clickless === clickless) clickless();
         }, 0);
       },
       { capture: true, passive: true },
     );
+
+    addEventListener("keydown", (e) => e.isTrusted && this.clickless?.(), {
+      capture: true,
+      passive: true,
+    });
 
     /** The field's step; with Enter — held, and the function that tells it with the key's outcome. */
     const commit = (el: Field, enter = false): ((did: EnterDid | null) => void) | null => {
@@ -504,13 +625,7 @@ export class Recorder {
       this.typing.delete(el);
       const t = this.targetOf(el);
       if (!t) return null;
-      const secret =
-        !(el instanceof HTMLSelectElement) &&
-        secretField({
-          type: el.type,
-          name: el.name,
-          autocomplete: el.getAttribute("autocomplete") ?? "",
-        });
+      const secret = secretOf(el);
       const value = secret ? "" : fieldValue(el);
       const picked = pickedOf(el);
       const typed = this.typed.get(el);
@@ -533,6 +648,7 @@ export class Recorder {
       );
       return enter ? (did) => tell(did ? { ...step, enterDid: did } : step) : null;
     };
+    this.commit = commit;
     addEventListener(
       "beforeinput",
       (e) => {
@@ -574,11 +690,14 @@ export class Recorder {
           keys: keysAfter(keys, before, el.value, e as InputEvent),
           shown: null,
         });
+        const starts = !this.typing.has(el);
         clearTimeout(this.typing.get(el));
         this.typing.set(
           el,
           window.setTimeout(() => commit(el), TYPING_MS),
         );
+        // The other version shows the letters as they come; the step is still the value the typing settles into.
+        if (!secretOf(el)) this.echo(el, starts);
       },
       true,
     );

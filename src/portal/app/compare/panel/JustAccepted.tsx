@@ -7,12 +7,14 @@ import { cn } from "@/lib/utils";
 import { groupTitle } from "../../../../compare/groups.js";
 import { capOf } from "../../../../compare/keytable.js";
 import type { Entry } from "../../../../compare/list.js";
-import { describeSubject } from "../../../../review/subject.js";
+import { EDIT_WORDS } from "../../../../text/edit-words.js";
 import { GROUP, JUST } from "../../../../text/group-words.js";
 import { decides } from "../fresh-press";
 import { headline } from "../headline";
 import { useCompare } from "../model";
 import { useSay } from "../review/ItemActions";
+import { useUnseen } from "../review/unseen";
+import { EditTitle } from "./EditCard";
 import { type Taken, takeBack } from "./just-accepted";
 
 export function JustAccepted({
@@ -40,13 +42,16 @@ export function JustAccepted({
 function TakenLine({ row, entries, top }: { row: Taken; entries: readonly Entry[]; top: boolean }) {
   const { actions } = useCompare();
   const { say, busy, error, can } = useSay();
+  const unseen = useUnseen(row.kind === "edit" ? row.edit.uid : "") !== null;
   if (!can) return null;
   const group = row.kind === "group";
-  const name = group ? groupTitle(row.group, entries) : describeSubject(row.entry).title;
+  const subject = group ? null : row.kind === "edit" ? row.edit : row.entry;
+  const name = row.kind === "group" ? groupTitle(row.group, entries) : (subject?.label ?? "");
+  const uid = subject?.uid ?? "";
   const n = row.ids.length;
   return (
     <div
-      data-testid={group ? `group-accepted:${row.group.key}` : `item-accepted:${row.entry.uid}`}
+      data-testid={group ? `group-accepted:${row.group.key}` : `item-accepted:${uid}`}
       data-top={top || undefined}
       className={cn(
         "flex items-center gap-1.5 rounded-md border border-border bg-sunk px-2 py-1.5 text-meta",
@@ -60,17 +65,23 @@ function TakenLine({ row, entries, top }: { row: Taken; entries: readonly Entry[
         ✓
       </span>
       <span className="min-w-0 flex-1 truncate text-ui text-foreground" title={name}>
-        {group ? name : headline(row.entry).main}
-        <span className="text-muted-foreground">
+        {row.kind === "edit" ? (
+          <EditTitle edit={row.edit} />
+        ) : group ? (
+          name
+        ) : (
+          headline(row.entry).main
+        )}
+        <span className={unseen ? "text-kind-changed-ink" : "text-muted-foreground"}>
           {" "}
-          · {group ? GROUP.justAccepted(n) : JUST.accepted}
+          · {group ? GROUP.justAccepted(n) : unseen ? EDIT_WORDS.acceptedNotSeen : JUST.accepted}
         </span>
       </span>
       <Button
         variant={top ? "soft" : "ghost"}
         size="22"
         disabled={busy}
-        {...decides(group ? `group-undo:${row.group.key}:${n}` : `item-undo:${row.entry.uid}`)}
+        {...decides(group ? `group-undo:${row.group.key}:${n}` : `item-undo:${uid}`)}
         title={group ? GROUP.undoName(n, name) : JUST.undoName(name)}
         aria-keyshortcuts={top ? capOf("undo-accept") : undefined}
         onClick={() => void takeBack(row, { say, select: actions.select })}

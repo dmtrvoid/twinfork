@@ -16,6 +16,6 @@
     "allowImportingTsExtensions": true,
     "paths": { "@/*": ["./src/portal/app/*"] }
   },
-  "include": ["src/portal/app", "src/agent", "src/compare", "src/types.ts"],
+  "include": ["src/portal/app", "src/agent", "src/places/page", "src/compare", "src/types.ts"],
   "exclude": ["src/**/*.test.ts"]
 }

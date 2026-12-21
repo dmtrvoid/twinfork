@@ -4,6 +4,29 @@
 // version's name.
 import { appName, jarName } from "../proxy/cookies.js";
 
+/** The jar itself, all of it: taken before a page's `document.cookie` is the version's only. */
+const jar =
+  typeof Document === "undefined"
+    ? undefined
+    : Object.getOwnPropertyDescriptor(Document.prototype, "cookie");
+
+/**
+ * A mark of Twinfork's own in this browser: a cookie for the browser's session, so it ends no later than the app's own
+ * session cookies do and every tab reads it. Its name has no version's prefix: neither the app's scripts nor its server
+ * see it (`appName`). The port is in the name: what an app keeps in `localStorage` is of one port, the jar is of them all.
+ */
+export const browserMark = {
+  get: (name: string): boolean =>
+    String(jar?.get?.call(document) ?? "")
+      .split(/;\s*/)
+      .includes(`${ofPort(name)}=1`),
+  set(name: string, on: boolean): void {
+    jar?.set?.call(document, `${ofPort(name)}=1; Path=/; SameSite=Lax${on ? "" : "; Max-Age=0"}`);
+  },
+};
+
+const ofPort = (name: string) => `${name}_${location.port}`;
+
 /** document.cookie sees only this version's cookies, under the app's names. */
 export function isolateCookies(prefix: string) {
   const desc = Object.getOwnPropertyDescriptor(Document.prototype, "cookie");

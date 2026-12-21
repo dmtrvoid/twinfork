@@ -406,6 +406,21 @@ export class Mirroring {
     return [this.send(m, side, act, aim, seen, null)];
   }
 
+  /**
+   * Where typing into `side`'s field shows in the other version as it is typed (`echo`): the same element its `input` step
+   * would go to — its pair, else the leader's own anchor — or null where the step would not be pressed there (the field
+   * only here, alike ones).
+   */
+  echoTarget(side: Side, target: Anchor, at: { seq: number; i: number }): Anchor | null {
+    const m: Pick<Action, "step" | "at" | "waited"> = {
+      step: { type: "input", target, value: "" },
+      at,
+    };
+    const aim = this.aim(side, m);
+    if (this.unpressed(side, m, aim)) return null;
+    return aim.targets[other(side)] ?? target;
+  }
+
   /** A step `side` told early (`step`) whose close is still to come. */
   early(side: Side, act: number): boolean {
     return this.told[side].has(act);

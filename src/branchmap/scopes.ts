@@ -68,6 +68,10 @@ export const WRAPPER = new Set([
 export const isNode = (v: unknown): v is Node =>
   !!v && typeof v === "object" && typeof (v as Node).type === "string";
 
+/** The node is in the other, or is it. */
+export const inside = (n: Node, outer: Node): boolean =>
+  n.start >= outer.start && n.end <= outer.end;
+
 /** An identifier's name, a key's (`rates() {}`, `"rates": …`, `this.rates = …`); computed — none. */
 export function nameOf(n: unknown, computed?: unknown): string | undefined {
   if (!isNode(n) || computed) return undefined;
@@ -147,8 +151,19 @@ export function functionLinesOf(
 ): Array<{ name: string; from: number; to: number; params: Array<string | null> }> | null {
   const named = JS_FILE.test(path) ? functionsOf(path, text) : null;
   if (!named) return null;
+  const lineOf = lineFinder(text);
+  return named.map((f) => ({
+    name: f.name,
+    from: lineOf(f.start),
+    to: lineOf(Math.max(f.start, f.end - 1)),
+    params: f.params,
+  }));
+}
+
+/** The line (1-based) an offset of the text is on. */
+export function lineFinder(text: string): (offset: number) => number {
   const starts = lineStarts(text);
-  const lineOf = (offset: number) => {
+  return (offset) => {
     let lo = 0;
     let hi = starts.length - 1;
     while (lo < hi) {
@@ -158,12 +173,6 @@ export function functionLinesOf(
     }
     return lo + 1;
   };
-  return named.map((f) => ({
-    name: f.name,
-    from: lineOf(f.start),
-    to: lineOf(Math.max(f.start, f.end - 1)),
-    params: f.params,
-  }));
 }
 
 /** Where each line starts (offsets in the text), the first line first. */

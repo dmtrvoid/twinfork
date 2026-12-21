@@ -43,6 +43,19 @@ To keep the list of changes accurate:
   site folds at that width must be opened the narrow way, or the step finds its element hidden. A step whose element only the branch has (the new button, the
   new option) is where the scenario reaches the change: base stops there, and that is the change, not a failure.
   Do not record the login — the test user from the config does it; do not write passwords into scenarios.
+- Every change of behaviour the person cannot see on the page the review opens on — a rule on the server, a rounding, a
+  limit no row of the seed reaches, a state behind steps — needs a case that shows it, or the person cannot accept it as
+  seen: a scenario that reaches it. Its steps go there; a \`data\` step puts the rows it takes into the database of each version —
+  \`{ "type": "data", "table": "expenses", "rows": [{ "id": "case-1", "amount_cents": 380, "status": "approved" }] }\`
+  (columns by their names in the database; one left out takes its default; only Twinfork's own copies of the database get
+  them) —, an \`answer\` step gives the server's answer it needs, and it ends on the page where the two versions differ.
+  A scenario whose steps never run the changed code proves nothing: Twinfork says so and asks for another.
+- A refactoring — code changed, nothing changes for anybody — is proved by tests, not by words: a test that reaches the
+  changed code (imports its file) and gives the same results on the base version as on the branch. Twinfork runs the tests of
+  both versions on both codes, test by test; a new test that fails on base pins a change of behaviour, and that one needs a
+  scenario. A line under \`## Refactoring\` in \`.twinfork/intent.md\` — the file and line, then why
+  (\`\` - \`apps/api/src/money.ts:38\` — one rounding helper instead of three \`\`) — tells the person why; it proves nothing, and a
+  difference Twinfork finds says it did not hold.
 - Review comments arrive as \`.twinfork/feedback.md\` in this branch. Work through it item by
   item and answer with the ready command from the item's “Commands” line (the id in it is
   already shell-quoted): \`${REPLY_COMMAND} <id> taken\` before the change,

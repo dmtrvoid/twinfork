@@ -119,6 +119,12 @@ export const SVG_COLOUR_SHAPES = 200;
 export const SVG_COLOURS = 12;
 
 /**
+ * The page agent: the elements of one svg with words it reads to say what the svg draws (`svgPrint`). A larger one — a chart of
+ * thousands of points — is not compared, as a canvas is not.
+ */
+export const SVG_PRINT_ELEMENTS = 1000;
+
+/**
  * An ordinary element's look (capture.ts `ownLook`): the attribute that holds its own colours — text, background, border —
  * and the one that holds its own font. Not attributes the page sets: the browser computes them, the snapshot keeps them beside the
  * attributes so the diff reads them as it reads an svg's colours (`colours` too).
@@ -128,6 +134,12 @@ export const LOOK_COLOURS = "colours";
 export const LOOK_FONT = "font";
 /** A look caught in motion — a transition or an animation of it ran as the snapshot was taken: unknown, compared with nothing. */
 export const LOOK_MOVING = "?";
+
+/**
+ * An animation or a transition that ends by itself within this long is on its way somewhere: where an element stands, how big
+ * it is and whether it is seen is told once it has ended (`SnapNode.moving`). A longer or an endless one is how the page is.
+ */
+export const MOTION_MAX_MS = 10_000;
 
 /**
  * Inside a reworked element, a size that moved by this many px is a line of its card («↔ «Mon»
@@ -141,6 +153,12 @@ export const LENS_PAD = 10;
 
 /** The least height of the lens's band: its head, a crop and a few rows; an element low on the canvas gets this much. */
 export const LENS_MIN_BAND = 340;
+
+/**
+ * The lens under the site: the least height of its band at the stage's foot. Under the site's window when that
+ * much is left there; else the band lies over the window's lower part, the element centred above it.
+ */
+export const LENS_UNDER_MIN = 300;
 
 /**
  * The place of an ordinary element in its parent is its own change from this many px; off by less, it still keeps its
@@ -551,6 +569,12 @@ export const LOGIN_BLOCKED_MAX = 10;
 
 /** The auto login: a submit in flight gets this long to answer before the form is judged or retried. */
 export const LOGIN_RETRY_MS = 2500;
+
+/** The way to a difference in an answer is walked: the keeper is asked of these requests, and waited for this long. */
+export const ASKED_AGAIN_MS = 8000;
+
+/** The auto login: a login page the agent opened by itself gets this long to draw its form; without one — «failed». */
+export const LOGIN_FORM_MS = 10_000;
 
 /** The replay: a route that reached its last step gets this long for its entry to show up on screen. */
 export const LANDING_MS = 2500;

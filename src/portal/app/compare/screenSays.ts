@@ -3,23 +3,46 @@
 // is hidden from the logged-in test user — the banner says so, and the list must not say «base and branch match» of
 // a page it was not shown.
 import { hiddenByLogin, type LoginHint } from "../../../branchmap/login-hint.js";
-import { isChecking, isLive } from "../../../compare/list.js";
+import { type Entry, isChecking, isLive, isOffPage, withoutQuery } from "../../../compare/list.js";
 import type { CompareState } from "./model";
 
 type Sight = Pick<
   CompareState,
-  "status" | "view" | "paused" | "branchmap" | "path" | "left" | "app"
+  "status" | "view" | "login" | "paused" | "branchmap" | "path" | "left" | "app"
 >;
 
 export function loginHintOf(state: Sight): LoginHint | null {
   const login = state.view?.login;
   if (state.status !== "ready" || !login || state.paused.length) return null;
   return hiddenByLogin(state.branchmap, {
-    loginOn: login.on,
+    // The mode asks for the test user; whether the versions are signed in is their agents' word.
+    signedIn: login.on && state.login.base === "ok" && state.login.branch === "ok",
     path: state.path,
     left: state.left,
     app: state.app,
   });
+}
+
+/** The versions nobody signed in though the mode asks for the test user: the auto login did not get through. */
+export const guestsOf = (s: Pick<CompareState, "login">): ("base" | "branch")[] =>
+  (["base", "branch"] as const).filter((side) => s.login[side] === "guest");
+
+/**
+ * Whether the list holds a difference no element of the page shows — an answer of the server, a schema, a test, an edit with
+ * one of these — and where it was found: on this very page (or on none: a schema is of no page), or elsewhere. «No difference
+ * found» is not said over the first; over the second it speaks of this page only. `shown` — the edits this page shows,
+ * `others` — the rest, each by what differs of it.
+ */
+export function foundInList(
+  path: string,
+  offPage: readonly Entry[],
+  shown: ReadonlyArray<{ evidence: readonly unknown[] }> = [],
+  others: ReadonlyArray<{ evidence: readonly unknown[] }> = [],
+): "here" | "elsewhere" | null {
+  const found = offPage.filter((e) => isOffPage(e) && !e.left);
+  if (shown.some((r) => r.evidence.length)) return "here";
+  if (found.some((e) => !e.page || withoutQuery(e.page) === withoutQuery(path))) return "here";
+  return found.length || others.some((r) => r.evidence.length) ? "elsewhere" : null;
 }
 
 /** What the list and the banners say of the page in front. */

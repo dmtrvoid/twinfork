@@ -175,8 +175,9 @@ export class ActionWindow {
   ): (final: Step) => void {
     let step = first;
     const { host } = this;
-    // The open action's report publishes the page (`reported`): a place read at this event points into the snapshot before
-    // it, one the portal no longer compares — read it again.
+    // The place is told by the snapshot published now. The one the aim came with may be of an older one, which the portal no
+    // longer compares: the open action's report publishes the page (`reported`), and so does a page that draws while the
+    // pointer is held — a drag's target is taken at its press and told at its release.
     const reports = this.open !== null;
     this.open?.close("now");
     const act = ++this.act;
@@ -185,7 +186,7 @@ export class ActionWindow {
     // The page's content before the click: at its press when the pointer made it, else now (a key's click).
     const content0 = pressed?.content ?? host.content();
     const before = host.here();
-    let at = aim?.at && reports ? host.placeOf(aim.el, false) : (aim?.at ?? null);
+    let at = aim?.at ? (host.placeOf(aim.el, false) ?? (reports ? null : aim.at)) : null;
     const placeless = aim && !at && aim.fit === "path" ? aim.el : null;
     const waitUntil = performance.now() + PLACE_WAIT_MS;
     let done = false;

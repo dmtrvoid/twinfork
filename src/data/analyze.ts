@@ -94,6 +94,7 @@ import type {
   FrontFacts,
   Json,
   Leg,
+  LegFacts,
   RequestOrigin,
   SideFacts,
   ValuePair,
@@ -313,6 +314,14 @@ const shows = (text: string, v: Json): boolean => {
   const said = shortValue(v);
   const digits = said.replace(/\D/g, "");
   return digits ? text.replace(/\D/g, "").includes(digits) : !!said && text.includes(said);
+};
+/** A text says a value whole: a number among its numbers («Like 11» says 11, «110» does not), a string as it is. */
+const saysWhole = (text: string | undefined, v: Json): boolean => {
+  const said = shortValue(v);
+  const digits = said.replace(/\D/g, "");
+  if (!text || !said) return false;
+  if (!digits || typeof v === "string") return text.includes(said);
+  return (text.match(/\d+(?:[\s,.]\d+)*/g) ?? []).some((n) => n.replace(/\D/g, "") === digits);
 };
 /** Worth matching by value alone: not a small count, not a flag. */
 const telling = (v: Json) =>
@@ -798,6 +807,15 @@ class Pairing implements EchoSource {
     return echo;
   }
 
+  /** A component the element stands in is given this value of the answer, by the field's name. */
+  given(at: NodePair, value: Leaf): boolean {
+    return this.aligned(at).some((c) =>
+      this.leaves(c).some(
+        (l) => valueKey(l) === valueKey(value) && lastKey(l.field) === lastKey(value.field),
+      ),
+    );
+  }
+
   /** The screen element of a root whose own value is exactly this one (an answer's field, a prop). */
   showing(b: Building, value: { base: Json; branch: Json }): ScreenDiff | undefined {
     const k = valueKey(value);
@@ -982,6 +1000,8 @@ interface Said {
   own: ScreenDiff[];
   /** The echo's values. */
   shown: ValuePair[];
+  /** The page's elements whose words changed. */
+  texts: readonly ScreenDiff[];
 }
 
 /** A root drawn from the candidate's own output: its headline's label and its own values. */
@@ -1039,9 +1059,29 @@ function describeUnknown(c: Extract<Cause, { kind: "unknown" }>, s: Said): Descr
   };
 }
 
+/**
+ * The screen after an answer that differs, when no element is the root's echo. An element whose words the branch changed too
+ * («12» → «Like 11») is an item of its own, yet it shows the value: the screen follows. Nothing but a small number says it is
+ * the answer's — not known. No element shows it — the same.
+ */
+function screenSaying(answered: readonly Leaf[], { pr, texts }: Said): LegFacts {
+  const says = texts.flatMap((s) => {
+    const leaf = answered.find((l) => saysWhole(s.before, l.base) && saysWhole(s.after, l.branch));
+    if (!leaf) return [];
+    const sure = pr.given(s.at, leaf) || (telling(leaf.base) && telling(leaf.branch));
+    return [{ value: pr.echoOf(s).value, sure }];
+  });
+  const sure = says.filter((x) => x.sure);
+  const facts = (sure.length ? sure : says).map((x) => x.value);
+  return { state: sure.length ? "follows" : says.length ? "unknown" : "same", facts };
+}
+
 /** A request's root after the request: the screen its echo, the list's rows, the answers. */
-function afterRequest(pair: RequestPair, { b, pr, shown }: Said) {
-  const screen = { state: shown.length ? ("follows" as const) : ("same" as const), facts: shown };
+function afterRequest(pair: RequestPair, s: Said, leaves: readonly Leaf[] = pair.answered) {
+  const { b, pr, shown } = s;
+  const screen: LegFacts = shown.length
+    ? { state: "follows", facts: shown }
+    : screenSaying(leaves, s);
   const only = b.screens.find((s) => s.kind === "only");
   const rows = only ? listCount(pr, only) : null;
   const count = (v: Json | undefined) =>
@@ -1088,8 +1128,8 @@ function describeAgain(c: Extract<Cause, { kind: "again" }>, s: Said): Described
 
 function describeBackend(c: Extract<Cause, { kind: "backend" }>, s: Said): Described {
   const { pair, field } = c;
-  const { screen } = afterRequest(pair, s);
   const leaves = fieldLeaves(c);
+  const { screen } = afterRequest(pair, s, leaves);
   return {
     label: `${pair.method} ${pair.resource} · ${field}`,
     // The numbers as the screen shows them, when an element shows exactly them; else cents as money.
@@ -1469,7 +1509,7 @@ function withoutVerdict(root: DataRoot, w: WrittenIn): DataRoot {
   };
 }
 
-function rootOf(b: Building, pr: Pairing, silent: Silent[]): Found {
+function rootOf(b: Building, pr: Pairing, silent: Silent[], texts: readonly ScreenDiff[]): Found {
   const { cause } = b;
   const rule = ruleOf(cause);
   const head = rule.head(cause, b, pr);
@@ -1497,7 +1537,7 @@ function rootOf(b: Building, pr: Pairing, silent: Silent[]): Found {
     silent,
     b.screens.concat(head ? [head] : []).map((s) => s.at),
   );
-  const d = rule.describe(cause, { b, pr, head, own, shown: echo.map((e) => e.value) });
+  const d = rule.describe(cause, { b, pr, head, own, shown: echo.map((e) => e.value), texts });
   const above = aboveOf(cause);
   const said: DataRoot = {
     key: b.key,
@@ -1614,7 +1654,8 @@ export function compareVersions(base: Version, branch: Version, ctx: PageContext
   }
 
   const silent = silentOf(pr);
-  const found = [...building.values()].map((b) => rootOf(b, pr, silent));
+  const texts = list.filter((s) => s.kind === "text");
+  const found = [...building.values()].map((b) => rootOf(b, pr, silent, texts));
   for (const [top, keys] of grew) {
     if (other.has(top) || keys.size !== 1 || keys.has(null)) continue;
     const [key] = keys;

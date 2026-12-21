@@ -21,6 +21,9 @@ const SKIP_DIRS = new Set([
   ".twinfork",
   ".vite",
   ".svelte-kit",
+  "bower_components",
+  "site-packages",
+  "venv",
 ]);
 /** A web app larger than this is not walked further: the map gets coarser, never slow. */
 export const MAX_FILES = 6000;
@@ -31,8 +34,12 @@ export interface ImportEdge {
   /** Local names this import binds (`import { A as B }` → B, default → its name). */
   names: string[];
   dynamic: boolean;
-  /** The exports it takes («default» — the default one); absent — any (`* as`, a re-export, `require`). */
+  /** The exports it takes («default» — the default one), one for each of `names`; absent — any (`* as`, `require`). */
   takes?: string[];
+  /** A re-export: the name it goes out under («*» — every one, under its own). */
+  as?: string;
+  /** Of a dynamic import, where it is written (offset): inside a route's element it is that route's. */
+  at?: number;
 }
 
 export interface GraphNode {
@@ -61,12 +68,22 @@ export class ImportGraph {
   bindingOf(path: string, name: string): string | undefined {
     return this.nodes.get(path)?.imports.find((e) => e.names.includes(name))?.to;
   }
+
+  /** The export a local name of `path` stands for, with its file; `take` null — any of them (`* as`). */
+  importOf(path: string, name: string): { to: string; take: string | null } | undefined {
+    const e = this.nodes.get(path)?.imports.find((x) => x.names.includes(name));
+    return e && { to: e.to, take: e.takes?.[e.names.indexOf(name)] ?? null };
+  }
 }
 
 const posix = (p: string) => p.split(sep).join("/");
 
-/** Source and style files under `dir` (worktree-relative), skipping build output and deps. */
-export function listSources(worktree: string, dir: string): string[] {
+/** Source and style files under `dir` (worktree-relative), skipping build output and deps; `wanted` — files of another kind. */
+export function listSources(
+  worktree: string,
+  dir: string,
+  wanted = (name: string) => isSource(name) || STYLE_EXT.some((e) => name.endsWith(e)),
+): string[] {
   const out: string[] = [];
   const walk = (abs: string) => {
     if (out.length >= MAX_FILES) return;
@@ -86,7 +103,7 @@ export function listSources(worktree: string, dir: string): string[] {
         continue;
       }
       if (st.isDirectory()) walk(p);
-      else if (isSource(name) || STYLE_EXT.some((e) => name.endsWith(e))) {
+      else if (wanted(name)) {
         out.push(posix(relative(worktree, p)));
       }
     }
@@ -113,12 +130,12 @@ export function makeResolver(): ResolverFactory {
   });
 }
 
+/** An import as it is written: the module asked for, and what an edge of the graph keeps of it. */
+type ImportSpec = { spec: string } & Omit<ImportEdge, "to">;
+
 /** Static imports, re-exports and literal dynamic imports of one file, with the names they bind. */
-export function importsOf(
-  path: string,
-  source: string,
-): Array<{ spec: string; names: string[]; dynamic: boolean; takes?: string[] }> {
-  const out: Array<{ spec: string; names: string[]; dynamic: boolean; takes?: string[] }> = [];
+export function importsOf(path: string, source: string): ImportSpec[] {
+  const out: ImportSpec[] = [];
   if (!isSource(path)) {
     // CSS @import: enough to tie a partial to its sheet.
     for (const m of source.matchAll(/@import\s+(?:url\()?["']([^"']+)["']/g)) {
@@ -149,17 +166,58 @@ export function importsOf(
   }
   for (const exp of parsed.module.staticExports) {
     for (const e of exp.entries) {
-      if (e.moduleRequest && !e.isType)
-        out.push({ spec: e.moduleRequest.value, names: [], dynamic: false });
+      if (!e.moduleRequest || e.isType) continue;
+      const spec = e.moduleRequest.value;
+      const from = e.importName.kind === "Name" ? e.importName.name : null;
+      const as = e.exportName.kind === "Default" ? "default" : e.exportName.name;
+      out.push({
+        spec,
+        names: [],
+        dynamic: false,
+        ...(from ? { takes: [from] } : {}),
+        as: as ?? "*",
+      });
     }
   }
   for (const d of parsed.module.dynamicImports) {
     const text = source.slice(d.moduleRequest.start, d.moduleRequest.end).trim();
     const lit = /^(["'`])([^"'`$]+)\1$/.exec(text);
-    if (lit?.[2]) out.push({ spec: lit[2], names: [], dynamic: true });
+    if (!lit?.[2]) continue;
+    const held = lazyAt(parsed.program as unknown as AstNode, d.start);
+    const takes = held && [LAZY_TAKES.exec(source.slice(held.from, held.to))?.[1] ?? "default"];
+    out.push({
+      spec: lit[2],
+      names: held ? [held.name] : [],
+      dynamic: true,
+      at: d.start,
+      ...(takes ? { takes } : {}),
+    });
   }
   if (REQUIRE_HINT.test(source)) out.push(...requiresOf(parsed.program as unknown as AstNode));
   return out;
+}
+
+/** `.then((m) => ({ default: m.Admin }))`: the export a lazy component is, when it is not the default one. */
+const LAZY_TAKES = /\bdefault:\s*\w+\.(\w+)/;
+
+/**
+ * The constant of the module a dynamic import stands behind — `const Settings = lazy(() => import("./Settings"))`, Next's
+ * `dynamic(…)`, a helper of the project's own: what the call gives is that module's component. Null — none: an import
+ * inside a function, or a constant that is itself the function (`const load = () => import(…)`).
+ */
+function lazyAt(program: AstNode, at: number): { name: string; from: number; to: number } | null {
+  for (const st of (program.body as AstNode[]) ?? []) {
+    const decl = st.type === "ExportNamedDeclaration" ? (st.declaration as AstNode | null) : st;
+    if (decl?.type !== "VariableDeclaration") continue;
+    for (const d of (decl.declarations as AstNode[]) ?? []) {
+      const init = d.init as AstNode | null;
+      const id = d.id as AstNode;
+      const [from, to] = [Number(init?.start), Number(init?.end)];
+      if (init?.type === "CallExpression" && id.type === "Identifier" && from <= at && at < to)
+        return { name: String(id.name), from, to };
+    }
+  }
+  return null;
 }
 
 const isFile = (abs: string): boolean => {
@@ -250,8 +308,8 @@ const isAst = (v: unknown): v is AstNode =>
   !!v && typeof v === "object" && typeof (v as AstNode).type === "string";
 
 /** The literal `require("x")` calls of a module, with the names they bind: `const a = …`, `const { b, c: d } = …`. */
-function requiresOf(program: AstNode): Array<{ spec: string; names: string[]; dynamic: boolean }> {
-  const out: Array<{ spec: string; names: string[]; dynamic: boolean }> = [];
+function requiresOf(program: AstNode): ImportSpec[] {
+  const out: ImportSpec[] = [];
   const specOf = (n: unknown): string | null => {
     if (!isAst(n) || n.type !== "CallExpression") return null;
     const callee = n.callee as AstNode;
@@ -267,12 +325,22 @@ function requiresOf(program: AstNode): Array<{ spec: string; names: string[]; dy
       return v?.type === "Identifier" ? [String(v.name)] : [];
     });
   };
+  /** `const { b, c: d } = require("x")` takes `b` and `c`; a name for the whole of it takes any. */
+  const takesOf = (id: AstNode): string[] =>
+    id.type !== "ObjectPattern"
+      ? []
+      : ((id.properties as AstNode[]) ?? []).flatMap((p) =>
+          p.type === "Property" ? [String((p.key as AstNode).name)] : [],
+        );
   const bound = new Set<AstNode>();
   const visit = (n: AstNode) => {
     if (n.type === "VariableDeclarator") {
       const spec = specOf(n.init);
       if (spec) {
-        out.push({ spec, names: namesOf(n.id as AstNode), dynamic: false });
+        const names = namesOf(n.id as AstNode);
+        const takes = takesOf(n.id as AstNode);
+        const known = names.length > 0 && takes.length === names.length;
+        out.push({ spec, names, dynamic: false, ...(known ? { takes } : {}) });
         bound.add(n.init as AstNode);
       }
     } else if (!bound.has(n)) {
@@ -289,14 +357,19 @@ function requiresOf(program: AstNode): Array<{ spec: string; names: string[]; dy
   return out;
 }
 
-/** The graph of every source under `dirs` (worktree-relative) of one version. */
+/**
+ * The graph of every source under `dirs` (worktree-relative) of one version, and of what those import from elsewhere in the
+ * repo — a monorepo's shared package: its button is drawn by the app's pages as much as the app's own.
+ */
 export function buildGraph(dir: string, dirs: string[]): ImportGraph {
   // The resolver answers real paths: /var/… on macOS is /private/var/….
   const worktree = realpathSync(dir);
   const graph = new ImportGraph();
   const resolver = makeResolver();
-  const files = [...new Set(dirs.flatMap((d) => listSources(worktree, d)))];
+  const files = new Set(dirs.flatMap((d) => listSources(worktree, d)));
+  // A set grows while it is walked: what a file leads to is read after it.
   for (const path of files) {
+    if (graph.nodes.size >= MAX_FILES) break;
     const abs = join(worktree, path);
     let source: string;
     try {
@@ -315,6 +388,8 @@ export function buildGraph(dir: string, dirs: string[]): ImportGraph {
         names: imp.names,
         dynamic: imp.dynamic,
         ...(imp.takes ? { takes: imp.takes } : {}),
+        ...(imp.as ? { as: imp.as } : {}),
+        ...(imp.at === undefined ? {} : { at: imp.at }),
       });
     }
     // A data file the module reads by a literal path is its dependency too.
@@ -329,6 +404,7 @@ export function buildGraph(dir: string, dirs: string[]): ImportGraph {
       }
     }
     graph.add({ path, imports });
+    for (const e of imports) if (isSource(e.to)) files.add(e.to);
   }
   return graph;
 }

@@ -4,9 +4,11 @@
 // - Next: files of `pages/` and `app/`.
 // A route ties a URL template to the component files that render it. A route with no path of
 // its own (a layout) covers every route under it.
+
 import { existsSync, readFileSync } from "node:fs";
 import { join, posix } from "node:path";
 import { parseSync } from "oxc-parser";
+import { exportsReached } from "./answer-lines.js";
 import { type ImportGraph, isSource } from "./graph.js";
 
 export interface RouteDef {
@@ -38,6 +40,17 @@ export interface RouteDef {
    * modules, `files`, aside). A module they lead to by imports is used by this route's page.
    */
   uses?: string[];
+  /**
+   * React Router: the components its element is made of — the page and what it is wrapped in (`<RequireAuth><Page/></…>`) —
+   * each by the file it is in and its name there: the export it is taken by («default»), or its own name in the file the
+   * route is defined in (`own`); null — not known which. Absent — the whole of each of `files`.
+   */
+  draws?: Array<{ file: string; name: string | null; own?: true }>;
+  /**
+   * Where in `definedIn` that element — of a server's route, its handlers — is written (offsets): a name used there is this
+   * route's, not the whole app's.
+   */
+  element?: [number, number];
 }
 
 export interface ViewUse {
@@ -49,11 +62,21 @@ export interface ViewUse {
 }
 
 const ROUTER_HINT =
-  /<Route\b|createBrowserRouter|createHashRouter|createMemoryRouter|useRoutes|RouteObject/;
+  /<\w*Route\b|createBrowserRouter|createHashRouter|createMemoryRouter|useRoutes|RouteObject/;
 
-/** Every route the app's sources define: React Router files of the graph, Next folders of `webDirs`. */
-export function findRoutes(worktree: string, graph: ImportGraph, webDirs: string[]): RouteDef[] {
+/**
+ * Every route the app's sources define: React Router files of the graph, Next folders of `webDirs`. `unread` takes the
+ * routes of the router's config whose address is computed (`path={make("team")}`): what they draw is known, where — is not.
+ */
+export function findRoutes(
+  worktree: string,
+  graph: ImportGraph,
+  webDirs: string[],
+  unread: RouteDef[] = [],
+): RouteDef[] {
   const out: RouteDef[] = [];
+  const router: RouteDef[] = [];
+  const texts = new Texts(worktree, graph);
   const server: ServerRoutes[] = [];
   const views: ViewsSetting = { dirs: [], engine: null };
   /** The modules the server puts into the views' shared context. */
@@ -66,11 +89,14 @@ export function findRoutes(worktree: string, graph: ImportGraph, webDirs: string
     } catch {
       continue;
     }
-    if (ROUTER_HINT.test(source)) out.push(...reactRouterRoutes(path, source, graph));
+    if (CONFIG_HINT.test(source)) out.push(...configRoutes(worktree, path, source, texts, unread));
+    if (ROUTER_HINT.test(source))
+      router.push(...reactRouterRoutes(path, source, graph, texts, unread));
     if (SERVER_HINT.test(source)) server.push(...serverRoutes(path, source, graph));
     if (VIEWS_HINT.test(source)) viewsSetting(worktree, path, source, webDirs, views);
     if (CONTEXT_HINT.test(source)) context.push(...contextFiles(path, source, graph));
   }
+  out.push(...nestedRouters(router));
   for (const s of server) {
     for (const r of s.routes) resolveViews(worktree, r, webDirs, views);
     // A route whose only sign of a page was a name: a page if a view of that name is on disk.
@@ -82,7 +108,7 @@ export function findRoutes(worktree: string, graph: ImportGraph, webDirs: string
         r.uses = [...new Set([...(r.uses ?? []), ...context])].sort();
     }
   }
-  out.push(...mounted(server));
+  out.push(...mounted(server, unread));
   for (const dir of webDirs) if (isNext(worktree, dir)) out.push(...nextRoutes(graph, dir));
   return out;
 }
@@ -149,6 +175,8 @@ interface ServerRoutes {
   /** Routers this file mounts: their file → the prefix. */
   mounts: Array<{ file: string; prefix: string }>;
   path: string;
+  /** Its routes are on a router (`Router()`) this file gives away without mounting it: their address is whoever mounts it's. */
+  loose?: true;
 }
 
 /** The `object.method(…)` of a call, by name. */
@@ -158,6 +186,13 @@ const methodOf = (call: Node): string | null => {
   const name = (callee.property as Node | undefined)?.name;
   return typeof name === "string" ? name : null;
 };
+
+/** Where a route's own call begins: at its method — in a chain (`new Hono().get(…).post(…)`) what stands before is other routes'. */
+const callStart = (call: Node): number => ((call.callee as Node).property as Node).start;
+
+/** What a route is given after its address: its handlers, as offsets. */
+const handlersAt = (call: Node, rest: readonly Node[]): [number, number] | null =>
+  rest[0] ? [rest[0].start, call.end - 1] : null;
 
 /** `res.send({ ok: true })`, `res.send([…])`: Express answers an object as JSON — no page. */
 const sendsData = (call: Node): boolean => {
@@ -257,16 +292,33 @@ function serverRoutes(path: string, source: string, graph: ImportGraph): ServerR
   }
   const out: ServerRoutes = { routes: [], mounts: [], path };
   const locals = localFunctions(program);
+  const routers = routersOf(program);
+  /** Routers of this very file, mounted here: their prefix. */
+  const here = new Map<string, string>();
+  const on = new Map<ServerRoute, string | null>();
   for (const n of walk(program)) {
     if (n.type !== "CallExpression") continue;
     const method = methodOf(n);
     const [first, ...rest] = (n.arguments as Node[]) ?? [];
     const address = stringValue(first);
+    if (method === "use" && address === null) {
+      // `app.use(router)`, `app.use(router.routes())`: at the mounter's own address.
+      for (const a of (n.arguments as Node[]) ?? []) {
+        const name = rootName(a);
+        if (name) routers.delete(name);
+        const file = name ? graph.bindingOf(path, name) : undefined;
+        if (file) out.mounts.push({ file, prefix: "" });
+      }
+      continue;
+    }
     if (!address?.startsWith("/")) continue;
     if (method === "route" || method === "use") {
-      const name = rest[0]?.type === "Identifier" ? String(rest[0].name) : null;
-      const file = name ? graph.bindingOf(path, name) : undefined;
-      if (file) out.mounts.push({ file, prefix: address });
+      for (const a of rest) {
+        const name = rootName(a);
+        const file = name ? graph.bindingOf(path, name) : undefined;
+        if (file) out.mounts.push({ file, prefix: address });
+        else if (name && routers.delete(name)) here.set(name, address);
+      }
       continue;
     }
     if (method !== "get") continue;
@@ -297,34 +349,155 @@ function serverRoutes(path: string, source: string, graph: ImportGraph): ServerR
       }
     }
     const uses = [...usedBy(rest, path, graph, locals)].filter((f) => !files.has(f)).sort();
-    out.routes.push({
+    const route: ServerRoute = {
       template: address === "/" ? "/" : address.replace(/\/+$/, ""),
       layout: false,
       files: [...files],
       definedIn: path,
-      lines: [lineOf(source, n.start), lineOf(source, n.end)],
+      lines: [lineOf(source, callStart(n)), lineOf(source, n.end)],
+      ...(handlersAt(n, rest) ? { element: handlersAt(n, rest) as [number, number] } : {}),
       server: true,
       ...(uses.length ? { uses } : {}),
       ...(named.length ? { named } : {}),
       ...(answers.length ? {} : { byViews: true as const }),
-    });
+    };
+    out.routes.push(route);
+    on.set(route, rootName((n.callee as Node).object as Node));
   }
+  for (const [route, name] of on) {
+    const prefix = here.get(name ?? "")?.replace(/\/+$/, "");
+    if (prefix) route.template = `${prefix}${route.template === "/" ? "" : route.template}`;
+  }
+  if (routers.size) out.loose = true;
   return out.routes.length || out.mounts.length ? [out] : [];
 }
 
-/** The routes with the prefix a router's mount gives them. */
-function mounted(servers: readonly ServerRoutes[]): RouteDef[] {
-  const prefixes = new Map<string, string>();
-  for (const s of servers) for (const m of s.mounts) prefixes.set(m.file, m.prefix);
+/**
+ * What a server of pages answers beside them — a form's POST, an answer in JSON: no page, and no other route's work either.
+ * `routes` — the app's, as `findRoutes` reads them.
+ */
+export function besidePages(
+  worktree: string,
+  graph: ImportGraph,
+  routes: readonly RouteDef[],
+): RouteDef[] {
+  const own = routes.filter((r) => r.server);
+  if (!own.length) return [];
+  const idOf = (r: RouteDef) => `${r.definedIn}:${r.element?.[0]}`;
+  const pages = new Set(own.map(idOf));
+  const files = new Set(own.map((r) => r.definedIn));
+  return endpointRoutes(worktree, graph).filter(
+    (r) => files.has(r.definedIn) && !pages.has(idOf(r)),
+  );
+}
+
+/** The name an expression starts at: `router`, `router.routes()`, `routes.render`. */
+function rootName(n: Node | undefined): string | null {
+  let x = n;
+  while (x && x.type !== "Identifier") {
+    if (x.type === "MemberExpression") x = x.object as Node;
+    else if (x.type === "CallExpression") x = x.callee as Node;
+    else return null;
+  }
+  return x ? String(x.name) : null;
+}
+
+/** The constants of a module that are routers to be mounted: `Router()`, `express.Router()`, `new Router()`. */
+function routersOf(program: Node): Set<string> {
+  const out = new Set<string>();
+  for (const n of walk(program)) {
+    if (n.type !== "VariableDeclarator") continue;
+    const init = n.init as Node | null;
+    if (init?.type !== "CallExpression" && init?.type !== "NewExpression") continue;
+    const callee = init.callee as Node;
+    const name = callee.type === "MemberExpression" ? (callee.property as Node).name : callee.name;
+    const id = n.id as Node;
+    if (name === "Router" && id.type === "Identifier") out.add(String(id.name));
+  }
+  return out;
+}
+
+/**
+ * The address a file's router is mounted at, through the files that mount one another. Null — it is not read: a router the file
+ * gives away (`loose`), mounted where nothing here sees it.
+ */
+function prefixes(
+  servers: ReadonlyArray<Pick<ServerRoutes, "path" | "mounts" | "loose">>,
+): (path: string) => string | null {
+  const by = new Map(servers.map((s) => [s.path, s]));
+  const mount = new Map<string, { prefix: string; in: string }>();
+  for (const s of servers)
+    for (const m of s.mounts)
+      if (!mount.has(m.file)) mount.set(m.file, { prefix: m.prefix, in: s.path });
+  const prefixOf = (path: string, seen: ReadonlySet<string> = new Set()): string | null => {
+    const m = mount.get(path);
+    if (!m || seen.has(path)) return by.get(path)?.loose ? null : "";
+    const above = prefixOf(m.in, new Set([...seen, path]));
+    return above === null ? null : `${above}${m.prefix.replace(/\/+$/, "")}`;
+  };
+  return prefixOf;
+}
+
+/** An address under what its router is mounted at: «/feed» at «/api/articles», «/» there. */
+const under = (prefix: string, address: string): string =>
+  `${prefix}${address === "/" ? "" : address}` || "/";
+
+/** The routes with the prefix a router's mount gives them; one nobody here mounts goes to `unread`. */
+function mounted(servers: readonly ServerRoutes[], unread: RouteDef[]): RouteDef[] {
+  const prefixOf = prefixes(servers);
   return servers.flatMap((s) => {
-    const prefix = prefixes.get(s.path);
-    return prefix
-      ? s.routes.map((r) => ({
-          ...r,
-          template: `${prefix.replace(/\/+$/, "")}${r.template === "/" ? "" : r.template}` || "/",
-        }))
-      : s.routes;
+    const prefix = prefixOf(s.path);
+    if (prefix === null) {
+      unread.push(...s.routes);
+      return [];
+    }
+    return prefix ? s.routes.map((r) => ({ ...r, template: under(prefix, r.template) })) : s.routes;
   });
+}
+
+const MOUNT_HINT = /\.(?:use|route|register)\(/;
+
+/**
+ * Where the routers of a backend are mounted: `app.use("/api/articles", articles)`, Hono's `app.route(…)`, Fastify's
+ * `app.register(articles, { prefix: "/api/articles" })`. By the file an endpoint is written in, the address before its own; ""
+ * — it is mounted at none, or where is not read.
+ */
+export function mountsIn(worktree: string, graph: ImportGraph): (path: string) => string {
+  const servers = [...graph.nodes.keys()].flatMap((path) => {
+    if (!isSource(path)) return [];
+    let program: Node;
+    try {
+      const source = readFileSync(join(worktree, path), "utf8");
+      if (!MOUNT_HINT.test(source)) return [];
+      program = parseSync(path, source).program as unknown as Node;
+    } catch {
+      return [];
+    }
+    const mounts = [...walk(program)].flatMap((n) => {
+      const method = n.type === "CallExpression" ? methodOf(n) : null;
+      if (method !== "use" && method !== "route" && method !== "register") return [];
+      const args = (n.arguments as Node[]) ?? [];
+      const address = method === "register" ? prefixOption(args[1]) : stringValue(args[0]);
+      const given = method === "register" ? args.slice(0, 1) : args;
+      return given.flatMap((a) => {
+        const name = stringValue(a) === null ? rootName(a) : null;
+        const file = name ? graph.bindingOf(path, name) : undefined;
+        return file ? [{ file, prefix: address?.startsWith("/") ? address : "" }] : [];
+      });
+    });
+    return mounts.length ? [{ path, mounts }] : [];
+  });
+  const prefixOf = prefixes(servers);
+  return (path) => prefixOf(path) ?? "";
+}
+
+/** `{ prefix: "/api/articles" }`: what Fastify mounts a plugin at. */
+function prefixOption(n: Node | undefined): string | null {
+  if (n?.type !== "ObjectExpression") return null;
+  const own = (n.properties as Node[]).find(
+    (p) => p.type === "Property" && (p.key as Node).name === "prefix",
+  );
+  return own ? stringValue(own.value as Node) : null;
 }
 
 // ---------- What the views share ----------
@@ -393,6 +566,8 @@ const isHandler = (n: Node | undefined): boolean =>
   n?.type === "ArrowFunctionExpression" ||
   n?.type === "FunctionExpression" ||
   n?.type === "Identifier" ||
+  // One of a controller's: `articles.feed`.
+  (n?.type === "MemberExpression" && !n.computed) ||
   // A handler wrapped (`wrap(async (req, res) => …)`, an async error catcher).
   (n?.type === "CallExpression" && ((n.arguments as Node[]) ?? []).some(isHandler));
 
@@ -405,36 +580,94 @@ export interface Endpoint {
   uses?: string[];
 }
 
+/** An endpoint that uses a file, with what of it: its exports by name; absent — a data file, or not known (`unread`). */
+export interface EndpointUsing extends Endpoint {
+  takes?: string[];
+  /** The file is code, and which lines of it the answer is made by cannot be told. */
+  unread?: true;
+}
+
 /**
  * The endpoints a backend file defines — `x.get("/path", handler)` and its kin, a handler
  * after the path (a client's `axios.get("/path", options)` has none) — each with the lines of its handler, so a change is
  * known to be in one; with `graph`, the files the handler uses.
  */
-export function endpointsOf(path: string, source: string, graph?: ImportGraph): Endpoint[] {
+export function endpointsOf(
+  path: string,
+  source: string,
+  graph?: ImportGraph,
+  /** What its router is mounted at (`mountsIn`). */
+  prefix = "",
+): Endpoint[] {
   if (!isSource(path)) return [];
+  const handled = handledIn(path, source);
+  const locals =
+    graph && handled.length
+      ? localFunctions(parseSync(path, source).program as unknown as Node)
+      : new Map<string, Node>();
+  return handled.map(({ call, method, address, rest }) => {
+    const uses = graph ? [...usedBy(rest, path, graph, locals)].sort() : [];
+    return {
+      endpoint: `${method.toUpperCase()} ${under(prefix, address)}`,
+      lines: [lineOf(source, callStart(call)), lineOf(source, call.end)] as [number, number],
+      ...(uses.length ? { uses } : {}),
+    };
+  });
+}
+
+/**
+ * The endpoints of a backend as routes of it: the address, the lines that answer. No page — what asks for them is the web
+ * code's to say.
+ */
+export function endpointRoutes(worktree: string, graph: ImportGraph): RouteDef[] {
+  const mountOf = mountsIn(worktree, graph);
+  return [...graph.nodes.keys()].flatMap((path) => {
+    if (!isSource(path)) return [];
+    let source: string;
+    try {
+      source = readFileSync(join(worktree, path), "utf8");
+    } catch {
+      return [];
+    }
+    if (!ENDPOINT_HINT.test(source)) return [];
+    return handledIn(path, source).map(({ call, address, rest }): RouteDef => {
+      const element = handlersAt(call, rest);
+      return {
+        template: under(mountOf(path), address),
+        layout: false,
+        files: [],
+        definedIn: path,
+        lines: [lineOf(source, callStart(call)), lineOf(source, call.end)],
+        ...(element ? { element } : {}),
+        api: true,
+      };
+    });
+  });
+}
+
+const ENDPOINT_HINT = /\.(?:get|post|put|patch|delete)\(\s*["'`]\//;
+
+/** The calls of a file that give an address of the server a handler. */
+function handledIn(
+  path: string,
+  source: string,
+): Array<{ call: Node; method: string; address: string; rest: Node[] }> {
   let program: Node;
   try {
     program = parseSync(path, source).program as unknown as Node;
   } catch {
     return [];
   }
-  const locals = graph ? localFunctions(program) : new Map<string, Node>();
-  const out: Endpoint[] = [];
-  for (const n of walk(program)) {
-    if (n.type !== "CallExpression") continue;
-    const method = methodOf(n);
-    if (!method || !ENDPOINT_METHODS.has(method)) continue;
-    const [first, ...rest] = (n.arguments as Node[]) ?? [];
+  return [...walk(program)].flatMap((call) => {
+    if (call.type !== "CallExpression") return [];
+    const method = methodOf(call);
+    if (!method || !ENDPOINT_METHODS.has(method)) return [];
+    const [first, ...rest] = (call.arguments as Node[]) ?? [];
     const address = stringValue(first);
-    if (!address?.startsWith("/") || !rest.some(isHandler)) continue;
-    const uses = graph ? [...usedBy(rest, path, graph, locals)].sort() : [];
-    out.push({
-      endpoint: `${method.toUpperCase()} ${address}`,
-      lines: [lineOf(source, n.start), lineOf(source, n.end)],
-      ...(uses.length ? { uses } : {}),
-    });
-  }
-  return out;
+    return address?.startsWith("/") && rest.some(isHandler)
+      ? [{ call, method, address, rest }]
+      : [];
+  });
 }
 
 /** How many files that lead to a backend file by imports are read for the endpoints that use it. */
@@ -445,7 +678,12 @@ const USERS_READ = 500;
  * one of its modules reads (graph.ts) — the handlers that refer to it or to a file that leads to it by imports. Read from
  * the files above it in `graph` (the service's own import graph), once each endpoint.
  */
-export function endpointsUsing(worktree: string, graph: ImportGraph, path: string): Endpoint[] {
+export function endpointsUsing(
+  worktree: string,
+  graph: ImportGraph,
+  path: string,
+  mountOf: (path: string) => string = mountsIn(worktree, graph),
+): EndpointUsing[] {
   const reach = new Set([path]);
   const queue = [path];
   for (let i = 0; i < queue.length && reach.size < USERS_READ; i++) {
@@ -455,17 +693,35 @@ export function endpointsUsing(worktree: string, graph: ImportGraph, path: strin
       queue.push(up);
     }
   }
-  const out = new Map<string, Endpoint>();
+  const out = new Map<string, EndpointUsing>();
+  const texts = new Map<string, string | null>();
+  const read = (file: string): string | null => {
+    let text = texts.get(file);
+    if (text !== undefined) return text;
+    try {
+      text = readFileSync(join(worktree, file), "utf8");
+    } catch {
+      text = null;
+    }
+    texts.set(file, text);
+    return text;
+  };
   for (const file of reach) {
     if (file === path || !isSource(file)) continue;
-    let source: string;
-    try {
-      source = readFileSync(join(worktree, file), "utf8");
-    } catch {
-      continue;
-    }
-    for (const e of endpointsOf(file, source, graph)) {
-      if (e.uses?.some((u) => reach.has(u)) && !out.has(e.endpoint)) out.set(e.endpoint, e);
+    const source = read(file);
+    if (source === null) continue;
+    for (const e of endpointsOf(file, source, graph, mountOf(file))) {
+      if (!e.uses?.some((u) => reach.has(u)) || out.has(e.endpoint)) continue;
+      const [from, to] = e.lines;
+      const body = source
+        .split("\n")
+        .slice(from - 1, to)
+        .join("\n");
+      const takes = isSource(path) ? exportsReached(graph, read, file, body, path) : null;
+      out.set(e.endpoint, {
+        ...e,
+        ...(takes ? { takes } : isSource(path) ? { unread: true as const } : {}),
+      });
     }
   }
   return [...out.values()];
@@ -693,19 +949,215 @@ function jsxName(n: Node | undefined): string {
   return "";
 }
 
-/** What renders: a component name in an element, `Component={X}`, or a lazy `import("…")`. */
-function renderTarget(value: Node | undefined, source: string): { name?: string; spec?: string } {
-  if (!value) return {};
+/** A component an element names: `X`, `ns.X` (its namespace's name with it), or a lazy `import("…")`. */
+interface Drawn {
+  name?: string;
+  /** Of `ns.X`: the name bound in this file. */
+  of?: string;
+  spec?: string;
+}
+
+/**
+ * What renders: every component the element is made of — the page and its wrappers, those given as props too
+ * (`<Guard page={<Page/>}>`) —, `Component={X}`, or a lazy `import("…")`.
+ */
+function renderTargets(value: Node | undefined, source: string): Drawn[] {
+  if (!value) return [];
   let v = value;
   if (v.type === "JSXExpressionContainer") v = v.expression as Node;
-  if (v.type === "JSXElement") {
-    const name = jsxName((v.openingElement as Node).name as Node);
-    return name ? { name } : {};
+  if (v.type === "Identifier") return [{ name: String(v.name) }];
+  const out = new Map<string, Drawn>();
+  for (const n of walk(v)) {
+    if (n.type !== "JSXOpeningElement") continue;
+    const tag = n.name as Node;
+    const name = jsxName(tag);
+    if (!/^\p{Lu}/u.test(name)) continue;
+    let root = tag;
+    while (root.type === "JSXMemberExpression") root = root.object as Node;
+    const of = root === tag ? undefined : jsxName(root);
+    out.set(`${of ?? ""}.${name}`, { name, ...(of ? { of } : {}) });
   }
-  if (v.type === "Identifier") return { name: String(v.name) };
+  if (out.size) return [...out.values()];
   // lazy: () => import("./X") or lazy(() => import("./X"))
   const m = /import\(\s*(["'`])([^"'`]+)\1\s*\)/.exec(source.slice(v.start, v.end));
-  return m?.[2] ? { spec: m[2] } : {};
+  return m?.[2] ? [{ spec: m[2] }] : [];
+}
+
+/** How many names one address is read through: `paths.team` → its file → another constant. */
+const TEXT_DEPTH = 6;
+
+/**
+ * The text an expression is, read without running it: a literal, a template or a sum of such, a constant of the module, a key
+ * of its object (`paths.app.team`), a member of an enum — of this file or of the one it is imported from.
+ */
+class Texts {
+  private programs = new Map<string, Node | null>();
+  private readonly worktree: string;
+  private readonly graph: ImportGraph;
+
+  constructor(worktree: string, graph: ImportGraph) {
+    this.worktree = worktree;
+    this.graph = graph;
+  }
+
+  /** Null — it is computed, or of no file of the project. */
+  of(n: Node | undefined, path: string): string | null {
+    const v = this.value(n, path, TEXT_DEPTH);
+    return v && typeof v.text === "string" ? v.text : null;
+  }
+
+  private program(path: string): Node | null {
+    let p = this.programs.get(path);
+    if (p === undefined) {
+      try {
+        const source = readFileSync(join(this.worktree, path), "utf8");
+        p = parseSync(path, source).program as unknown as Node;
+      } catch {
+        p = null;
+      }
+      this.programs.set(path, p);
+    }
+    return p;
+  }
+
+  /** A text, or an object to take a key of — with the file it is written in. */
+  private value(
+    n: Node | undefined,
+    path: string,
+    left: number,
+  ): { text?: string; object?: Node; path: string } | null {
+    if (!n || left < 0) return null;
+    const text = stringValue(n);
+    if (text !== null) return { text, path };
+    const join2 = (parts: Array<Node | string>): { text: string; path: string } | null => {
+      const all = parts.map((p) =>
+        typeof p === "string" ? p : this.value(p, path, left - 1)?.text,
+      );
+      return all.every((t) => typeof t === "string") ? { text: all.join(""), path } : null;
+    };
+    switch (n.type) {
+      case "JSXExpressionContainer":
+      case "TSAsExpression":
+      case "TSSatisfiesExpression":
+      case "TSNonNullExpression":
+      case "ParenthesizedExpression":
+        return this.value(n.expression as Node, path, left);
+      case "TemplateLiteral": {
+        const quasis = n.quasis as Node[];
+        const expressions = n.expressions as Node[];
+        return join2(
+          quasis.flatMap((q, i) => {
+            const said = String((q.value as { cooked: string }).cooked);
+            const next = expressions[i];
+            return next ? [said, next] : [said];
+          }),
+        );
+      }
+      case "BinaryExpression":
+        return n.operator === "+" ? join2([n.left as Node, n.right as Node]) : null;
+      case "CallExpression":
+        return /^Object\.freeze$/.test(callTextOf(n))
+          ? this.value((n.arguments as Node[])[0], path, left - 1)
+          : null;
+      case "ObjectExpression":
+      case "TSEnumDeclaration":
+        return { object: n, path };
+      case "Identifier":
+        return this.named(String(n.name), path, left - 1);
+      case "MemberExpression": {
+        const key = n.computed
+          ? stringValue(n.property as Node)
+          : String((n.property as Node).name);
+        const object = n.object as Node;
+        // `import * as paths from "./paths"`: the key is a constant of that file.
+        if (object.type === "Identifier" && key) {
+          const from = this.graph.importOf(path, String(object.name));
+          if (from && from.take === null) return this.exported(key, from.to, left - 1);
+        }
+        const held = this.value(object, path, left - 1);
+        return held?.object && key
+          ? this.value(keyOf(held.object, key), held.path, left - 1)
+          : null;
+      }
+      default:
+        return null;
+    }
+  }
+
+  private named(name: string, path: string, left: number) {
+    const own = declaredAs(this.program(path), name);
+    if (own) return this.value(own, path, left);
+    const from = this.graph.importOf(path, name);
+    return from?.take ? this.exported(from.take, from.to, left) : null;
+  }
+
+  /** What a file gives out under `name`, followed through its re-exports. */
+  private exported(
+    name: string,
+    path: string,
+    left: number,
+  ): { text?: string; object?: Node; path: string } | null {
+    if (left < 0) return null;
+    const program = this.program(path);
+    const own = name === "default" ? defaultOf(program) : declaredAs(program, name);
+    if (own) return this.value(own, path, left - 1);
+    for (const e of this.graph.nodes.get(path)?.imports ?? []) {
+      if (e.as !== name && e.as !== "*") continue;
+      const found = this.exported(e.as === "*" ? name : (e.takes?.[0] ?? name), e.to, left - 1);
+      if (found) return found;
+    }
+    return null;
+  }
+}
+
+const callTextOf = (n: Node): string =>
+  (n.callee as Node).type === "MemberExpression" || (n.callee as Node).type === "Identifier"
+    ? callText(n)
+    : "";
+
+/** The value of a key of an object, or of a member of an enum. */
+function keyOf(object: Node, key: string): Node | undefined {
+  const list =
+    object.type === "ObjectExpression"
+      ? (object.properties as Node[])
+      : (((object.body as Node | undefined)?.members ?? object.members) as Node[] | undefined);
+  const found = list?.find((p) => {
+    const k = (p.key ?? p.id) as Node | undefined;
+    return k?.name === key || k?.value === key;
+  });
+  return (found?.value ?? found?.initializer) as Node | undefined;
+}
+
+/** What a module's own constant is, or its enum. */
+function declaredAs(program: Node | null, name: string): Node | undefined {
+  for (const st of (program?.body as Node[]) ?? []) {
+    const decl = st.type === "ExportNamedDeclaration" ? (st.declaration as Node | null) : st;
+    if (decl?.type === "TSEnumDeclaration" && (decl.id as Node).name === name) return decl;
+    if (decl?.type !== "VariableDeclaration") continue;
+    for (const d of (decl.declarations as Node[]) ?? [])
+      if ((d.id as Node).name === name) return (d.init as Node | null) ?? undefined;
+  }
+  return undefined;
+}
+
+const defaultOf = (program: Node | null): Node | undefined =>
+  ((program?.body as Node[]) ?? []).find((st) => st.type === "ExportDefaultDeclaration")
+    ?.declaration as Node | undefined;
+
+/** The names a module declares at its top: functions, classes, constants. */
+function declaredNames(program: Node): Set<string> {
+  const out = new Set(localFunctions(program).keys());
+  for (const st of (program.body as Node[]) ?? []) {
+    const decl = /^Export(?:Named|Default)Declaration$/.test(st.type)
+      ? (st.declaration as Node | null)
+      : st;
+    const id = decl?.id as Node | null | undefined;
+    if (id?.type === "Identifier") out.add(String(id.name));
+    if (decl?.type === "VariableDeclaration")
+      for (const d of decl.declarations as Node[])
+        if ((d.id as Node).type === "Identifier") out.add(String((d.id as Node).name));
+  }
+  return out;
 }
 
 function stringValue(n: Node | undefined): string | null {
@@ -719,7 +1171,13 @@ function stringValue(n: Node | undefined): string | null {
   return null;
 }
 
-function reactRouterRoutes(path: string, source: string, graph: ImportGraph): RouteDef[] {
+function reactRouterRoutes(
+  path: string,
+  source: string,
+  graph: ImportGraph,
+  texts: Texts,
+  unread: RouteDef[],
+): RouteDef[] {
   let program: Node;
   try {
     program = parseSync(path, source).program as unknown as Node;
@@ -727,57 +1185,84 @@ function reactRouterRoutes(path: string, source: string, graph: ImportGraph): Ro
     return [];
   }
   const out: RouteDef[] = [];
-  const fileOf = (t: { name?: string; spec?: string }): string[] => {
-    if (t.name) return [graph.bindingOf(path, t.name) ?? path];
-    if (t.spec) {
+  const declared = declaredNames(program);
+  const drawnBy = (targets: Drawn[]): NonNullable<RouteDef["draws"]> =>
+    targets.flatMap((t) => {
+      if (t.name) {
+        const from = graph.importOf(path, t.of ?? t.name);
+        if (from) return [{ file: from.to, name: t.of ? t.name : from.take }];
+        // A component of a package (`<Suspense>`, `<Navigate>`) is no file of the project.
+        return declared.has(t.of ?? t.name)
+          ? [{ file: path, name: t.name, own: true as const }]
+          : [];
+      }
       const dyn = graph.nodes.get(path)?.imports.filter((e) => e.dynamic) ?? [];
       // the lazy import is one of this file's dynamic imports; match by the last path segment
       const tail =
         t.spec
-          .replace(/\.[a-z]+$/, "")
+          ?.replace(/\.[a-z]+$/, "")
           .split("/")
           .pop() ?? "";
       const hit = dyn.find((e) => e.to.replace(/\.[a-z]+$/, "").endsWith(`/${tail}`));
-      return hit ? [hit.to] : [];
-    }
-    return [];
-  };
+      return hit ? [{ file: hit.to, name: null }] : [];
+    });
+  /** `own` — the route's path: undefined — none written, null — written, and not read. Null — neither is its template. */
   const add = (
-    prefix: string,
-    own: string | null,
-    target: { name?: string; spec?: string },
+    prefix: string | null,
+    own: string | null | undefined,
+    value: Node | undefined,
+    targets: Drawn[],
     n: Node,
     layout: boolean,
-  ) => {
-    const template = joinPath(prefix, own);
-    out.push({
-      template,
+  ): string | null => {
+    const known = own !== null && (prefix !== null || own?.startsWith("/"));
+    const template = known ? joinPath(prefix ?? "", own ?? null) : null;
+    const draws = drawnBy(targets);
+    (template === null ? unread : out).push({
+      template: template ?? "",
       layout,
-      files: fileOf(target),
+      files: [...new Set(draws.map((d) => d.file))],
       definedIn: path,
       lines: [lineOf(source, n.start), lineOf(source, n.end)],
+      ...(draws.length ? { draws } : {}),
+      ...(value ? { element: [value.start, value.end] as [number, number] } : {}),
     });
     return template;
   };
 
-  // JSX: <Route path="…" element={<X/>}>…</Route>
-  const jsxRoute = (el: Node, prefix: string) => {
+  // JSX: <Route path="…" element={<X/>}>…</Route>, and the older `component={X}`, `render={…}`, <Route path="…"><X/></Route>.
+  // A route of the project's own (`<PrivateRoute path="…">`) is a route too: it draws itself around its page.
+  const routeTag = (el: Node): string | null => {
+    const opening = el.openingElement as Node;
+    const name = jsxName(opening.name as Node);
+    if (name === "Route") return name;
+    const addressed = ((opening.attributes as Node[]) ?? []).some(
+      (a) => a.type === "JSXAttribute" && jsxName(a.name as Node) === "path",
+    );
+    return name.endsWith("Route") && addressed ? name : null;
+  };
+  const jsxRoute = (el: Node, prefix: string | null) => {
     const opening = el.openingElement as Node;
     const attrs = new Map<string, Node | undefined>();
     for (const a of (opening.attributes as Node[]) ?? []) {
       if (a.type === "JSXAttribute")
         attrs.set(jsxName(a.name as Node), a.value as Node | undefined);
     }
-    const own = attrs.has("index") ? null : stringValue(attrs.get("path"));
-    const target = renderTarget(
-      attrs.get("element") ?? attrs.get("Component") ?? attrs.get("lazy"),
-      source,
-    );
-    const nested = ((el.children as Node[]) ?? []).filter(
-      (c) =>
-        c.type === "JSXElement" && jsxName((c.openingElement as Node).name as Node) === "Route",
-    );
-    const here = add(prefix, own, target, el, nested.length > 0);
+    const written = attrs.has("path") && !attrs.has("index");
+    const own = written ? texts.of(attrs.get("path"), path) : undefined;
+    const inside = ((el.children as Node[]) ?? []).filter((c) => c.type === "JSXElement");
+    const nested = inside.filter((c) => routeTag(c) !== null);
+    const value =
+      attrs.get("element") ??
+      attrs.get("Component") ??
+      attrs.get("component") ??
+      attrs.get("render") ??
+      attrs.get("lazy") ??
+      inside.find((c) => !nested.includes(c));
+    const tag = routeTag(el);
+    const targets = renderTargets(value, source);
+    if (tag && tag !== "Route") targets.push({ name: tag });
+    const here = add(prefix, own, value, targets, el, nested.length > 0);
     for (const c of nested) jsxRoute(c, here);
   };
 
@@ -793,27 +1278,21 @@ function reactRouterRoutes(path: string, source: string, graph: ImportGraph): Ro
     (prop(o, "path") !== undefined ||
       prop(o, "index") !== undefined ||
       prop(o, "children") !== undefined);
-  const objectRoute = (o: Node, prefix: string) => {
-    const own = prop(o, "index") ? null : stringValue(prop(o, "path"));
+  const objectRoute = (o: Node, prefix: string | null) => {
+    const at = prop(o, "index") ? undefined : prop(o, "path");
+    const own = at && texts.of(at, path);
     const kids = prop(o, "children");
     const list =
       kids?.type === "ArrayExpression"
         ? ((kids.elements as Node[]) ?? []).filter(isRouteObject)
         : [];
-    const target = renderTarget(
-      prop(o, "element") ?? prop(o, "Component") ?? prop(o, "lazy"),
-      source,
-    );
-    const here = add(prefix, own, target, o, list.length > 0);
+    const value = prop(o, "element") ?? prop(o, "Component") ?? prop(o, "lazy");
+    const here = add(prefix, own, value, renderTargets(value, source), o, list.length > 0);
     for (const c of list) objectRoute(c, here);
   };
 
   const visit = (n: Node, inRoute: boolean) => {
-    if (
-      !inRoute &&
-      n.type === "JSXElement" &&
-      jsxName((n.openingElement as Node).name as Node) === "Route"
-    ) {
+    if (!inRoute && n.type === "JSXElement" && routeTag(n) !== null) {
       jsxRoute(n, "");
       return;
     }
@@ -828,6 +1307,116 @@ function reactRouterRoutes(path: string, source: string, graph: ImportGraph): Ro
   };
   visit(program, false);
   return out;
+}
+
+/** React Router's own list of files (`app/routes.ts`): `route("tickets/:id", "routes/ticket.tsx")`. */
+const CONFIG_HINT = /["']@react-router\/dev\/routes["']/;
+
+/** `index(file)`, `route(path, file, children?)`, `layout(file, children)`, `prefix(path, children)`; files are beside the list. */
+function configRoutes(
+  worktree: string,
+  path: string,
+  source: string,
+  texts: Texts,
+  unread: RouteDef[],
+): RouteDef[] {
+  let program: Node;
+  try {
+    program = parseSync(path, source).program as unknown as Node;
+  } catch {
+    return [];
+  }
+  const out: RouteDef[] = [];
+  const fileOf = (n: Node | undefined): string[] => {
+    const name = texts.of(n, path);
+    const at = name === null ? null : inRepo(posix.join(dirOf(path), name));
+    return at && existsSync(join(worktree, at)) ? [at] : [];
+  };
+  const read = (n: Node | undefined, prefix: string | null) => {
+    if (!n) return;
+    if (n.type === "SpreadElement") return read(n.argument as Node, prefix);
+    if (n.type === "ArrayExpression") {
+      for (const e of (n.elements as Node[]) ?? []) read(e, prefix);
+      return;
+    }
+    if (n.type !== "CallExpression") return;
+    const [first, second, ...rest] = (n.arguments as Node[]) ?? [];
+    const kids = [second, ...rest].find((a) => a?.type === "ArrayExpression");
+    const under = (own: string | null) =>
+      own === null || prefix === null ? null : joinPath(prefix, own.replace(/^\//, ""));
+    const add = (template: string | null, file: Node | undefined, layout: boolean) =>
+      (template === null ? unread : out).push({
+        template: template ?? "",
+        layout,
+        files: fileOf(file),
+        definedIn: path,
+        lines: [lineOf(source, n.start), lineOf(source, n.end)],
+      });
+    switch (callTextOf(n)) {
+      case "index":
+        return void add(prefix === null ? null : prefix || "/", first, false);
+      case "route": {
+        const here = under(texts.of(first, path));
+        add(here, second, !!kids);
+        return read(kids, here);
+      }
+      case "layout":
+        add(prefix, first, true);
+        return read(kids, prefix);
+      case "prefix":
+        return read(kids, under(texts.of(first, path)));
+    }
+  };
+  for (const st of (program.body as Node[]) ?? []) {
+    if (st.type !== "ExportDefaultDeclaration") continue;
+    let list = st.declaration as Node;
+    while (/^TS\w+Expression$/.test(list.type)) list = list.expression as Node;
+    read(list, "");
+  }
+  // The root of such an app is around every page of it.
+  const root = ["root.tsx", "root.jsx"].map((f) => posix.join(dirOf(path), f));
+  for (const f of root.filter((r) => existsSync(join(worktree, r))))
+    out.push({ template: "", layout: true, files: [f], definedIn: f, lines: [1, 1] });
+  return out;
+}
+
+/**
+ * Routers inside routers: a route «/app/*» drawn by a component whose file defines routes of its own (`<Routes>` in it) — those
+ * are under its address, and it is their layout.
+ */
+function nestedRouters(routes: RouteDef[]): RouteDef[] {
+  const byFile = new Map<string, RouteDef[]>();
+  for (const r of routes) byFile.set(r.definedIn, [...(byFile.get(r.definedIn) ?? []), r]);
+  const prefixes = new Map<string, string>();
+  const around = new Set<RouteDef>();
+  for (const r of routes) {
+    if (!r.template.endsWith("/*") || r.template === "/*") continue;
+    for (const f of r.files) {
+      if (f === r.definedIn || !byFile.has(f) || prefixes.has(f)) continue;
+      prefixes.set(f, r.template.slice(0, -2));
+      around.add(r);
+    }
+  }
+  if (!prefixes.size) return routes;
+  const defined = new Map(routes.flatMap((r) => r.files.map((f) => [f, r.definedIn] as const)));
+  const prefixOf = (file: string): string => {
+    let out = "";
+    const seen = new Set<string>();
+    for (let f: string | undefined = file; f && !seen.has(f); f = defined.get(f)) {
+      seen.add(f);
+      out = `${prefixes.get(f) ?? ""}${out}`;
+    }
+    return out;
+  };
+  return routes.map((r) => {
+    const prefix = prefixOf(r.definedIn);
+    const own = around.has(r) ? r.template.slice(0, -2) : r.template;
+    return {
+      ...r,
+      template: prefix ? `${prefix}${own === "/" ? "" : own}` : own,
+      layout: r.layout || around.has(r),
+    };
+  });
 }
 
 // ---------- Next ----------

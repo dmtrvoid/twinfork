@@ -107,32 +107,38 @@ const isSpace = (n: unknown): boolean => isNode(n) && n.type === "Literal" && n.
 /**
  * The children of a JSX element: its texts beside each other as one (a `{" "}` is a space of text, a `{/* *\/}` nothing),
  * the ASCII whitespace in them run together as the page runs it; U+00A0 and the rest are characters. A string in an
- * expression is a value, compared as written (`white-space: pre-line` shows its line breaks). A text of whitespace
- * alone at the start or the end, beside an element: the formatter's `{" "}` before a line break, which no line of the
- * page shows.
+ * expression is a value, compared as written (`white-space: pre-line` shows its line breaks).
  */
-function jsxChildren(children: unknown[], erase: boolean): unknown[] {
-  const out: Array<{ text: string } | { node: unknown }> = [];
+export function jsxRun(children: readonly unknown[]): Array<{ text: string } | { node: Node }> {
+  const out: Array<{ text: string } | { node: Node }> = [];
   for (const c of children) {
     if (!isNode(c)) continue;
     const inner = c.type === "JSXExpressionContainer" && isNode(c.expression) ? c.expression : null;
     if (inner?.type === "JSXEmptyExpression") continue;
     const text = c.type === "JSXText" ? jsxText(String(c.value)) : isSpace(inner) ? " " : null;
     const last = out[out.length - 1];
-    if (text === null) out.push({ node: canon(c, erase) });
+    if (text === null) out.push({ node: c });
     else if (last && "text" in last) last.text += text;
     else out.push({ text });
   }
-  const texts = out.map((p) => ("text" in p ? { text: p.text.replace(/[ \t\r\n]+/g, " ") } : p));
+  return out
+    .map((p) => ("text" in p ? { text: p.text.replace(/[ \t\r\n]+/g, " ") } : p))
+    .filter((p) => !("text" in p) || p.text !== "");
+}
+
+/**
+ * The same as data. A text of whitespace alone at the start or the end, beside an element, is left out: the formatter's
+ * `{" "}` before a line break, which no line of the page shows.
+ */
+function jsxChildren(children: unknown[], erase: boolean): unknown[] {
+  const texts = jsxRun(children);
   const blankBesideElement = (i: number, beside: number) => {
     const p = texts[i];
     return !!p && "text" in p && p.text === " " && !!texts[beside] && !("text" in texts[beside]);
   };
   if (blankBesideElement(0, 1)) texts.shift();
   if (blankBesideElement(texts.length - 1, texts.length - 2)) texts.pop();
-  return texts
-    .filter((p) => !("text" in p) || p.text !== "")
-    .map((p) => ("text" in p ? ["#text", p.text] : p.node));
+  return texts.map((p) => ("text" in p ? ["#text", p.text] : canon(p.node, erase)));
 }
 
 /**
@@ -177,7 +183,8 @@ function canon(v: unknown, erase: boolean): unknown {
     return canon(n.expression, erase);
   if (n.type === "Literal")
     return ["Literal", typeof n.value, n.regex ? canon(n.regex, erase) : canon(n.value, erase)];
-  if (n.type === "TemplateLiteral") return template(n, erase);
+  if (n.type === "TemplateLiteral")
+    return ["TemplateLiteral", templateTexts(n), canon(n.expressions, erase)];
   const out: unknown[] = [n.type];
   for (const [k, x] of Object.entries(n)) {
     if (k === "type" || NOT_MEANING.has(k) || (erase && TYPE_KEYS.has(k))) continue;
@@ -199,19 +206,23 @@ function canon(v: unknown, erase: boolean): unknown {
 
 const rawOf = (q: unknown) => String((isNode(q) && (q.value as { raw?: unknown })?.raw) ?? "");
 /** A tag in a template's text — `<div`, `</p>`, `<br/>`: the template is markup. */
-const MARKUP = /<\/?[A-Za-z][\w:-]*(?=[\s/>]|$)/;
+export const MARKUP = /<\/?[A-Za-z][\w:-]*(?=[\s/>]|$)/;
+
+const quasisOf = (n: Node): unknown[] => (Array.isArray(n.quasis) ? n.quasis : []);
+/** The template is a piece of a page. */
+export const isMarkupTemplate = (n: Node): boolean =>
+  quasisOf(n).some((q) => MARKUP.test(rawOf(q)));
 
 /**
- * A template literal as written. In one of markup only, a line break with the indent around it reads as one: the
- * formatter's re-indent between tags, which HTML runs together. In any other — YAML,
+ * The texts of a template literal as written. In one of markup only, a line break with the indent around it reads as one:
+ * the formatter's re-indent between tags, which HTML runs together. In any other — YAML,
  * markdown, a letter — spaces and line breaks are compared as they are.
  */
-function template(n: Node, erase: boolean): unknown {
-  const quasis = Array.isArray(n.quasis) ? n.quasis : [];
-  const markup = quasis.some((q) => MARKUP.test(rawOf(q)));
-  const text = (q: unknown) =>
-    markup ? rawOf(q).replace(/[ \t]*(?:\r?\n[ \t]*)+/g, "\n") : rawOf(q);
-  return ["TemplateLiteral", quasis.map(text), canon(n.expressions, erase)];
+export function templateTexts(n: Node): string[] {
+  const markup = isMarkupTemplate(n);
+  return quasisOf(n).map((q) =>
+    markup ? rawOf(q).replace(/[ \t]*(?:\r?\n[ \t]*)+/g, "\n") : rawOf(q),
+  );
 }
 
 /** Each comment a build reads, and what it stands before: the node, as the tree has it (a `#__PURE__` marks one call). */
@@ -352,12 +363,16 @@ const BLOB_LINE = /^([0-9a-f]+) blob (\d+)$/;
 
 /**
  * The text of each object `names` names («<rev>:<path>»),
- * trimmed as `git show` of it is (`fileAt`); null — it could not be read (no such object, git failed). Git processes one
+ * trimmed as `git show` of it is (`fileAt`) — `trimmed: false` keeps the lines where they are; null — it could not be read (no such object, git failed). Git processes one
  * after another, however many names: `cat-file --batch-check` says each object and its size, then `cat-file --batch`
  * brings the bytes, as many objects per process as BATCH_BYTES holds. Two `git show` a file at once, without a bound,
  * made what a branch of hundreds of files reads depend on how busy the machine was.
  */
-async function textsAt(root: string, names: readonly string[]): Promise<Array<string | null>> {
+export async function textsAt(
+  root: string,
+  names: readonly string[],
+  trimmed = true,
+): Promise<Array<string | null>> {
   const out: Array<string | null> = names.map(() => null);
   // A name with a line break cannot be asked line by line: not read.
   const asked = names.flatMap((name, i) => (/[\r\n]/.test(name) ? [] : [{ name, i }]));
@@ -400,18 +415,41 @@ async function textsAt(root: string, names: readonly string[]): Promise<Array<st
       if (m?.[1] !== sha) break;
       const end = nl + 1 + Number(m[2]);
       if (end > data.length) break;
-      out[i] = data
-        .subarray(nl + 1, end)
-        .toString("utf8")
-        .trim();
+      const text = data.subarray(nl + 1, end).toString("utf8");
+      out[i] = trimmed ? text.trim() : text;
       at = end + 1;
     }
   }
   return out;
 }
 
+/** A changed path of `git diff --raw -z`: the modes of its two versions (`000000` — none there), its status' letter. */
+export interface RawChange {
+  was: string;
+  now: string;
+  status: string;
+  path: string;
+  /** The path before, of a rename or a copy. */
+  from?: string;
+}
+
+/** `git diff --raw -z --no-abbrev`: «:<old mode> <new mode> <old sha> <new sha> <status>\0<path>\0», a rename — two paths. */
+export function rawChanges(out: string): RawChange[] {
+  const changes: RawChange[] = [];
+  const t = out.split("\0");
+  for (let i = 0; i < t.length; i++) {
+    const m = /^:(\d{6}) (\d{6}) [0-9a-f]+ [0-9a-f]+ ([A-Z])\d*$/.exec(t[i] ?? "");
+    if (!m) continue;
+    const [, was = "", now = "", status = ""] = m;
+    const from = status === "R" || status === "C" ? t[++i] : undefined;
+    const path = t[++i];
+    if (path) changes.push({ was, now, status, path, ...(from ? { from } : {}) });
+  }
+  return changes;
+}
+
 /** A mode of `git diff --raw` as the kind of thing at the path: a file (any mode bits), a symlink, a submodule, none. */
-const kindOf = (mode: string) =>
+export const kindOf = (mode: string) =>
   mode === "120000"
     ? "link"
     : mode === "160000"
@@ -436,17 +474,10 @@ async function kindsChanged(
   } catch {
     return null;
   }
-  // «:<old mode> <new mode> <old sha> <new sha> <status>\0<path>\0» — a rename or a copy: two paths.
   const out = new Set<string>();
-  const t = raw.split("\0");
-  for (let i = 0; i < t.length; i++) {
-    const m = /^:(\d{6}) (\d{6}) [0-9a-f]+ [0-9a-f]+ ([A-Z])\d*$/.exec(t[i] ?? "");
-    if (!m) continue;
-    const paths = m[3] === "R" || m[3] === "C" ? [t[i + 1], t[i + 2]] : [t[i + 1]];
-    i += paths.length;
-    const [was = "", now = ""] = [m[1], m[2]];
+  for (const { was, now, path, from } of rawChanges(raw)) {
     if (was === "000000" || now === "000000" || kindOf(was) === kindOf(now)) continue;
-    for (const p of paths) if (p) out.add(p);
+    for (const p of [from, path]) if (p) out.add(p);
   }
   return out;
 }

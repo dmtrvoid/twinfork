@@ -6,7 +6,7 @@ import type { ActionRequest, BackendKind } from "../backend/types.js";
 import type { CodeDiff, FourRuns, TestFindingKind, TestSignal } from "../basetests/types.js";
 import type { Found, NodePair } from "../data/analyze.js";
 import type { DataRoot } from "../data/types.js";
-import { isLineKind } from "../review/counting.js";
+import { isLineKind } from "../review/kinds.js";
 import { AREA } from "../text/areas.js";
 import { NO_CHANGE } from "../text/no-change-words.js";
 import { ALIKE, ONE_VERSION, type OneVersionWhy } from "../text/one-version-words.js";
@@ -147,6 +147,11 @@ export interface ElementEntry extends EntryBase {
    * (`ROUTE_WORDS`). Absent — not known yet (the React facts of its snapshot have not come), or saved before.
    */
   code?: ElementCode | null;
+  /**
+   * What a style may name the element by and, after it, each of its parents, nearest first (`AnchorIndex.wornBy`): which edit of a
+   * stylesheet the difference comes from is read off it. Absent — something came or went in it, or saved before.
+   */
+  wears?: string[][];
   /**
    * Every page the change was seen on, first found first, with what it showed there; absent — one page,
    * `page` (an entry of one page, or saved before). «Seen on» marks them ✓; more than one result — «differs
@@ -750,6 +755,7 @@ export function mergeVisit(
       route: way.route,
       anchor,
       keys,
+      ...(item.changes.length && !item.children?.length ? { wears: wornIn(item, index) } : {}),
       live: true,
       // Each change inside with the id a mark on it is said by (one-change.ts).
       item: withParts(item, index),
@@ -870,6 +876,18 @@ function hereNow(e: Entry, visit: Visit): boolean {
   if (e.page !== visit.page || !ofApp(e, visit.app)) return false;
   const was = e.route ? signatureOf(e.route) : "";
   return visit.signature === was || visit.signature.startsWith(`${was}|`);
+}
+
+/** The element as the branch has it, with the classes base alone gives it: a style that went was worn there. */
+function wornIn(item: DiffItem, index: Record<Side, AnchorIndex>): string[][] {
+  const [was, now] = SIDES.map((side) => {
+    const i = item[side];
+    return i === undefined ? [] : index[side].wornBy(i);
+  }) as [string[][], string[][]];
+  if (!now.length) return was;
+  return now.map((own, level) =>
+    level === 0 ? [...new Set([...own, ...(was[0] ?? []).filter((c) => /^[.#]/.test(c))])] : own,
+  );
 }
 
 /** Each version names the element by its own key, not by its place among alike ones. */
@@ -1086,6 +1104,10 @@ export class EntryList {
   private app: string | null = null;
   /** The page's requests are being read — what may wait for its data item (`waitFor`); null — none. */
   private waiting: ReadonlySet<string> | null = null;
+  /** The elements on screen known to grow from no data item (`waitFor`): the page's next snapshot asks nothing of them. */
+  private judged = new Set<string>();
+  /** The uids the review has (`restore`): no item is sent to it while it waits to be judged. */
+  private reviewed: ReadonlySet<string> = new Set();
   /** Diff item id → the data item its element last grew from (`under`). */
   private readonly grew = new Map<string, string>();
   /** What an entry the diff no longer has means. */
@@ -1203,7 +1225,18 @@ export class EntryList {
       this.visit = null;
       this.entries = leave(this.entries);
     }
+    this.dropUnjudged();
     this.repair();
+  }
+
+  /**
+   * Numbers that left the screen while they still waited for their data item (`checking`): whether they are items of their
+   * own was never found out, and what is off screen is judged no more. They go — found again, and judged, when they are on
+   * screen again. What the review has stays: it was judged before it got there, and a page left sooner than it was judged once
+   * more takes nothing back.
+   */
+  private dropUnjudged() {
+    this.entries = this.entries.filter((e) => !isChecking(e) || e.live || this.reviewed.has(e.uid));
   }
 
   /**
@@ -1297,6 +1330,11 @@ export class EntryList {
     return true;
   }
 
+  /** A new page or document on screen: what its numbers grow from is to be found out again. */
+  judgeAnew() {
+    this.judged.clear();
+  }
+
   /**
    * The data chain does not compare the state on screen (a step was done in one
    * version only). No root is found here and none found before is taken for fixed: data items stay as
@@ -1361,6 +1399,7 @@ export class EntryList {
    */
   restore(known: Entry[], keep: ReadonlySet<string>) {
     this.keep = keep;
+    this.reviewed = new Set([...keep, ...known.map((e) => e.uid)]);
     const have = new Set(this.entries.map((e) => e.uid));
     const fresh = known
       .filter((e) => !have.has(e.uid))
@@ -1617,6 +1656,11 @@ export class EntryList {
     this.pickedUnder = !!e && isUnder(e);
   }
 
+  /** The selection is the screen's, not the person's: once its element grows from a value on screen, the value is in front. */
+  led() {
+    this.pickedUnder = false;
+  }
+
   /**
    * Put an entry into the lens (only a live one goes in); it becomes the selection too. Wider than `hasLens`, which
    * is what the screen offers.
@@ -1658,22 +1702,27 @@ export class EntryList {
     this.app = app;
     this.entries = [];
     this.grew.clear();
+    this.judged.clear();
     this.fading.clear();
     this.selected = null;
     this.lens = null;
   }
 
   /**
-   * The page's requests are being read — the diff
-   * items on screen whose numbers may grow from a data root (`valueItems`); null — they are read (or waited for long
-   * enough). A live element entry of one, or one whose element grew from a data item on another page, no root over
-   * it, waits as the data item to come (`checking`). True — an entry began or ended waiting, or changed its root.
+   * What on screen is still to be judged: the diff items whose numbers may grow from a data root (`values`, `valueItems`; null —
+   * all was read, or waited for long enough) and those base's second open is to speak of (`look`). A live element entry of one,
+   * or one whose element grew from a data item on another page, no root over it, waits as the data item to come (`checking`).
+   * With nothing left to read the rest are items of their own (`judged`). True — an entry began or ended waiting, or changed
+   * its root.
    */
-  waitFor(items: ReadonlySet<string> | null): boolean {
+  waitFor(values: ReadonlySet<string> | null, look: ReadonlySet<string> | null = null): boolean {
     const key = () =>
       JSON.stringify(this.entries.flatMap((e) => (isChecking(e) ? [e.uid, e.checking] : [])));
     const was = key();
-    this.waiting = items;
+    this.waiting = values || look ? new Set([...(values ?? []), ...(look ?? [])]) : null;
+    if (!values)
+      for (const e of this.entries)
+        if (isElement(e) && e.live && !e.under && !look?.has(e.item.id)) this.judged.add(e.uid);
     this.repair();
     return key() !== was;
   }
@@ -1700,12 +1749,14 @@ export class EntryList {
     );
     // A number that may grow from a root, or an element that grew from one before (calc-input's removed rows).
     const waits = (e: ElementEntry) => {
-      if (!this.waiting || !e.live || e.under) return false;
+      if (!this.waiting || !e.live || e.under || this.judged.has(e.uid)) return false;
       const before = this.grew.get(e.item.id);
       return this.waiting.has(e.item.id) || (!!before && away.has(before));
     };
     this.entries = this.entries.map((e) => {
       if (!isElement(e)) return e;
+      // Not compared for a moment (`hold`): the page is the same, its numbers are still to be judged.
+      if (e.checking && !e.live && !this.visit) return e;
       if (waits(e)) {
         const root = this.standFor(e, away);
         if (e.checking && e.checking.root === root) return e;

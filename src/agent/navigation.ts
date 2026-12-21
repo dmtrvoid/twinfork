@@ -66,11 +66,14 @@ export class Navigation {
     report: (at: number, moved: boolean, traversed: boolean) => void,
     /** A real load of `path`: a new document (a seam for the tests, whose own document must stay). */
     private load: (path: string) => void = loadFor,
+    /** The address is about to be told as moved: what the person did on the page before settles there first. */
+    leaving: () => void = () => {},
   ) {
     const changed = (at: number, byHistory = false) => {
       const now = here();
       const route = now !== this.at;
       const moved = location.href !== this.href;
+      if (moved) leaving();
       // Another route is drawn anew — its snapshots say `loading` until it is.
       if (route) page.navigated();
       this.at = now;

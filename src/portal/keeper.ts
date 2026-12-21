@@ -13,13 +13,16 @@ import type {
   WroteFact,
 } from "../backend/types.js";
 import type { BaseTestsReply, TestsMode } from "../basetests/types.js";
-import type { BranchMap } from "../branchmap/types.js";
+import type { BranchMap, HowDrawn } from "../branchmap/types.js";
 import type { DecideLine } from "../compare/decide-log.js";
 import type { DeviceChoice } from "../compare/device-choice.js";
 import type { MobileReason } from "../compare/mobile-hint.js";
+import type { DrawnComponent, DrawnElement } from "../compare/protocol.js";
 import type { PairView, ProbeApp } from "../compare/view.js";
 import type { SwapVariant } from "../data/perturb.js";
 import type { NoisyField, NoisyFields, RequestFact } from "../data/types.js";
+import { type PlacesClient, placesClient } from "../places/client.js";
+import type { PlacesReply } from "../places/types.js";
 import type { AnswerRule } from "../proxy/answers.js";
 import type { DocumentAnswer } from "../proxy/types.js";
 import type { ArchivedReview } from "../review/archive.js";
@@ -74,11 +77,19 @@ export interface KeeperEvents {
   branchmap(e: { hash: string; map: BranchMap }): void;
   /** The branch's scenario files changed (a commit of the agent): lists read them again. */
   scenarios(e: { hash: string }): void;
+  /** Where the pair's edits show, and what the search for their records found (src/places/), after each step of it. */
+  places(e: PlacesReply & { hash: string }): void;
   /**
    * The stream (re)connected; `restarted` — the keeper behind it was started anew meanwhile: it has
    * none of the proxies a screen had asked for, and its token is a new one (the client has taken it).
    */
   open(restarted?: boolean): void;
+}
+
+/** Can an agent take a remark of the branch, and how to connect one when not (review/routes.ts `agentOf`). */
+export interface AgentHere {
+  on: boolean;
+  connect: string[];
 }
 
 export interface ReviewState {
@@ -156,6 +167,11 @@ export interface KeeperClient {
    * gets there (a version's page cannot). Throws on a refusal (the pair's proxies down, a bad rule).
    */
   answerRule(hash: string, rule: AnswerRule): Promise<void>;
+  /** A scenario's data step in one version: rows into its own database (`POST data-step`). */
+  putRows(
+    hash: string,
+    step: { side: Side; table: string; rows: Array<Record<string, unknown>> },
+  ): Promise<void>;
   /** The branch's probe ports (one per web service with a changed data file); none — nothing to probe. */
   probe(hash: string): Promise<{ apps: ProbeApp[] }>;
   /** How the probe ports move the data files from now on. Throws when no probe is up. */
@@ -239,7 +255,7 @@ export interface KeeperClient {
     /** `updateFromMain` — «Ask the agent to update from main». */
     returnWork(hash: string, opts?: { updateFromMain?: boolean }): Promise<Returned>;
     /** Who would pick up the comments of «Send back to agent»: an agent session listening, or nobody. */
-    wakeState(hash: string): Promise<{ state: WakeState }>;
+    wakeState(hash: string): Promise<{ state: WakeState; agent?: AgentHere }>;
     /** «↩ Chat»: a session of the branch has a chat to go back to. */
     chat(hash: string): Promise<{ chat: boolean }>;
     /** Open that chat in the agent's app, on the keeper's machine. */
@@ -262,6 +278,8 @@ export interface KeeperClient {
     /** What `summary` would send (the keeper's own text); asks nothing of the API. */
     summaryInput(hash: string): Promise<SummaryPreview>;
   };
+  /** Where each edit shows and the search for its records (src/places/client.ts). */
+  places: PlacesClient;
   branchmap: {
     get(hash: string): Promise<BranchMap>;
     /** Files a document of `side` loaded while on `path`, in the web app `app`. */
@@ -273,16 +291,17 @@ export interface KeeperClient {
       app?: string,
     ): Promise<{ ok: true }>;
     /**
-     * Files of the React components a document of `side` drew while on `path`;
-     * `passing` — only in a passing snapshot, a hover.
+     * The React components a document of `side` drew while on `path`;
+     * `how` — absent: on a page that was compared (`HowDrawn`); `elements` — where those it drew are written.
      */
     drawn(
       hash: string,
       side: Side,
       path: string,
-      urls: string[],
+      components: DrawnComponent[],
       app?: string,
-      passing?: true,
+      how?: Exclude<HowDrawn, "kept">,
+      elements?: DrawnElement[],
     ): Promise<{ ok: true }>;
     /** The versions diverged on the screen (`on`), or no longer are. */
     parted(hash: string, on: boolean): Promise<{ ok: true }>;
@@ -515,6 +534,9 @@ export function createKeeperClient(opts: KeeperClientOptions = {}): KeeperClient
     answerRule: async (hash, rule) => {
       await call("POST", `${pair(hash)}/answer-rules`, rule);
     },
+    putRows: async (hash, step) => {
+      await call("POST", `${pair(hash)}/data-step`, step);
+    },
     probe: (hash) => call<{ apps: ProbeApp[] }>("GET", `${pair(hash)}/probe`),
     probeSwap: async (hash, variant) => {
       await call("POST", `${pair(hash)}/probe-swap`, { variant });
@@ -598,11 +620,12 @@ export function createKeeperClient(opts: KeeperClientOptions = {}): KeeperClient
       summary: (hash, shown) => call("POST", `${pair(hash)}/summary`, { hash: shown }),
       summaryInput: (hash) => call("GET", `${pair(hash)}/summary/input`),
     },
+    places: placesClient(call),
     branchmap: {
       get: (hash) => call("GET", `${pair(hash)}/branchmap`),
       loaded: (hash, side, path, urls, app) => report(hash, "loaded", { side, path, urls, app }),
-      drawn: (hash, side, path, urls, app, passing) =>
-        report(hash, "drawn", { side, path, urls, app, passing }),
+      drawn: (hash, side, path, components, app, how, elements) =>
+        report(hash, "drawn", { side, path, components, elements, app, how }),
       parted: (hash, on) => call("POST", `${pair(hash)}/parted`, { on }),
     },
     events: sharedEvents(
@@ -632,7 +655,16 @@ export function createKeeperClient(opts: KeeperClientOptions = {}): KeeperClient
   };
 }
 
-const NAMED = ["pairs", "pair", "removed", "replay", "review", "branchmap", "scenarios"] as const;
+const NAMED = [
+  "pairs",
+  "pair",
+  "removed",
+  "replay",
+  "review",
+  "branchmap",
+  "scenarios",
+  "places",
+] as const;
 
 /**
  * One stream per client, whoever listens (a browser keeps 6 HTTP/1.1

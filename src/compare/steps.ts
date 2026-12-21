@@ -1,6 +1,8 @@
 // A step: the unit of mirrored actions, scenarios and routes to a change. One format for all
 // of them — a scenario file, a route attached to a list entry and a mirrored click are the
 // same steps, executed by the same engine in both versions.
+
+import { counted } from "../text/labels.js";
 import type { Side } from "../types.js";
 import { type Anchor, anchorKey, anchorName, type Point } from "./anchor.js";
 
@@ -70,16 +72,28 @@ export type Step =
   /**
    * The pointer pressed on the target at `at`, moved and let go over `to` at `toAt` — a drag the page does by its own
    * pointer handlers (a slider, a clip on a timeline, a row moved in a list). The other version gets the same press, moves
-   * and release between its own two elements. A drag of the browser's (`draggable`) is not this: it is said, not repeated.
+   * and release between its own two elements, along the same `way`: the pointer's moves in px from the press, the last one
+   * the release (a range painted over cells, a drawing); absent — a straight line. A drag of the browser's (`draggable`) is not this: it is said, not repeated.
    */
-  | { type: "drag"; target: Anchor; at?: Point; to: Anchor; toAt?: Point }
+  | { type: "drag"; target: Anchor; at?: Point; to: Anchor; toAt?: Point; way?: Point[] }
   /**
    * The answer of an API request — `method` (GET when absent) and a path template
    * (`:name` or `*` for one segment) — set to a state alike in both versions by the pair's proxies,
    * until the scenario ends or a step sets it `real` again. Path ALL_ANSWERS with `real` lifts every
    * rule. Done by no element: each version's agent tells its proxy.
    */
-  | { type: "answer"; method?: string; path: string; state: AnswerState | "real" };
+  | { type: "answer"; method?: string; path: string; state: AnswerState | "real" }
+  /**
+   * Rows put alike into the database of each version — its own server, never the project's —: the case the seed has no data
+   * for. They stay, as what a form of the app added does. Done by no element, like an answer; the page shows them once it asks
+   * again (a `goto` after it).
+   */
+  | { type: "data"; table: string; rows: Array<Record<string, unknown>> };
+
+/** Steps the portal does itself through the keeper: the page of a version, the branch's code, can ask for neither. */
+export type KeeperStep = Extract<Step, { type: "answer" | "data" }>;
+export const isKeeperStep = (s: Pick<Step, "type">): s is KeeperStep =>
+  s.type === "answer" || s.type === "data";
 
 /**
  * The states an answer step sets: an empty list, a server error, a long list.
@@ -229,6 +243,7 @@ export const STEP_KINDS: Record<Step["type"], StepKind> = {
   drag: KIND,
   // The page is not touched: the proxy answers differently from the next request on.
   answer: { ...KIND, untargeted: "pause" },
+  data: { ...KIND, untargeted: "pause" },
 };
 
 /** A recorded step and what the engine learned while it happened. In memory and in routes. */
@@ -245,6 +260,8 @@ export interface TrailStep {
   document?: "posted" | "got";
   /** Value or target is fragile: unique-looking value, generated id, found only by path. */
   unstable?: string;
+  /** The one version that can take it — the branch added the button, or the screen it is on —: the other stays where it is. */
+  alone?: Side;
 }
 
 /** The way to an entry: the full chain, and a shortcut where the state lives in the address. */
@@ -254,6 +271,10 @@ export interface Route {
   /** goto(jump.path), then steps[jump.from…]; absent when no step changed the address. */
   jump?: { path: string; from: number };
 }
+
+/** The steps left to take once the route's page is open by its address: none — the address alone shows it. */
+export const stepsAfterOpening = ({ steps, jump }: Route): number =>
+  steps.slice(jump ? jump.from : 0).filter((s) => s.step.type !== "goto").length;
 
 export type StopReason =
   | "not-found"
@@ -266,6 +287,19 @@ export type StopReason =
   | "redirected";
 
 /** Result of replaying a route or a scenario, shown at the entry it was going to. */
+/** `differs`, `same` — both versions asked again; `unasked` — the steps were done, and no such request was sent. */
+export interface AskedAgain {
+  how: "differs" | "same" | "unasked";
+  /** «GET /api/articles». */
+  request: string;
+  /** `differs`: what of it — «new field articles[].author.email». */
+  what?: string;
+  /** `differs`, and nothing on the page does. */
+  alike?: true;
+  /** The steps done, in the person's words. */
+  steps: string[];
+}
+
 export type RouteStatus =
   | {
       state: "running";
@@ -275,7 +309,12 @@ export type RouteStatus =
       /** Step mode: waiting for «Step ▸» before `step`. */
       paused?: true;
     }
-  | { state: "done"; via: "jump" | "steps" }
+  | {
+      state: "done";
+      via: "jump" | "steps";
+      /** The way led to a difference no element shows: what came of asking the server once more. */
+      answer?: AskedAgain;
+    }
   | {
       state: "stopped";
       /** Index of the step that failed; the steps before it succeeded in both versions. */
@@ -388,6 +427,8 @@ export function describeStep(s: Step): string {
         ? `real answer to ${request}`
         : `answer ${request} as “${STATE_WORD[s.state]}”`;
     }
+    case "data":
+      return `put ${counted(s.rows.length, "row", "rows")} into ${s.table}`;
   }
 }
 

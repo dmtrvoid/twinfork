@@ -26,6 +26,7 @@ import {
   LOOK_COLOURS,
   LOOK_FONT,
   LOOK_MOVING,
+  OWN_CODE_MIN_PX,
   SIZE_SLACK_PX,
   SIZE_SLACK_SHARE,
   SIZE_TAGS,
@@ -73,6 +74,8 @@ const PRINT: { [K in keyof Required<SnapNode>]: ((n: SnapNode) => string) | null
   rect: (n) => `${sizeSteps(n.rect.w)}|${sizeSteps(n.rect.h)}`,
   // Coarsely too; the diff reads it with its neighbours (geometry.ts), the fingerprint only has to notice.
   place: (n) => (n.place ? `${sizeSteps(n.place.x)}|${sizeSteps(n.place.y)}` : ""),
+  // How the snapshot was taken, not what the page is: `sameSpots`, which the agent asks beside the fingerprint.
+  moving: null,
   // From the tag, role, testid, name and text.
   meaningful: null,
   // From the ancestors' landmarks, aria-labels and headings.
@@ -82,8 +85,11 @@ const PRINT: { [K in keyof Required<SnapNode>]: ((n: SnapNode) => string) | null
   state: (n) => pairs(n.state, ":="),
   shadow: (n) => String(n.shadow ?? false),
   partial: (n) => String(n.partial ?? false),
+  // A chart that moves by itself would be an answer to every click: `sameDrawings`, which the agent asks beside the fingerprint.
+  drawing: null,
   // From `aria-modal`, which no other field holds.
   modal: (n) => String(n.modal ?? false),
+  announces: (n) => String(n.announces ?? false),
   // Where the page keeps a hidden element's opener, not what the element is.
   opener: null,
 };
@@ -190,6 +196,29 @@ export const sameTimes = (
       onlyTicked(allSaid(w[key]), allSaid(n.times?.[key]), elapsed),
     );
   });
+
+/** Two captures of one page, equal by the fingerprint, whose svgs with words draw the same: a chart drawn anew is news. */
+export const sameDrawings = (was: readonly SnapNode[], is: readonly SnapNode[]): boolean =>
+  is.every((n, i) => n.drawing === was[i]?.drawing);
+
+/**
+ * Two captures of one page, equal by the fingerprint, have every element at the same spot and of the same size to the px the
+ * diff tells apart (`OWN_CODE_MIN_PX`: finer than the fingerprint's steps), and none was in motion in one of them alone.
+ */
+export const sameSpots = (was: readonly SnapNode[], is: readonly SnapNode[]): boolean => {
+  const near = (p = 0, q = 0) => Math.abs(p - q) < OWN_CODE_MIN_PX;
+  return is.every((n, i) => {
+    const w = was[i];
+    return (
+      !!w &&
+      w.moving === n.moving &&
+      near(w.rect.w, n.rect.w) &&
+      near(w.rect.h, n.rect.h) &&
+      near(w.place?.x, n.place?.x) &&
+      near(w.place?.y, n.place?.y)
+    );
+  });
+};
 
 /** Two records of named values, name by name: `a`'s names, then those only `b` has. */
 function namedChanges(
@@ -341,10 +370,11 @@ export function compareNodes(a: SnapNode, b: SnapNode): FieldChange[] {
   if (gone.length || come.length) {
     out.push({ field: "class", before: gone.join(" "), after: come.join(" ") });
   }
-  if (a.visible !== b.visible) {
+  const moving = a.moving || b.moving;
+  if (a.visible !== b.visible && !moving) {
     out.push({ field: "visible", before: String(a.visible), after: String(b.visible) });
   }
-  if (!out.length && SIZE_TAGS.has(b.tag) && a.visible && b.visible) {
+  if (!out.length && SIZE_TAGS.has(b.tag) && a.visible && b.visible && !moving) {
     const off = (p: number, q: number) =>
       Math.abs(p - q) > Math.max(SIZE_SLACK_PX, SIZE_SLACK_SHARE * Math.max(p, q));
     if (off(a.rect.w, b.rect.w) || off(a.rect.h, b.rect.h)) {

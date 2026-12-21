@@ -20,12 +20,15 @@
 //   I8 first visit  the first visit of a page of the demo shows the items the oracle says it has (`checkFirstVisits`).
 
 import type { WroteFact } from "../backend/types.js";
+import type { MapEdit } from "../branchmap/types.js";
 
 /** One entry of the list as the check sees it: its key and what a person reads. */
 export interface SelfCheckEntry {
   uid: string;
   kind: string;
   label: string;
+  /** The line under the label: «Add expense → Create expense», a backend item's «before → after». Absent — an older build. */
+  detail?: string;
   /** The page group of the list. */
   page: string;
   state: string | null;
@@ -38,6 +41,35 @@ export interface SelfCheckEntry {
   open?: boolean;
   /** The id of the person's newest message on it (a verdict, a remark, an undo); absent — none. */
   said?: string;
+  /**
+   * Where in the code the item stands, for the checks that measure the list against the branch's diff
+   * (scripts/list-check.ts); null — known to have none, `why` says so. Absent — an older build.
+   */
+  code?: SelfCheckCode | { none: string };
+  /** An element that is the echo of a data root (its uid): listed under the root and accepted with it. */
+  under?: string;
+  /** No edit of the branch explains it and it changes by itself (`placeOf`): shown on the page's noise line, no item. */
+  itself?: true;
+}
+
+/**
+ * The place in the code an item of the list stands for: an element's component (`ElementCode`) — the file as the dev
+ * server serves it, its repo path when the branch changed it, the line its body starts at and the version it was read in —
+ * or a data root's lines (`CodeRef`, branch side, repo path).
+ */
+export interface SelfCheckCode {
+  /** element — the component above the element; data — the root's lines. */
+  of: "element" | "data";
+  /** The version whose code it is: an element only in base (removed) is drawn by base's code. */
+  side: "base" | "branch";
+  /** As served (element) or as the repo has it (data). */
+  served: string;
+  /** The repo path: the changed file it is (element), the root's file (data); null — the branch did not change it. */
+  file: string | null;
+  line: number;
+  endLine?: number;
+  /** The component or function. */
+  name?: string;
 }
 
 /** The portal's read-only hook (portal/app/compare/self-check-snap.ts): the screen now, `step` — what led here. */
@@ -69,6 +101,25 @@ export interface SelfCheckSnap {
   decide?: number;
   /** «Decide» as its chip counts it (`decideUnits`): the records counted and the decisions; absent — an older build. */
   decideSet?: DecideSet;
+  /** The review is made of the branch's edits: the items of the list are `decideSet.records`. Absent — not, or an older build. */
+  byEdit?: true;
+  /** Every file the branch changed, as the panel judges it now; absent — no branch map yet, or an older build. */
+  files?: SelfCheckFile[];
+  /** The branch's edits as the keeper cut them from its diff (branchmap/edits.ts); absent — none read, or an older build. */
+  edits?: MapEdit[];
+  /** Items (uids) no edit explains (`BranchMap.loose`). */
+  loose?: string[];
+}
+
+/** A changed file on the branch map: whether it waits for the person, and why (`fileWaitOf`, review/counting.ts). */
+export interface SelfCheckFile {
+  path: string;
+  /** seen, behind-action, unseen, backend, unlinked. */
+  group: string;
+  /** Why it waits; null — it waits for nothing: the person is told of it by its items or not at all. */
+  wait: string | null;
+  /** The runs of changed lines the panel says no item shows, new side, both ends in. */
+  unshown?: Array<[number, number]>;
 }
 
 /** A record the chips count (review item, or an entry before the review): what it is and how it stands. */
@@ -81,6 +132,10 @@ export interface SelfCheckRecord {
   verdict?: string;
   /** The id of the person's newest message on it. */
   said?: string;
+  /** An edit of the branch: a difference of it, its own, is on screen now. */
+  here?: true;
+  /** An edit of the branch: the line under its name. */
+  detail?: string;
 }
 
 export interface DecideSet {
@@ -149,12 +204,22 @@ const itemOf = (e: SelfCheckEntry): ViolationItem => ({
   ...(e.verdict ? { verdict: e.verdict } : {}),
 });
 
+/** The list is made of the branch's edits: its items are the records the count holds, the entries are their evidence. */
+export const ofEdits = (s: SelfCheckSnap): boolean => s.byEdit === true;
+const asEntry = (r: SelfCheckRecord): SelfCheckEntry => ({ ...r, state: null });
+
 /** In the list as a row or under «Earlier states»: everything but an entry kept `gone` (its state no longer differs). */
 const listed = (s: SelfCheckSnap) =>
-  new Map(s.entries.filter((e) => !e.gone).map((e) => [e.uid, e]));
+  ofEdits(s)
+    ? new Map((s.decideSet?.records ?? []).map((r) => [r.uid, asEntry(r)]))
+    : new Map(s.entries.filter((e) => !e.gone).map((e) => [e.uid, e]));
 /** On screen in both versions now. */
 const shown = (s: SelfCheckSnap) =>
-  new Map(s.entries.filter((e) => e.live && !e.gone).map((e) => [e.uid, e]));
+  ofEdits(s)
+    ? new Map(
+        (s.decideSet?.records ?? []).flatMap((r) => (r.here ? [[r.uid, asEntry(r)] as const] : [])),
+      )
+    : new Map(s.entries.filter((e) => e.live && !e.gone).map((e) => [e.uid, e]));
 const missing = (from: Map<string, SelfCheckEntry>, inn: Map<string, SelfCheckEntry>) =>
   [...from.values()].filter((e) => !inn.has(e.uid));
 /** A decision of the person's: accepted, or a remark to the agent (answered «done» it is `fixed`). */
@@ -275,7 +340,8 @@ export function checkFirstVisits(snaps: readonly SelfCheckSnap[], expect: PageEx
     const faceOf = (kind: string, label: string) => `${kind}␟${label}`;
     const wanted = new Set(want.map(([kind, label]) => faceOf(kind, label)));
     // The oracle's items of a page are its element items: a data item is the data oracle's (e2e/lib/data.ts).
-    const live = s.entries.filter((e) => e.live && !e.gone && e.kind !== "data");
+    // A value that changes by itself is no item of the page, whatever it says this time.
+    const live = s.entries.filter((e) => e.live && !e.gone && e.kind !== "data" && !e.itself);
     const shown = new Set(live.map((e) => faceOf(e.kind, e.label)));
     const at = {
       epoch: s.epoch,

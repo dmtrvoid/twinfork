@@ -50,7 +50,7 @@ export class HoverStates {
     this.touched = -Infinity;
   }
 
-  /** The page changed (not a tick of a clock). */
+  /** The page changed (not a tick of a clock), its DOM or its look: a CSS transition or animation began (`PageHost.restyled`). */
   changed(now: number) {
     if (now - this.touched <= HOVER_CAUSE_MS) this.caused = now;
   }

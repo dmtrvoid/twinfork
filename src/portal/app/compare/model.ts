@@ -15,17 +15,20 @@ import {
 import type { PointedGroup } from "../../../compare/highlight.js";
 import type { DecisionKey } from "../../../compare/protocol.js";
 import type { PlayItem } from "../../../compare/replay.js";
+import { wordsGoTo } from "../../../compare/rows.js";
 import { initialSessionState, type SessionState } from "../../../compare/session.js";
 import type { Step } from "../../../compare/steps.js";
 import type { PairView, WaitingService } from "../../../compare/view.js";
 import type { NoisyField, NoisyFields } from "../../../data/types.js";
+import type { PressStep } from "../../../places/press.js";
+import type { PlacesReply } from "../../../places/types.js";
 import type { DocumentAnswer } from "../../../proxy/types.js";
 import type { CodeFile } from "../../../review/code.js";
 import { verdictOf } from "../../../review/thread.js";
 import type { DiscardResult, EffectAddress, MergeResult, SayInput } from "../../../review/types.js";
 import type { RoundKind } from "../../../round/slice.js";
 import type { BranchCommits, DbPoint, Pair, Returned, Side } from "../../../types.js";
-import type { ReviewState, StartResult } from "../../keeper";
+import type { AgentHere, ReviewState, StartResult } from "../../keeper";
 import { createStore } from "../store";
 
 /** The session's state (src/compare/session.ts) plus what only the screen knows. */
@@ -111,8 +114,6 @@ export type CompareState = SessionState & {
   baseTests: BaseTestsReply | null;
   /** Card B: the uid of the test item whose whole failure and diff are over the canvas; null — closed. */
   testCard: string | null;
-  /** The panel of code of «Refactoring» is over the canvas (Z, «Review code»). */
-  codePanel: boolean;
   /** The data item whose band «Data» is open over the canvas; null — none. */
   dataBand: string | null;
   /**
@@ -123,6 +124,13 @@ export type CompareState = SessionState & {
   openFile: string | null;
   /** The files whose lines were opened in the strip, each in the round it was opened in (`fileOpened`). */
   openedFiles: readonly string[];
+  /**
+   * Where each edit shows — its places, the records known, what the search for them found (src/places/); null — not read yet.
+   * Found by the search is not shown: «shown» is the person's screen only (`EditPlace.shownOn`).
+   */
+  places: PlacesReply | null;
+  /** Can an agent take a remark of this branch, and how to connect one; null — not asked yet. */
+  agent: AgentHere | null;
 };
 
 const openedKey = (s: Pick<CompareState, "review">, path: string): string =>
@@ -197,7 +205,13 @@ export function composerActions(
   get: () => CompareState,
 ): Pick<CompareActions, "comment" | "object" | "takeComposer"> {
   return {
-    comment: (item, opts) => set(askComposer(get(), commentTarget(item, opts))),
+    comment: (item, opts) =>
+      set(
+        askComposer(
+          get(),
+          commentTarget(wordsGoTo(get().review?.review, get().selection, item), opts),
+        ),
+      ),
     object: (item, effect) => set(askComposer(get(), { item, mode: "objection", effect })),
     takeComposer: (n) => {
       if (get().composer?.n === n) set({ composer: null });
@@ -233,7 +247,8 @@ export interface CompareActions {
   setTop(side: Side): void;
   toggleTop(): void;
   toggleHighlight(): void;
-  select(id: string | null): void;
+  /** Select an item (null — none); an edit not on screen is gone to. `back` — a step back along the way (K). */
+  select(id: string | null, back?: boolean): void;
   /** Select a task (null — none); the entry selection goes (SessionState.selection). */
   selectTask(uid: string | null): void;
   next(): void;
@@ -246,6 +261,8 @@ export interface CompareActions {
   pickInGroupLens(uid: string): void;
   /** The frames resized: the agents measure the lens's element again; its rects stay until they answer. */
   measureLens(): void;
+  /** The window's px above the lens (null — the whole): the element in the lens is centred there (session.setLensRoom). */
+  setLensRoom(room: Record<Side, number | null>): void;
   /** The lens's switch: its element as in the state `key` in both versions; null — «Now». */
   chooseLensState(key: string | null): void;
   /**
@@ -310,6 +327,12 @@ export interface CompareActions {
   discard(): Promise<DiscardResult>;
   /** Open an address in both versions (the branch map's «Open»). */
   open(path: string): void;
+  /** Look for records of a place of an edit (`EditPlace.key`) out of sight, a portion more («Look further»). */
+  searchPlace(key: string): void;
+  /** «Stop»: the search ends; what it found stays known. */
+  stopSearch(): void;
+  /** Press the app's buttons to the edit `uid` in both versions, from the address `path` (`PressedWay`). */
+  walkTo(uid: string, path: string, steps: readonly PressStep[]): void;
   /**
    * Press the page's tab `tab` in both versions on `path` (opened first when the
    * screen is elsewhere) — «Open Website → Summary» of the card `uid` of a component not drawn.
@@ -340,8 +363,6 @@ export interface CompareActions {
   setTestsAuto(on: boolean): void;
   /** «Full output · full diff ›» / Z: card B over the canvas on the test item `uid`; null closes it. */
   openTestCard(uid: string | null): void;
-  /** Open or close the panel of code of «Refactoring». */
-  openCode(on: boolean): void;
   /** The band «Data» of the data item `uid` over the canvas; null — closed. */
   openData(uid: string | null): void;
   /**
@@ -447,10 +468,11 @@ export function initialState(): CompareState {
     noise: null,
     baseTests: null,
     testCard: null,
-    codePanel: false,
     dataBand: null,
     openFile: null,
     openedFiles: [],
+    places: null,
+    agent: null,
   };
 }
 
@@ -466,7 +488,7 @@ function oneSubject(
 ): Partial<CompareState> {
   if (prev.openFile === null || "openFile" in patch) {
     if (!patch.openFile) return patch;
-    return { codePanel: false, dataBand: null, testCard: null, ...patch };
+    return { dataBand: null, testCard: null, ...patch };
   }
   const was = prev.selection;
   const sel = patch.selection;
@@ -474,7 +496,6 @@ function oneSubject(
   const taken =
     (!!sel && (sel.uid !== was?.uid || sel.kind !== was?.kind)) ||
     (!!lens && JSON.stringify(lens) !== JSON.stringify(prev.lensSubject)) ||
-    patch.codePanel === true ||
     !!patch.dataBand ||
     !!patch.testCard;
   return taken ? { ...patch, openFile: null } : patch;
@@ -483,6 +504,7 @@ function oneSubject(
 /**
  * `openFile` over a store: a file opened is the one subject — the lens and the selection (an item's or a task's) are let go
  * through the store's own actions (the session decides what that does to the page), then the file is set. Null closes it.
+ * The change these lines are of stays selected: its code is read to decide on it, and a comment meanwhile is the change's.
  */
 export function openFileAction(
   set: (patch: Partial<CompareState>) => void,
@@ -496,8 +518,11 @@ export function openFileAction(
       a.openLens(null);
       a.openGroupLens(null);
     }
-    if (get().selection?.kind === "task") a.selectTask(null);
-    else if (get().selection) a.select(null);
+    const { selection, review } = get();
+    const of = review?.review.items.find((i) => i.id === selection?.uid)?.subject;
+    const own = of?.kind === "edit" && of.parts.some((p) => p.file === path);
+    if (selection?.kind === "task") a.selectTask(null);
+    else if (selection && !own) a.select(null);
     const opened = openedKey(get(), path);
     const { openedFiles } = get();
     set({

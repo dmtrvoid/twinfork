@@ -3,8 +3,8 @@
 The whole of what the [README](../README.md) only outlines: installation in detail, every step of a review, the review screen, the commands, `config.yml`, tasks from other tools and the agents.
 
 ## Requirements and installation
-Two ways to install: **from npm** (the main one) — `npm install -g twinfork@0.1.0-beta.3`, or without
-installing, `npx twinfork@0.1.0-beta.3`; **from a clone** (for development) — see “Development” in the [README](../README.md#development)
+Two ways to install: **from npm** (the main one) — `npm install -g twinfork@0.1.0-beta.4`, or without
+installing, `npx twinfork@0.1.0-beta.4`; **from a clone** (for development) — see “Development” in the [README](../README.md#development)
 (`npm ci`, `npm run build`, `npm link`).
 
 - macOS, Node 22+ and git. macOS is the only platform the first version is built and checked on.
@@ -16,7 +16,7 @@ installing, `npx twinfork@0.1.0-beta.3`; **from a clone** (for development) — 
 
 The commands below write `npx twinfork`. After a global install or `npm link` that finds the installed
 copy (and the Claude Code hooks need such an install: they call `npx --no-install twinfork`). Without
-one, name the version, as above: `npx twinfork@0.1.0-beta.3`. A pre-release version is not picked by a
+one, name the version, as above: `npx twinfork@0.1.0-beta.4`. A pre-release version is not picked by a
 range such as `twinfork@^0.1.0`; the exact version always is.
 
 ```bash
@@ -68,8 +68,20 @@ overwrites it and keeps the old one as `config.yml.bak` (the next overwrite keep
    made `required`, gave a `pattern` or a `min` — while the other version's page answers it is that field's
    change: its item says what each version does, with the browser's own hint (“Please fill out this field.”),
    and what was drawn since is its own; no line “The versions diverged” comes of it.
-3. **The list.** Changed elements of the interface and meaningful changes of the backend's
-   behaviour (API requests, the database schema, the query count). An item can be reached by a
+3. **The list.** One change in the branch's code is one item, however many elements, pages and answers of the API
+   it shows on. The items come from the diff (`git diff base...branch`) and are there from the first second, before any
+   page is opened: first what the page on screen shows (“On this page”), then the rest (“Next”). An item is named in the
+   words of the screen — “Save → Save preferences”, “What “Add expense” does”, “Look of “All projects”” — never by a
+   file; the line under it says what kind of change it is and where. “Shown here” — a difference of it is on screen; “Not
+   shown yet” — no page you opened showed it, with “Open <page> →” when a page would. Its number is the same in the list
+   and at its frames on the page. Open, the card lists every place it was seen at. A difference two changes could have made
+   stands in both as “May come from this” and shows neither. “Changes nothing” marks code that runs nowhere: a function
+   nobody calls, a style no element takes. What cannot change the app — tests, comments, types, the tools' files — is no
+   item: one folded line, “No visible trace”, counts it, and a test that was removed is said beside it. A value that is
+   another one each time the page opens is no item either (“Differs on every open”).
+
+   What the comparison finds: changed elements of the interface and meaningful changes of the backend's
+   behaviour (API requests, the database schema, the query count). A difference can be reached by a
    recorded route. Neighbours that changed places inside their parent are one change of its order:
    “↕ List item “First” moved down · below “Second””, and two columns of a table are one item for every
    line of it, “↕ Cell “Items” moved · right of “Total” · 4 more like this”. An order the network gave is none:
@@ -77,7 +89,7 @@ overwrites it and keeps the old one as `config.yml.bak` (the next overwrite keep
    is made of, its size and place: “↔ Heading “Timetable”
    resized · 960 → 193 px wide” — a side changed by a quarter and 16 px; “→ Text “…” moved · right of the
    heading” — its place in its parent changed by 16 px. What only followed a neighbour or its parent gives no
-   item: all that went down under a block that grew, what narrowed inside a narrower panel. And the look an
+   difference: all that went down under a block that grew, what narrowed inside a narrower panel. And the look an
    element has of its own: its text, background and border colour and its font, “Text “Running” · text colour ● → ●
    lighter” — the colours drawn as swatches, their codes in the swatches' titles and in `feedback.md`; a colour it only
    inherits is said by the element it comes from. A stylesheet's line that holds such a colour or size is the item's: it
@@ -107,45 +119,41 @@ overwrites it and keeps the old one as `config.yml.bak` (the next overwrite keep
    Root cause's place in the code is marked “no code location”.
 4. **Scenarios.** Steps to hidden states (a dialog, a form step) are recorded into
    `.twinfork/scenarios/*.json` and played in both versions (`replay` — all at once).
-5. **“Off the page”.** A section at the end of the panel: the branch's changed files
-   (`git diff base...branch` without tests, docs, lockfiles and the review's own files in `.twinfork/`;
-   `.twinfork/config.yml` is code, it is listed and holds the merge like the rest), tied to pages by the
-   modules a page actually loaded and by the import graph up to the routes. For a page not opened
-   yet — an “Open <address>” button in both versions at once. Unseen files are “not reviewed”
-   items: while there are any, the branch is not “ready to merge”. A backend or schema file is
-   judged through the API, schema or value items that point to it; without them it is “unlinked”
-   and also holds the merge. A migration that changes rows already in the database (`UPDATE`, `DELETE`, …) — in SQL,
-   or in code by its query builder (Knex `update`/`del`, Prisma `updateMany`, Drizzle `db.update`, Sequelize
-   `bulkUpdate`, SQL it runs with `raw`/`query`) — says so on a card of its own, with the way to its lines: both
-   versions migrate an empty database before the seed, so no item shows what the rows become. A server file whose
-   lines took a field out of an answer that the web code still reads elsewhere (another app of the repository, a
-   page not opened) is not covered by its API items: its lines wait for “✓ Looked, accept”, the card names the
-   field and the file that reads it. A file a page showed with nothing differing is read by its lines in the
-   diff. Comments, whitespace, the order of imports and types hold nothing. When nothing on the
-   compared pages differs — no element, page or value item — the code of a component they drew, its
-   comments and types, and a response shape that changed (with the client file that calls it) are one
-   section at the top of the panel, **“Refactoring”** (“The same on every page compared”): one “Accept
-   refactoring” for all of it, “Review code” (Z) opens their diff in a band over the canvas, J / K walk
-   its changes. The response shape there is the item “API format” with a warning — another client of
-   the endpoint would break — and holds the merge until accepted; the box “From now on accept such edits
-   by themselves” (one per repository) accepts the rest of the section as it comes, never the API
-   format. A date in text, a style, code with no words for the screen while something on the pages
-   differs: “Comparison cannot see this edit”, the file holds the merge until “✓ Looked, accept”. Words for the screen no item came of, a component not drawn, a module:
-   “Not checked — the edit shows after an action”, it holds until that state is opened or the file
-   accepted. The panel says “No difference found by the comparison”, not that the screen is the same.
-   A file several pages of a site use is not “seen” by one of them: it waits for each page that uses what
-   changed, open in both versions (“used by 4 pages: 2 of 4 pages open · open the rest”), or for “Looked, accept”.
-   The file of a server's page — the view its route renders and the route's own file — counts as shown once a page of
-   its route is open in both versions; a module the handlers share counts once every route that uses it was open; an
-   API file of a separate service counts once a page open in both versions requested its changed endpoints and their
-   answers were read in full (of a list past its hundredth row, or a longer text, the rest is not compared: the file waits).
+5. **Not shown yet.** An item no page showed is decided like any other: until it is, the branch is not “ready to
+   merge”. Its card lists the places it can show at (“Where”: an address such as `/projects/:id`, a dialog), known by
+   the import graph up to the routes and by the modules a page actually loaded. While such an item is selected, Twinfork
+   looks for it by itself, in hidden frames of both versions and never in the page in front of you:
+   - **By records.** It opens the records of the place it knows from links and names the one the change shows on:
+     “Open “Infrastructure” →”.
+   - **By clicks.** When no address leads to the change — an app that is one page, a dialog, a tab — it presses the app's
+     buttons, in the window size you chose: up to 4 presses deep, 300 presses and a minute of its own time, and it waits
+     while you act. “Where” then says the way, “/stats → Reset stats”, and picking the item takes both versions there;
+     where base has no such button it stays, and the card says “new in the branch”. “Its code ran on a click” means less: the changed code
+     ran at that button and the page differs from base after it, which does not prove that this change made the difference.
+   - **What it does not see.** The hidden frames have your cookies and a copy of the app's `localStorage` and `sessionStorage`,
+     not its IndexedDB. An app that keeps its sign-in there, or checks it by a request other than `GET` (a hidden frame sends
+     none), opens signed out in them, and nothing behind the sign-in is found.
+   - **What it leaves to you.** A button that writes to the server, asks to confirm or opens another page is not followed: the
+     card names it, and “▶ Press “…”” takes you up to it. “Sign out” is never pressed, and fields, checkboxes and lists are
+     never filled in. The exact rules and their limits — [SECURITY.md](SECURITY.md#what-twinfork-opens-and-presses-by-itself).
+
+   Not found, the card offers the next step: tests that reach the code and give the same results in both versions confirm a
+   refactoring; otherwise “Ask the agent for a scenario”, or, with no agent on the branch, how to connect one and
+   “Show the way — record”. When the agent wrote a scenario for the change and both versions end it the
+   same, the card says so: “Code changed, the same on screen”. “Accept without seeing” is there on every step; the merge counts
+   such items apart and asks about them. Lines the preview cannot prove (touch, another browser, a
+   timer) are marked “Not provable here”, and the merge asks whether you checked them yourself. An item whose lines took a
+   field out of an answer that other code of the repository still reads names the field and the reader.
+   For the one who reads code, “Code” on an open item shows its lines over the canvas.
 6. **Review item by item.** States: not reviewed, accepted, comment. They are set in the panel only —
    a click, or A / C pressed in the portal. The callout at the highlighted element on the page says
    what changed and “Decide in the panel →”; A or C pressed in the page only outlines the panel's
    button, the focus stays in the page. A comment has text; a comment can be a question — the
-   agent answers in words and leaves the code alone. An accept holds while the item is the same:
-   seen different in the next round it is “changed since accepted”, open again. The branch is ready
-   to merge once all decisions are made — a decision is an item, a group of like items, or a step
+   agent answers in words and leaves the code alone. An accept holds while the change is
+   the same: its lines done otherwise make it “changed since accepted”, open again. Lines that only moved, a page it
+   is found on later, or another result on screen while its own lines are the same (another change gave it) do not —
+   the Round tab lists such an item under what changed on screen, and it stays accepted. The branch is ready
+   to merge once all decisions are made — a decision is an item or a step
    with its consequences (the count in the header, the sidebar, `status` and the Merge dialog is one
    count); a merge with decisions not made asks to confirm.
 7. **“Send back to agent”.** Twinfork builds `.twinfork/feedback.md` (the intent; what is accepted
@@ -204,8 +212,9 @@ overwrites it and keeps the old one as `config.yml.bak` (the next overwrite keep
 The panel of the comparison screen has up to four tabs: **Decide** (what is still open),
 **Comments** (items whose comment waits for the agent), **Round N** (from round 2: what that round brought — new,
 changed, gone, the code it touched) and **All**.
-- **The lens** (Z, or an item's “Lens” button) shows the selected element in both versions in a band
-  under it — side by side, swipe or stacked, with zoom; its rows are the changes inside the element.
+- **The lens** opens by itself on the item you select (Z, or its “Lens” button, closes it and opens it again): the element in both
+  versions in a band under the site — side by side, swipe or stacked, with zoom; its rows are the changes inside the element.
+  While it is open, the page above is a picture of itself; a click or a scroll there closes the lens and brings the live page back.
 - **A value item in several rows of a list** (the same field changed on two cards) reads as a group inside the item: one
   sentence made from its chain, the exemplar row with its own cause and what follows in it, a chip per row (“like it”,
   or what follows there instead; the rows the answer kept — “same”), a row entered by its chip or J (back — the crumb or
@@ -215,13 +224,11 @@ changed, gone, the code it touched) and **All**.
   lines of the Root cause base → branch, the request each version asked and the server's answer row by row (the
   rows that did not change too, grey), and what of it is on screen — or “No page opened draws this field”. J / K
   walk the screen's values and the canvas lights the element; its foot is the item's Accept / Comment / Question.
-- **Groups.** Like items (one change over many rows or pages) are one card and one decision:
-  “✓ Accept all N”, a rule for the whole group, the exceptions ticked.
 - **Steps.** A step of a route (a click, an input) is a card with its consequences as a tree:
   “✓ Intended” decides it as meant and “✓ Accept N” takes its open consequences; “✗ Wrong —
   comment” writes a comment (“comment saved · not sent yet”), which goes to the agent with “Send
   back to agent”.
-- **“Off the page”** — the files no shown page explains (step 5 above).
+- **“No visible trace”** — the tests, comments and types of the branch, folded (step 3 above).
 - **Keys** (“?” lists them all): ` switches the version, S overlay or side by side, H highlights, M
   mirroring, R records a scenario, J / K or ↓ / ↑ walk what the open tab lists (and the members of
   an expanded group), Z the lens, L the panel (Shift+L moves it), B / T / F fold the sidebar, the
@@ -302,7 +309,8 @@ services:                          # at least one; the names are lowercase
       MCP_PORT: "{{web.port+10000}}"  # a helper port of the project's own, shifted: one per version
 routes: ["/", "/settings"]         # the first is where the comparison starts
 login:                             # REQUIRED key: the test user, or null when the app has no login
-  path: /login                     # an app that draws its sign-in form over any page is signed in where it stands
+  path: /login                     # opened by Twinfork when the app shows guests its pages; `/#/login` works too.
+                                   # A sign-in form drawn over any page is filled where it stands
   user: tester
   password: test                   # a test password: the file is committed
 random: same                       # optional; both versions draw one randomness (ids match), `native` — each its own
@@ -347,7 +355,7 @@ The agent works the tasks one at a time (`/twinfork-tasks` in the Claude Code pl
 `npx --no-install twinfork reply <id> taken`, the change, `npx --no-install twinfork reply <id> done "…"`, a commit. Then you
 review the branch as usual: the tasks are items of its review, a task the agent has not finished
 goes back in `feedback.md`, and `tasks.md`, like the other review files, never gets into main.
-On the comparison screen a task stands in the group of its page, next to the changes at its element:
+On the comparison screen the tasks head the list, each with the changes at its element:
 Twinfork finds the element on the base version by the tool's selector and links the task to what changed
 there. A task whose element did not change in the markup says “No change in markup · styles not compared”
 (and “agent done”, if the agent claimed it): Twinfork compares markup and the size and place of elements, not
@@ -405,6 +413,19 @@ To keep the list of changes accurate:
   site folds at that width must be opened the narrow way, or the step finds its element hidden. A step whose element only the branch has (the new button, the
   new option) is where the scenario reaches the change: base stops there, and that is the change, not a failure.
   Do not record the login — the test user from the config does it; do not write passwords into scenarios.
+- Every change of behaviour the person cannot see on the page the review opens on — a rule on the server, a rounding, a
+  limit no row of the seed reaches, a state behind steps — needs a case that shows it, or the person cannot accept it as
+  seen: a scenario that reaches it. Its steps go there; a `data` step puts the rows it takes into the database of each version —
+  `{ "type": "data", "table": "expenses", "rows": [{ "id": "case-1", "amount_cents": 380, "status": "approved" }] }`
+  (columns by their names in the database; one left out takes its default; only Twinfork's own copies of the database get
+  them) —, an `answer` step gives the server's answer it needs, and it ends on the page where the two versions differ.
+  A scenario whose steps never run the changed code proves nothing: Twinfork says so and asks for another.
+- A refactoring — code changed, nothing changes for anybody — is proved by tests, not by words: a test that reaches the
+  changed code (imports its file) and gives the same results on the base version as on the branch. Twinfork runs the tests of
+  both versions on both codes, test by test; a new test that fails on base pins a change of behaviour, and that one needs a
+  scenario. A line under `## Refactoring` in `.twinfork/intent.md` — the file and line, then why
+  (`` - `apps/api/src/money.ts:38` — one rounding helper instead of three ``) — tells the person why; it proves nothing, and a
+  difference Twinfork finds says it did not hold.
 - Review comments arrive as `.twinfork/feedback.md` in this branch. Work through it item by
   item and answer with the ready command from the item's “Commands” line (the id in it is
   already shell-quoted): `npx --no-install twinfork reply <id> taken` before the change,

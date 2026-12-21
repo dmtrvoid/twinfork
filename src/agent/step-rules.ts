@@ -93,6 +93,15 @@ export function secretField(f: { type?: string; name?: string; autocomplete?: st
   return nameWords(f.name ?? "").some((w) => SECRET_WORDS.has(w));
 }
 
+/** A field of the page that holds a secret (`secretField`); a list never does. */
+export const secretOf = (el: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement): boolean =>
+  !(el instanceof HTMLSelectElement) &&
+  secretField({
+    type: el.type,
+    name: el.name,
+    autocomplete: el.getAttribute("autocomplete") ?? "",
+  });
+
 /**
  * Why a recorded step may not replay, in words — and the one place they are written: the save sheet
  * tells the password apart by `UNSTABLE.password`, not by how its words begin.

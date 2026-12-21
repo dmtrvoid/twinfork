@@ -9,8 +9,8 @@ import type { BranchMap, MapFile } from "./types.js";
 
 /** What the compare screen saw in the current login mode. */
 export interface LoginSight {
-  /** The versions are open as the test user. */
-  loginOn: boolean;
+  /** Both versions are signed in as the test user. */
+  signedIn: boolean;
   /** Where the screen is: the top version's address. */
   path: string;
   /** The address the app took the screen away from with no step of the person's (`SessionState.left`). */
@@ -57,7 +57,7 @@ function unseenOn(map: BranchMap, page: string, app: string | null): MapFile[] {
  * changes» (or behind an action), not this.
  */
 export function hiddenByLogin(map: BranchMap | null, sight: LoginSight): LoginHint | null {
-  if (!map || !sight.loginOn) return null;
+  if (!map || !sight.signedIn) return null;
   const { left, path, app } = sight;
   if (left && bare(left.to) === bare(path)) {
     const files = unseenOn(map, left.from, app).filter(

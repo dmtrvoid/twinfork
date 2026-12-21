@@ -9,14 +9,20 @@ import type {
   PerformFailure,
   PortalMessage,
 } from "../compare/protocol.js";
-import { type EnterDid, STEP_KINDS, type Step, type TypedKey, targetOf } from "../compare/steps.js";
+import {
+  type EnterDid,
+  isKeeperStep,
+  STEP_KINDS,
+  type Step,
+  type TypedKey,
+  targetOf,
+} from "../compare/steps.js";
 import { ELEMENT_GONE, ELEMENT_HIDDEN, NO_OPTION, NOT_A_FIELD } from "../text/one-version-words.js";
 import { ACTION_WINDOW_MS, CLICK_SETTLE_MS, CLICK_SETTLE_POLL_MS } from "../text/rules.js";
 import { askedSince } from "./asking.js";
 import { blockedIn, blockedOf } from "./blocking.js";
 import {
   clickAt,
-  dragAlong,
   drawnText,
   type Field,
   fieldValue,
@@ -25,6 +31,7 @@ import {
   here,
   isField,
   isOnlySubmit,
+  isToggle,
   jump,
   pressEnter,
   pressKey,
@@ -34,12 +41,15 @@ import {
   submitImplicitly,
   toggledByLabel,
   typeKey,
+  typeValue,
 } from "./dom.js";
+import { dragAlong, dragging } from "./drag.js";
 import { failedSince } from "./failing.js";
 import type { Network } from "./network.js";
 import { submitForm } from "./own-dom.js";
 import type { Page } from "./page.js";
 import { focusFor } from "./stand-in.js";
+import { secretOf } from "./step-rules.js";
 
 const POLL_MS = 150;
 /** Between two keys of a `keys` step: a task for the page, as between a person's keys. */
@@ -80,6 +90,9 @@ class Failure extends Error {
   }
 }
 
+/** Where the page went from `before`; null — it stands there. */
+const ledTo = (before: string): string | null => (here() !== before ? here() : null);
+
 /** Why a step cannot be done on its element as the page is now; null — it can. */
 function lacking(el: Element, step: Step, submit: boolean): Failure | null {
   // Not its form's one submit, or not to be pressed now — the pair the portal found by structure is not the button.
@@ -94,13 +107,18 @@ export class Performer {
   private performing = 0;
   /** Steps begun here, the one performed last included. */
   private began = 0;
-  /** The step whose window is open (it acted on the page and is not reported yet): its act and start. */
-  private open: { act: number; t0: number } | null = null;
+  /**
+   * The step whose window is open (it acted on the page and is not reported yet): its act and start; `led` — where it led by
+   * the time something else began (`cut`): null — nowhere.
+   */
+  private open: { act: number; t0: number; before: string; led?: string | null } | null = null;
   /**
    * The field a typing step set while its window is open, and its value at the moment
    * the next step came — read then, the next step (a «Save» that clears the field) is not counted as the typing's outcome.
    */
   private typed: Typed | null = null;
+  /** The field the last echo went to, by its anchor (`echoField`); null — none, when the page was at `at`. */
+  private echoed: { key: string; el: Field | null; at: number } | null = null;
 
   constructor(private host: PerformerHost) {}
 
@@ -116,8 +134,14 @@ export class Performer {
    */
   absorbNav(path: string, href: string): boolean {
     const open = this.open;
+    if (open?.led !== undefined) return false;
     if (open) this.host.post({ type: "nav", href, path, at: open.t0, act: open.act });
     return this.busy;
+  }
+
+  /** What the page does from now on is not the step's (the auto login fills the form the step led to): where it led is where it is. */
+  cut() {
+    if (this.open && this.open.led === undefined) this.open.led = ledTo(this.open.before);
   }
 
   /**
@@ -209,13 +233,52 @@ export class Performer {
   }
 
   /**
-   * An answer step touches neither the page nor the network here. The portal set
-   * its rule in the pair's proxies before this version heard the step (a page cannot: its code is the branch's), so
+   * An answer step and a data step touch neither the page nor the network here. The portal did it through the keeper — a rule
+   * in the pair's proxies, rows in this version's database — before this version heard the step (a page cannot: its code is the branch's), so
    * the step is done — the page as it is now, and the word.
    */
   private answer(act: number, t0: number) {
     this.host.page.capture(true);
     this.host.post({ type: "performed", act, ok: true, value: null, navTo: null, t0 });
+  }
+
+  /**
+   * The leading version's field as the person types it: this version's field of that name, there and visible, shows the
+   * same value at once — its handlers run, as on a person's key. Not a step: nothing waits, nothing is told; the typing's
+   * step comes when it settles. A field the anchor does not name here, a list, a box or a password is left as it is.
+   */
+  echo(target: Anchor, value: string) {
+    const el = this.echoField(target);
+    if (el && el.value !== value) typeValue(el, value);
+  }
+
+  /**
+   * The field an echo goes to. Found once for a run of typing and kept while it is on the page: a key then costs only
+   * the value, not a capture of the whole page (the versions share a process: a heavy page here would slow the typing there).
+   */
+  private echoField(target: Anchor): Field | null {
+    const key = JSON.stringify(target);
+    const kept = this.echoed;
+    const page = this.host.page;
+    if (kept?.key === key) {
+      if (kept.el?.isConnected) return kept.el;
+      // Not here when last looked for, and the page has not changed since: no capture at every key to find nothing.
+      if (!kept.el && kept.at === page.lastChange) return null;
+    }
+    const now = page.fresh();
+    const r = now.anchors.resolve(target);
+    const found = r && now.snapshot.nodes[r.i]?.visible ? now.refs[r.i] : null;
+    const el =
+      found &&
+      isField(found) &&
+      !isToggle(found) &&
+      !(found instanceof HTMLSelectElement) &&
+      !secretOf(found)
+        ? found
+        : null;
+    // A field not found is looked for again once the page has changed: it may be drawn by then.
+    this.echoed = { key, el, at: page.lastChange };
+    return el;
   }
 
   async perform(m: Perform) {
@@ -226,16 +289,18 @@ export class Performer {
     const { net } = this.host;
     // A step came while a typing step's window is open: what that field holds now is the typing's outcome.
     if (this.typed && this.typed.value === null) this.typed.value = fieldValue(this.typed.field);
-    const deadline = Date.now() + m.timeoutMs;
     const t0 = Date.now();
     this.performing += 1;
     this.began += 1;
     const before = here();
-    const mine = { act, t0 };
+    const mine: NonNullable<Performer["open"]> = { act, t0, before };
     try {
-      if (step.type === "answer") return this.answer(act, t0);
+      if (isKeeperStep(step)) return this.answer(act, t0);
       if (step.type === "input" && step.secret)
         throw new Failure("secret", "the password is not recorded — the step cannot repeat");
+      // A drag still going here has the pointer: this step is the person's next, after it.
+      for (let d = dragging(); d; d = dragging()) await d.catch(() => {});
+      const deadline = Date.now() + m.timeoutMs;
       const waits: Waits = { n: 0 };
       const el = await this.elementFor(m, deadline, waits);
       const found = Date.now();
@@ -293,7 +358,7 @@ export class Performer {
           const to = await this.find(step.to, deadline, waits, () => null);
           el.scrollIntoView({ block: "nearest", inline: "nearest" });
           sent = Date.now();
-          await dragAlong(el, step.at, to, step.toAt);
+          await dragAlong({ from: el, at: step.at, to, toAt: step.toAt, way: step.way });
           break;
         }
         case "keys": {
@@ -329,7 +394,7 @@ export class Performer {
       // here, whose doing is not this step's: that step's field may be this one (a select walked by the keyboard).
       const value = typed && (typed.value ?? fieldValue(typed.field));
       if (this.typed === typed) this.typed = null;
-      const navTo = here() !== before ? here() : null;
+      const navTo = mine.led !== undefined ? mine.led : ledTo(before);
       // A click that did nothing here either — as ActionWindow tells an inspection
       // (its window here always runs its course; a ticking clock is no change, Page.lastChange): the page's content is
       // what it was before the click (markup redrawn the same is no change).

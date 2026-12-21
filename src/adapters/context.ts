@@ -184,6 +184,7 @@ export function reviewStatus(
     branch,
     accepted: r.decisions.accepted,
     total: r.decisions.total,
+    ...(r.decisions.unseen ? { unseen: r.decisions.unseen } : {}),
     waiting: comments + objections,
     comments,
     objections,

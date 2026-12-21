@@ -4,6 +4,7 @@
     "src/**/*.test.ts",
     "src/portal/app",
     "src/agent",
+    "src/places/page",
     "src/**/testing.ts",
     "src/**/*.testing.ts",
     "src/data/fixtures.ts"

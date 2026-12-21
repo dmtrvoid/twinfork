@@ -22,6 +22,8 @@ export interface SourceRef {
   column?: number;
   /** The function the place is in: «BudgetSummary», «fetchExpenses». */
   fn?: string;
+  /** No source map led to the source: the line is of the file as the server sent it, not as it is written. */
+  unmapped?: true;
 }
 
 /** One React component instance that draws part of the snapshot (a composite fiber). */
@@ -64,6 +66,20 @@ export interface CrossOrigin {
   origins: string[];
 }
 
+/** Of one place in the code, the drawings told at most: a row of a long list is written once. */
+export const MAX_PLACE_NODES = 50;
+
+/** Where the JSX of elements on the page is written, and where on the page they are. */
+export interface WrittenPlace {
+  /** As served: «/src/components/X.tsx». */
+  file: string;
+  line: number;
+  /** From 0; absent — the build does not tell it. */
+  column?: number;
+  /** The first snapshot node of each drawing of it, in page order (at most `MAX_PLACE_NODES`). */
+  nodes: number[];
+}
+
 /** What the page's React tree says about one snapshot of one version. */
 export interface FrontFacts {
   /** The snapshot it describes (Snapshot.seq of the same document). */
@@ -73,6 +89,8 @@ export interface FrontFacts {
   comps: CompFact[];
   /** Per snapshot node (same index): its nearest component, -1 — none. */
   owner: number[];
+  /** Where the elements seen are written; absent — not asked, or the build names no source. */
+  places?: WrittenPlace[];
   /** Requests this document made so far, oldest first (at most the last 200). */
   requests: RequestOrigin[];
   /** Requests it made to other origins so far; absent — an agent that did not count them. */
@@ -401,6 +419,16 @@ export interface DataRoot {
    * `random` — the values read as made up anew on each open (a token, a room's code). Absent — nothing to mark.
    */
   markable?: { fields: NoisyField[]; random?: true };
+  /**
+   * Base, opened once more, said another value at each element that grows from the root. Not a verdict: the branch may have
+   * changed how such a value is made.
+   */
+  itself?: true;
+  /**
+   * Base's other open is still to say whether the value is another one each time. Kept when the person leaves before it did:
+   * nothing is told of the value until a page that has it is on screen long enough.
+   */
+  judging?: true;
   /**
    * The data files the branch changed whose values the echo moves with (src/data/file-root.ts), and how
    * many echo items each top-level key of them moves («rfi 15 · sizes 8 · todo 4»); a key not told apart is not listed.

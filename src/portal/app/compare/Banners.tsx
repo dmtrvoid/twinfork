@@ -1,11 +1,13 @@
 // What the canvas says over the site when a page cannot be compared element by element, or the versions do not
 // answer: notes without a box, one line of the title, the quiet line under it, the buttons (components/work `Note`). The site stays visible under them.
+
 import { Loader2, Lock, UserRound } from "lucide-react";
 import { type ComponentProps, type ReactNode, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
 import { Note } from "@/components/work";
 import { cn } from "@/lib/utils";
+import { NOT_ALONE } from "../../../compare/alone.js";
 import { SILENT_MS, silentReason, type Unavailable } from "../../../compare/answering.js";
 import { DIVERGED } from "../../../text/diverged-words.js";
 import { plural } from "../../../text/labels.js";
@@ -15,7 +17,7 @@ import {
   notDrawnTitle,
   notDrawnYet,
 } from "../../../text/not-drawn-words.js";
-import { DECISION, LOAD_ERROR } from "../../../text/review-words.js";
+import { DECISION, LOAD_ERROR, NOT_LOGGED_IN } from "../../../text/review-words.js";
 import {
   DISCARDED_BODY,
   downBody,
@@ -45,7 +47,7 @@ import { Link, navigate, setLoginInAddress } from "../router";
 import { ItemTile } from "./ItemTile";
 import { SIDE_BG } from "./kinds";
 import { type CompareState, type LoadPart, useCompare } from "./model";
-import { listSays } from "./screenSays";
+import { guestsOf, listSays } from "./screenSays";
 
 /** A name from the page or the code inside a sentence of a note. */
 const Code = ({ children }: { children: ReactNode }) => (
@@ -77,6 +79,7 @@ export function Banners() {
       <PageBanner />
       <PartialBanner />
       <LoginHintBanner />
+      <GuestBanner />
       <SignInBanner />
     </>
   );
@@ -248,6 +251,30 @@ function LoginHintBanner() {
   );
 }
 
+/** The auto login did not get through and the person went on to a page open to guests: who sees it is said on every one. */
+function GuestBanner() {
+  const { state, actions } = useCompare();
+  const { status, view, login, paused } = state;
+  const sides = guestsOf(state);
+  if (status !== "ready" || !view?.login?.on || !sides.length || paused.length) return null;
+  const trying = login.base === "trying" || login.branch === "trying";
+  return (
+    <div data-guest={sides.join(" ")} data-testid="guest-banner">
+      <Note
+        icon={<Lock aria-hidden className="size-3.25" strokeWidth={1.8} />}
+        title={NOT_LOGGED_IN.title}
+        text={NOT_LOGGED_IN.body(sides)}
+        actions={
+          <NoteButton disabled={trying} onClick={() => actions.retryLogin()}>
+            {trying && <Loader2 className="animate-spin" />}
+            {NOT_LOGGED_IN.retry}
+          </NoteButton>
+        }
+      />
+    </div>
+  );
+}
+
 /**
  * The list is there, but it is not the whole page — a version's snapshot was cut at the
  * node limit, or a long list was paired in order (too long to align exactly).
@@ -353,7 +380,8 @@ function PageBanner() {
     );
   }
 
-  if (settled && diff.state === "rewritten" && !state.showAll) {
+  // What the branch shows past something it added is framed on the page: base is not there to compare with.
+  if (settled && diff.state === "rewritten" && !state.showAll && state.alone === NOT_ALONE) {
     const n = diff.counts.changed + diff.counts.added + diff.counts.removed;
     return (
       <Note
@@ -404,21 +432,26 @@ function PageBanner() {
 
   if (diff.state === "login-failed") {
     const sides = (["base", "branch"] as const).filter((s) => login[s] === "failed");
+    const form = state.signIn || !state.view?.login?.path;
     const trying = login.base === "trying" || login.branch === "trying";
     return (
       <Note
         icon={<Lock aria-hidden className="size-3.25" strokeWidth={1.8} />}
-        title="Page behind login; auto-login failed"
+        title={form ? "Page behind login; auto-login failed" : NOT_LOGGED_IN.noFormTitle}
         text={
-          <>
-            {sides.length > 0 ? `${sides.join(" and ")}: the` : "The"} login page stayed after
-            submitting. No list is built so as not to show an empty diff.
-          </>
+          form ? (
+            <>
+              {sides.length > 0 ? `${sides.join(" and ")}: the` : "The"} login page stayed after
+              submitting. No list is built so as not to show an empty diff.
+            </>
+          ) : (
+            NOT_LOGGED_IN.noForm(sides, state.view?.login?.path ?? "")
+          )
         }
         actions={
           <NoteButton disabled={trying} onClick={() => actions.retryLogin()}>
             {trying && <Loader2 className="animate-spin" />}
-            Retry login
+            {NOT_LOGGED_IN.retry}
           </NoteButton>
         }
       />

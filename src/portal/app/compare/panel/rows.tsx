@@ -3,9 +3,17 @@
 // the items' numbers, the elements that stand in for a data item while it waits, and the selected row. `ItemPanel` reads them; the list, the cards, the rail and the collapsed bar take them from here — a
 // card does not read the list again.
 import { createContext, type ReactNode, useContext, useMemo } from "react";
+import {
+  type EditIndex,
+  type EditRow,
+  editIndex,
+  isWaiting,
+} from "../../../../compare/edit-rows.js";
 import { type Group, groupIndex, groupsOf } from "../../../../compare/groups.js";
 import { type Entry, listSections, standIns } from "../../../../compare/list.js";
 import {
+  isOwn,
+  numbersOf,
   type PageGroup,
   type Row,
   rowAt,
@@ -39,6 +47,16 @@ export interface PanelRows {
    * uid, in list order. No rows of their own: the item's card says them, accepting it accepts them.
    */
   attached: Map<string, Entry[]>;
+  /** The edits of the branch the list is made of: what the page on screen shows, the rest; null — not made of edits. */
+  edits: {
+    index: EditIndex;
+    here: EditRow[];
+    next: EditRow[];
+    /** The differences no edit explains. */
+    loose: Entry[];
+    /** A difference was found whose edit is not told yet. */
+    waiting: boolean;
+  } | null;
   /** The selected row and where it stands among `rows`; none — undefined and -1. */
   picked: Row | undefined;
   at: number;
@@ -49,27 +67,43 @@ const Rows = createContext<PanelRows | null>(null);
 /** Reads the rows for everything inside: the panel's root. */
 export function PanelRowsProvider({ children }: { children: ReactNode }) {
   const { state } = useCompare();
-  const { entries, tasks, app, selection } = state;
+  const { entries: all, tasks, app, selection, path, alone, landed } = state;
+  const walk = state.walk.on;
+  const review = state.review?.review;
   const read = useMemo(() => {
+    const index = review ? editIndex(review.items, review.rounds.at(-1)?.n ?? 0) : null;
+    // A difference an edit explains stands in its card: the rest of the list is read without it.
+    const own = index ? all.filter((e) => isOwn(e, index)) : all;
+    const loose = own.filter((e) => !!index?.loose.has(e.uid));
+    const entries = index ? own.filter((e) => !loose.includes(e)) : own;
     const aside = stepsAside(entries);
-    const { attached } = aside;
+    // The steps under a difference an edit explains are said in the edit's card.
+    const { attached } = index ? stepsAside(all) : aside;
     const { pages, offPage, lines, earlier } = listSections(aside.entries);
-    const rows = screenRows(entries, tasks, app);
-    const ordered = rows.flatMap((r) => ("entry" in r ? [r.entry] : []));
-    const groups = groupsOf(entries);
+    const rows = screenRows(all, tasks, app, index && { index, path, walk, alone, landed });
+    const edits = rows.flatMap((r) => ("edit" in r ? [r.edit] : []));
+    // An edit is what a group of changes stood for: in a list of edits nothing is grouped.
+    const groups = index ? [] : groupsOf(entries);
     return {
       pages: withTasks(pages, tasks, app),
       offPage,
       lines,
       earlier,
       rows,
-      numbers: new Map(ordered.map((e, k) => [e.uid, k + 1])),
+      edits: index && {
+        index,
+        here: edits.filter((e) => e.here),
+        next: edits.filter((e) => !e.here),
+        loose,
+        waiting: all.some((e) => isWaiting(e, index)),
+      },
+      numbers: numbersOf(rows),
       standIns: standIns(entries),
       groups,
       groupOf: groupIndex(groups),
       attached,
     };
-  }, [entries, tasks, app]);
+  }, [all, tasks, app, review, path, walk, alone, landed]);
   const value = useMemo(() => {
     const at = rowAt(read.rows, selection);
     return { ...read, at, picked: at >= 0 ? read.rows[at] : undefined };

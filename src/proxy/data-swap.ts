@@ -23,18 +23,24 @@ export const isDataFile = (path: string): boolean =>
   !/(^|\/)\./.test(path) &&
   !/(^|\/)(package(-lock)?|tsconfig[^/]*|composer)\.json$/i.test(path);
 
+/** Where the dev server of a service in the folder `cwd` gives a file of the repository; null — it is not under the folder. */
+export function servedAt(path: string, cwd: string): string | null {
+  const folder = posix.normalize(cwd).replace(/\/+$/, "");
+  const root = folder === "." ? "" : `${folder}/`;
+  return path.startsWith(root) ? `/${path.slice(root.length)}` : null;
+}
+
 /**
  * The files the probe port of a web service answers for, of the branch's changed `paths` (repository-relative): data files
  * under the service's folder `cwd`, each at the address the dev server serves it — its path under the folder, and for a file
  * of `public/` the path without it (Vite and most dev servers serve `public/` at the root).
  */
 export function swapFilesOf(paths: string[], cwd: string, dir: string): SwapFile[] {
-  const folder = posix.normalize(cwd).replace(/\/+$/, "");
-  const root = folder === "." ? "" : `${folder}/`;
   const out: SwapFile[] = [];
   for (const path of paths) {
-    if (!isDataFile(path) || (root && !path.startsWith(root))) continue;
-    const rel = path.slice(root.length);
+    const at = isDataFile(path) ? servedAt(path, cwd) : null;
+    if (at === null) continue;
+    const rel = at.slice(1);
     if (rel.startsWith("node_modules/")) continue;
     const file = join(dir, path);
     out.push({ url: `/${rel}`, file, path });

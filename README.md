@@ -9,6 +9,23 @@ switch or side by side. Differences of the interface and of the backend's behavi
 a list, you accept the items one by one, comments go back to the agent, and in the end one thing is
 decided: merge or discard.
 
+![Base and branch side by side: a click, a scroll and typing in one version happen in the other; the changed button is marked and the lens measures it](https://raw.githubusercontent.com/dmtrvoid/twinfork/main/docs/media/review.gif)
+
+<sub>The demo app is a copy of [Conduit](https://github.com/TonyMckes/conduit-realworld-example-app) (MIT); the changes in its branches were made for the demo.</sub>
+
+<table>
+<tr>
+<td width="33%"><img src="https://raw.githubusercontent.com/dmtrvoid/twinfork/main/docs/media/root-cause.png" alt="A number that changed, traced from the screen to the server's answer and the line of code"></td>
+<td width="33%"><img src="https://raw.githubusercontent.com/dmtrvoid/twinfork/main/docs/media/api-change.png" alt="The pages look the same, but the API now sends a new field"></td>
+<td width="33%"><img src="https://raw.githubusercontent.com/dmtrvoid/twinfork/main/docs/media/round-2.png" alt="Round 2: the agent's fix and its answer, the accepted change stays accepted"></td>
+</tr>
+<tr>
+<td>A number that changed, traced to the line of code</td>
+<td>The page is the same, the API answer is not</td>
+<td>The agent's next round: its answer and what to check</td>
+</tr>
+</table>
+
 Twinfork starts no agent of its own and depends on none; the Claude Code plugin is optional glue.
 
 This is a beta. What works: both versions up in isolation, comparison of the interface and of the
@@ -45,7 +62,7 @@ Twinfork only adds a `.twinfork/` folder.
 
 ## Quick start
 ```bash
-npm install -g twinfork@0.1.0-beta.3   # a pre-release: name the exact version
+npm install -g twinfork@0.1.0-beta.4   # a pre-release: name the exact version
 cd your-project
 npx twinfork                           # the portal: the “Branches” screen, a review of any branch by a button
 ```
@@ -59,12 +76,16 @@ same review from a terminal.
 1. **Two versions.** base and the branch start whole — their own worktrees, Postgres servers,
    backend and frontend on their own ports. Your running dev servers and database are not touched.
 2. **Comparison.** Overlaid (a switch) or side by side; what you do in one version is repeated in the other.
-3. **The list.** Changed elements of the interface, and meaningful changes of the backend: API
-   response shapes and status codes, the database schema, slower requests, N+1 queries, writes. A
-   number that differs is traced to its root cause — frontend, backend or input — with the place in
-   the branch's code.
+3. **The list.** The branch's changes, read from its diff before any page is opened: one change in
+   the code is one item, however many pages it shows on. What the comparison finds — changed elements,
+   API responses, the database schema, slower requests, N+1 queries, writes — stands inside the item
+   it comes from; a number that differs is traced to the place in the branch's code. Tests, comments and
+   types cannot change what the app does: they are counted in one folded line.
 4. **Scenarios.** Steps to hidden states (a dialog, a form step) are recorded once and replayed in both versions.
-5. **“Off the page”.** Changed files no page you opened explains wait for your look before the merge.
+5. **Not shown yet.** A change you have not seen on screen says so, and Twinfork looks for it by itself: it opens pages
+   of the app and presses its buttons in hidden frames, then takes you to the change. Requests that would write are
+   stopped there — [what it presses and what it does not](docs/SECURITY.md#what-twinfork-opens-and-presses-by-itself).
+   Not found — the card asks the agent for a scenario, or lets you record the way.
 6. **Decisions.** Each item is accepted or commented (a comment can be a question).
 7. **Send back to the agent.** Twinfork commits `.twinfork/feedback.md` into the branch: what to
    fix and where to look. The agent answers each item with `npx --no-install twinfork reply <id> …`.

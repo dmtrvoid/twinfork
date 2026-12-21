@@ -38,7 +38,9 @@ import type {
   Json,
   RequestOrigin,
   SourceRef,
+  WrittenPlace,
 } from "../data/types.js";
+import { MAX_PLACE_NODES } from "../data/types.js";
 import { LOOPBACK } from "../text/loopback.js";
 import { currentOwn } from "./own.js";
 import { type ServerOwner, serverFrameOf, serverOwnerOf } from "./server-owner.js";
@@ -53,6 +55,8 @@ const MAX_FRAMES = 6;
 const MAX_PROPS = 8000;
 /** Mapped places in the code kept at most: Vite's `?t=` after each edit makes new ones. */
 const MAX_MAPPED = 5000;
+/** Places of elements told of one snapshot at most. */
+const MAX_PLACES = 5000;
 /** Origins of an API on another port kept at most. */
 const MAX_ORIGINS = 5;
 
@@ -155,6 +159,30 @@ function definitionOf(f: Fiber): StackFrame | null {
   return frame;
 }
 
+/** What is drawn inside these has no box or no node of its own in a snapshot: it is on the page with them. */
+const WHOLE = /^(?:svg|select)$/i;
+
+/** Where the JSX of a fiber is written, by the stack React keeps of it: an element kept between renders is read once. */
+const written = new WeakMap<object, StackFrame | null>();
+
+function writtenAt(f: Fiber): StackFrame | null {
+  const stack = (f as { _debugStack?: unknown })._debugStack;
+  if (!stack || typeof stack !== "object") return null;
+  const known = written.get(stack);
+  if (known !== undefined) return known;
+  let frame: StackFrame | null = null;
+  try {
+    const frames = parseStack(String((stack as Error).stack));
+    // The first is React's own function that makes the element; a stack that came from the server is without it.
+    const from = SERVER_FRAME.test(frames[0]?.fileName ?? "") ? 0 : 1;
+    frame = frames.slice(from).find(isAppFrame) ?? null;
+  } catch {
+    // a stack this parser does not read
+  }
+  written.set(stack, frame);
+  return frame;
+}
+
 /** Frames of the app itself: not the agent, not dependencies prebundled by the dev server. */
 const isAppFrame = (fr: StackFrame): boolean => {
   const file = fr.fileName ?? "";
@@ -185,6 +213,12 @@ function sourceRef(fr: StackFrame, generated?: string): SourceRef | null {
     ...(fr.columnNumber ? { column: fr.columnNumber } : {}),
     ...(fr.functionName ? { fn: fr.functionName } : {}),
   };
+}
+
+/** A frame no source map was read for: its line is the served file's. */
+function asServed(fr: StackFrame): SourceRef | null {
+  const src = sourceRef(fr);
+  return src && { ...src, unmapped: true };
 }
 
 /** A module the page can fetch (and so its source map): http(s), as the page resolves its name. */
@@ -283,7 +317,7 @@ export class ReactFacts {
     // A module with no address to fetch its map from (Next's `webpack-internal:///…`, a real project,
     // item 7b): bippy would fetch it anyway with the fetch it is given — an error in the page's console
     // per place in the code. The place stays as the stack names it.
-    if (!server && !fetchable(fr.fileName)) return Promise.resolve(sourceRef(fr));
+    if (!server && !fetchable(fr.fileName)) return Promise.resolve(asServed(fr));
     const key = `${fr.fileName}:${fr.lineNumber}:${fr.columnNumber}`;
     let p = this.mapped.get(key);
     if (!p) {
@@ -291,8 +325,8 @@ export class ReactFacts {
       p = server
         ? serverPlace(fr)
         : symbolicateStack([fr], true, nativeFetch)
-            .then(([s]) => (s ? sourceRef(s, fr.fileName) : sourceRef(fr)))
-            .catch(() => sourceRef(fr));
+            .then(([s]) => (s?.isSymbolicated ? sourceRef(s, fr.fileName) : asServed(fr)))
+            .catch(() => asServed(fr));
       this.mapped.set(key, p);
     }
     return p;
@@ -325,6 +359,50 @@ export class ReactFacts {
       stack,
       ...(beacon ? { beacon: true as const } : {}),
     };
+  }
+
+  /**
+   * Where the elements a person has before them are written in the app's code: those of `refs` that are `visible` and all that
+   * draws them, host elements and components alike. The fiber tree is read now, sources are mapped afterwards. A place no
+   * source map leads to the source of is not told: its line is of another text. `nodes` — where each drawing of it begins: the node of
+   * an element, the outermost nodes of a component.
+   */
+  async written(
+    refs: readonly Element[],
+    visible: (node: number) => boolean,
+  ): Promise<WrittenPlace[]> {
+    const frames = new Map<string, { fr: StackFrame; nodes: number[] }>();
+    const walked = new Set<Fiber>();
+    const read = (el: Element, node: number) => {
+      const own = fiberOf(el);
+      // Up to the element around it every component draws this one too: a fragment has several outermost nodes.
+      let outermost = true;
+      for (let f = own; f && (outermost || !walked.has(f)); f = f.return) {
+        if (f !== own && typeof f.type === "string") outermost = false;
+        walked.add(f);
+        const fr = writtenAt(f);
+        if (!fr) continue;
+        const key = `${fr.fileName}:${fr.lineNumber}:${fr.columnNumber}`;
+        const at = frames.get(key) ?? { fr, nodes: [] };
+        frames.set(key, at);
+        if (at.nodes.length < MAX_PLACE_NODES && at.nodes.at(-1) !== node) at.nodes.push(node);
+      }
+    };
+    if (hasRenderer())
+      refs.forEach((el, i) => {
+        if (!visible(i)) return;
+        read(el, i);
+        if (WHOLE.test(el.tagName)) for (const inner of el.querySelectorAll("*")) read(inner, i);
+      });
+    const places = [...frames.values()].slice(0, MAX_PLACES).map(async ({ fr, nodes }) => {
+      const src = await this.symbolicate(fr);
+      if (!src || src.unmapped || !src.file.startsWith("/")) return [];
+      const { file, line, column } = src;
+      // The proxy counts the columns from 1 (`SourcePlace`), a source map from 0.
+      const from = SERVER_FRAME.test(fr.fileName ?? "") ? 1 : 0;
+      return [{ file, line, ...(column === undefined ? {} : { column: column - from }), nodes }];
+    });
+    return (await Promise.all(places)).flat();
   }
 
   /**

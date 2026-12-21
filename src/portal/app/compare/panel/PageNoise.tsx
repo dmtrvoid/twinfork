@@ -7,9 +7,11 @@
 import { useState } from "react";
 import type { PageNoise as Noise } from "../../../../compare/second-look.js";
 import type { ServerMade } from "../../../../compare/session.js";
+import type { DataRoot } from "../../../../data/types.js";
 import { NOISE } from "../../../../text/data-words.js";
 import { useCompare } from "../model";
-import { NoisySheet } from "./NoisyFields";
+import { NoiseButton, NoisySheet } from "./NoisyFields";
+import { usePanelRows } from "./rows";
 
 /** Rows of the block; the rest are in the list of noisy fields. */
 const SHOWN = 3;
@@ -22,16 +24,61 @@ function Value({ text }: { text: string }) {
   return <span title={text}>{text ? short(text) : "∅"}</span>;
 }
 
-function Row({ n }: { n: Noise }) {
+/** What the block says of a value; `again` null — base said another one, which is not kept. */
+type Said = Pick<Noise, "id" | "first" | "branch" | "branchAgain"> & {
+  again: string | null;
+  /** A value of a request: which, and the person's «don't compare it». */
+  root?: DataRoot;
+};
+
+/** The values on screen no change of the branch explains that differ each time: said here, no items. */
+function useAnotherEachTime(): Said[] {
+  const { state } = useCompare();
+  const { edits } = usePanelRows();
+  return state.entries.flatMap((e) => {
+    if (e.kind !== "data" || !e.live || !edits?.index.itself.has(e.uid)) return [];
+    const [v] = e.root.values;
+    const { seen } = e.root.noise ?? {};
+    return v
+      ? [
+          {
+            id: e.uid,
+            first: seen?.first ?? v.base,
+            again: seen?.again ?? null,
+            branch: v.branch,
+            root: e.root,
+          },
+        ]
+      : [];
+  });
+}
+
+function Row({ n }: { n: Said }) {
+  const noise = n.root?.noise;
   return (
     <dl
       data-page-noise-row={n.id}
-      className="mt-1.5 grid grid-cols-[42px_1fr] gap-x-1.5 gap-y-0.5 text-meta first:mt-1.5 [&+dl]:border-t [&+dl]:pt-1.5"
+      className="mt-1.5 grid grid-cols-[52px_1fr] gap-x-1.5 gap-y-0.5 text-meta first:mt-1.5 [&+dl]:border-t [&+dl]:pt-1.5"
     >
+      {n.root && (
+        <>
+          <dt className="text-muted-foreground">{NOISE.madeRequest}</dt>
+          <dd className="m-0 min-w-0 truncate font-mono text-caption">
+            {noise
+              ? `${noise.request} → ${noise.field || NOISE.wholeAnswer}`
+              : `${n.root.request?.method ?? ""} ${n.root.request?.path ?? n.root.label}`.trim()}
+          </dd>
+        </>
+      )}
       <dt className="text-muted-foreground">base</dt>
       <dd className="m-0 min-w-0 truncate font-mono text-caption">
-        <Value text={n.first} /> <span className="text-muted-foreground">{NOISE.pageThen}</span>{" "}
-        <Value text={n.again} />
+        <Value text={n.first} />
+        {n.again !== null && (
+          <>
+            {" "}
+            <span className="text-muted-foreground">{NOISE.pageThen}</span> <Value text={n.again} />
+          </>
+        )}
       </dd>
       <dt className="text-muted-foreground">branch</dt>
       <dd className="m-0 min-w-0 truncate font-mono text-caption">
@@ -44,6 +91,11 @@ function Row({ n }: { n: Noise }) {
           </>
         ) : null}
       </dd>
+      {n.root && (
+        <dd className="col-span-2 m-0">
+          <NoiseButton root={n.root} />
+        </dd>
+      )}
     </dl>
   );
 }
@@ -56,7 +108,7 @@ function Block({
   which,
   onMore,
 }: {
-  rows: Noise[];
+  rows: Said[];
   title: string;
   line: string;
   which: "open" | "itself";
@@ -178,7 +230,10 @@ function MadeBlock({ rows }: { rows: ServerMade[] }) {
 export function PageNoiseBlock() {
   const { state } = useCompare();
   const [open, setOpen] = useState(false);
-  const opened = state.pageNoise.filter((n) => n.kind !== "itself");
+  const opened: Said[] = [
+    ...state.pageNoise.filter((n) => n.kind !== "itself"),
+    ...useAnotherEachTime(),
+  ];
   const itself = state.pageNoise.filter((n) => n.kind === "itself");
   const made = state.serverMade;
   if (!opened.length && !itself.length && !made.length) return null;

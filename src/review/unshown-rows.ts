@@ -25,6 +25,8 @@ export const unshownLines = (rows: readonly Unshown[]): number =>
 export function unshownFilesOf(items: readonly ReviewItem[], round: number): UnshownFile[] {
   const roots = rootsOf(items, round);
   const out: UnshownFile[] = [];
+  // In a review made of edits every changed line is an edit's: none is left for a file to show.
+  if (roots.byEdit) return out;
   for (const item of items) {
     const s = item.subject;
     if (s.kind !== "file" || item.gone !== undefined || !s.unshown?.length) continue;
@@ -47,6 +49,7 @@ export function unshownFilesOf(items: readonly ReviewItem[], round: number): Uns
  */
 export function beyondFilesOf(items: readonly ReviewItem[], round: number): UnshownFile[] {
   const roots = rootsOf(items, round);
+  if (roots.byEdit) return beyondEdits(items);
   const out: UnshownFile[] = [];
   for (const item of items) {
     const s = item.subject;
@@ -62,6 +65,20 @@ export function beyondFilesOf(items: readonly ReviewItem[], round: number): Unsh
     });
   }
   return out;
+}
+
+/** The edits with runs the screen cannot prove, a record per file of the edit: they are decided as the edit is. */
+function beyondEdits(items: readonly ReviewItem[]): UnshownFile[] {
+  return items.flatMap((item) => {
+    const s = item.subject;
+    if (s.kind !== "edit" || item.gone !== undefined) return [];
+    const notes = (s.notes ?? []).filter((n) => n.beyond);
+    return [...new Set(notes.map((n) => n.file))].map((path) => {
+      const rows = notes.filter((n) => n.file === path).map(({ file: _, ...row }) => row);
+      const accepted = verdictOf(item) === "accepted";
+      return { id: item.id, path, rows, lines: unshownLines(rows), accepted };
+    });
+  });
 }
 
 /** The lines of the files not yet decided: the head's «N lines to look at». */

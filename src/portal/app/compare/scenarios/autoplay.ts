@@ -1,7 +1,7 @@
 // The agent's scenario plays by itself («page ↔ panel»): a change the agent left a scenario
 // for shows only after steps, and a person who did not find it sent good branches back. So on opening the review the screen
 // walks the agent's scenarios in both versions and stands on the last step, the change an item of the list. Without one —
-// the plate «Nothing changed on this page» (nothing-here.ts). Pure: when to play, which, and whether the plate of the walk
+// the mark «Nothing changed on this page» (nothing-changed.ts). Pure: when to play, which, and whether the plate of the walk
 // stands.
 import { playsSteps, type QueueView, type RunView } from "../../../../compare/replay.js";
 import type { ScenarioInfo } from "../../../../scenarios/format.js";

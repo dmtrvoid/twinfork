@@ -44,6 +44,29 @@ export interface ExplainLine {
    * what came in the branch, what left in base, an element inside in both. None on lines made before (saved items).
    */
   at?: { base: number[]; branch: number[] };
+  /**
+   * What code writes of the elements the line is about — `names`: classes, ids, test ids, labels, the values that changed;
+   * `words`: what they say on the screen; `gone` — of `names`, those base alone has: one
+   * edit may have taken them out and another put its own there; `look` — only a size, a place or a look differs, what a style alone can do:
+   * the names the element `wears` and the sizes and colours it has `now`. An edit
+   * of the branch is told by them (src/branchmap/edit-seen.ts).
+   */
+  about?: {
+    names: string[];
+    gone?: string[];
+    words: string[];
+    look?: { wears: string[]; now: string[] };
+  };
+  /** A line of several blocks at one place: each block as a line of its own — they may be of several edits. */
+  split?: ExplainLine[];
+  /**
+   * An element in both versions that has other names in the branch may be two elements the snapshots took for one: then it says
+   * this — one left, one came. The code tells which (src/branchmap/edit-seen.ts). On the first line of the element; [] on its
+   * other lines: of two elements there is no size and no place that changed.
+   */
+  pair?: ExplainLine[];
+  /** Of alike elements folded ×N: in how many of them it is said; absent — in the one. */
+  of?: number;
 }
 
 export interface DiffItem {
@@ -110,6 +133,11 @@ export interface DiffItem {
    * Absent on other kinds, on an added block inside a reworked element, and on an item saved before.
    */
   content?: string;
+  /**
+   * An added or removed block whose icons are no elements of their own any more (`blockSize`): the words it had when they were
+   * counted. An accept is signed with them, so one given before holds (`review/signature.ts`). Absent — the words are the same.
+   */
+  signedAs?: { label: string; detail: string };
 }
 
 /** One row of a «values differ» item: the row's name («Figma seats») and its field's values. */

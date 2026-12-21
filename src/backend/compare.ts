@@ -399,13 +399,13 @@ export function compareAction(
   const branch = real(branchSeen);
   const groups = pairRequests(base.traces, branch.traces);
   for (const g of groups) {
-    for (const [side, traces] of [
-      ["base", g.base],
-      ["branch", g.branch],
+    for (const [side, traces, { crowded }] of [
+      ["base", g.base, base],
+      ["branch", g.branch, branch],
     ] as const) {
-      // A stream's time is the connection's: no response time.
+      // A stream's time is the connection's: no response time. Nor is one measured beside the search.
       for (const t of traces) {
-        if (t.status < 400 && !t.stream)
+        if (t.status < 400 && !t.stream && !crowded?.has(t))
           history.add(side, g.method, g.template, { t0: t.t0, ms: t.ms });
       }
     }
@@ -463,13 +463,15 @@ export function shapesSeen(
   baseSeen: ActionObservation,
   branchSeen: ActionObservation,
 ): ActionShapes {
-  const data = pairRequests(real(baseSeen).traces, real(branchSeen).traces).filter((g) =>
-    [...g.base, ...g.branch].some(isDataAnswer),
-  );
+  const all = pairRequests(real(baseSeen).traces, real(branchSeen).traces);
+  const data = all.filter((g) => [...g.base, ...g.branch].some(isDataAnswer));
+  const same = (ts: readonly Trace[]) => ts.length > 0 && ts.every((t) => t.status === 304);
+  const unchanged = all.filter((g) => same(g.base) && same(g.branch)).map(requestKey);
   const compared = (g: Group) => g.base.some(hasComparedBody) && g.branch.some(hasComparedBody);
   return {
     compared: data.filter(compared).map(requestKey),
     uncompared: data.filter((g) => !compared(g)).map(requestKey),
+    ...(unchanged.length ? { unchanged } : {}),
   };
 }
 

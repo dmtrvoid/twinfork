@@ -95,8 +95,12 @@ export class ReviewSync {
     const own = new Map(mine.map((e) => [e.uid, stateOf(e)]));
     // This tab's list had it and has let it go; the keeper just has not heard yet. Its answer to the update
     // that told it of the entry is no news of an entry found elsewhere: it brings nothing back, the drop goes next.
-    // What somebody wrote about (a thread) is the review's whatever this tab saw.
-    const written = new Set(items.filter((i) => i.thread.length).map((i) => i.id));
+    // What somebody wrote about (a thread) is the review's whatever this tab saw — and so is what a change somebody wrote
+    // about was seen by: the words stand on the change.
+    const said = new Set(items.filter((i) => i.thread.length).map((i) => i.id));
+    const written = new Set(
+      items.filter((i) => said.has(i.id) || i.edits?.some((e) => said.has(e))).map((i) => i.id),
+    );
     const entries = all.filter(
       (e) => !this.listed.has(e.uid) || own.has(e.uid) || written.has(e.uid),
     );

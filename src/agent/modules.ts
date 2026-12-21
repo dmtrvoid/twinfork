@@ -3,6 +3,7 @@
 // document, whatever other tab shows the same version. The portal maps
 // the URLs to source files of the branch (src/branchmap/modules.ts).
 
+import type { DrawnComponent, DrawnElement } from "../compare/protocol.js";
 import type { FrontFacts } from "../data/types.js";
 
 /** Resource Timing keeps 250 entries by default; a dev server's module graph is larger. */
@@ -83,38 +84,66 @@ export class LoadedModules {
 }
 
 /**
- * The files of the React components this document drew on each page (the
- * `src` of `FrontFacts.comps`, as served: «/src/components/X.tsx»), told once each per page — the branch
- * map tells «loaded, not drawn» from «drawn, nothing differs» by them. Facts of
- * a passing snapshot (`PassingStates`) tell their new files as passing; a file told so is told again once a kept
+ * The React components this document drew on each page (`FrontFacts.comps`: the name, the file as served —
+ * «/src/components/X.tsx» — and the line), told once each per page — the branch map tells «loaded, not drawn» from «drawn,
+ * nothing differs» by them, component by component: a file with a page and its closed dialog drew the page alone. Facts of
+ * a passing snapshot (`PassingStates`) tell their new components as passing; one told so is told again once a kept
  * snapshot draws it.
  */
 export class DrawnModules {
-  /** Page → file → told only as passing so far. */
+  /** Page → component → told only as passing so far. */
   private told = new Map<string, Map<string, boolean>>();
+  /** The same of the elements. */
+  private toldElements = new Map<string, Map<string, boolean>>();
 
   /**
-   * What to report on `page` after these facts: the files not told there yet (`passing` — the facts are of a passing
+   * What to report on `page` after these facts: the components not told there yet (`passing` — the facts are of a passing
    * snapshot; else also the files told there only as passing); on a page not reported yet, even none (it drew no
    * component of the app). Null — nothing to report, or no sources to tell (a production build, no React).
    */
-  take(page: string, facts: Pick<FrontFacts, "react" | "comps">, passing = false): string[] | null {
+  take(
+    page: string,
+    facts: Pick<FrontFacts, "react" | "comps">,
+    passing = false,
+  ): DrawnComponent[] | null {
     if (facts.react !== "dev") return null;
     const had = this.told.get(page);
-    const files = new Map(had);
-    const fresh: string[] = [];
-    for (const c of facts.comps) {
-      const file = c.src?.file;
-      if (!file?.startsWith("/")) continue;
-      const was = files.get(file);
-      if (was === false || (was === true && passing)) continue;
-      files.set(file, passing);
-      fresh.push(file);
-    }
-    if (had && !fresh.length) return null;
-    this.told.set(page, files);
-    return fresh;
+    const fresh = untold(
+      this.told,
+      page,
+      facts.comps.flatMap(({ name, src }) =>
+        src?.file.startsWith("/")
+          ? // A line of the served file says nothing of the source: the name alone is told then.
+            [{ file: src.file, name, ...(src.unmapped ? {} : { line: src.line }) }]
+          : [],
+      ),
+      passing,
+    );
+    return had && !fresh.length ? null : fresh;
   }
+
+  /** Of the elements drawn on `page` (`ReactFacts.written`), those not told there yet; `passing` — as in `take`. */
+  elements(page: string, drawn: readonly DrawnElement[], passing = false): DrawnElement[] {
+    return untold(this.toldElements, page, drawn, passing);
+  }
+}
+
+/** What of `drawn` was not told on `page` yet, told now; what was told as passing is told again once it is kept. */
+function untold<T>(
+  all: Map<string, Map<string, boolean>>,
+  page: string,
+  drawn: readonly T[],
+  passing: boolean,
+): T[] {
+  const told = all.get(page) ?? new Map<string, boolean>();
+  all.set(page, told);
+  return drawn.filter((d) => {
+    const key = JSON.stringify(d);
+    const was = told.get(key);
+    if (was === false || (was === true && passing)) return false;
+    told.set(key, passing);
+    return true;
+  });
 }
 
 /**

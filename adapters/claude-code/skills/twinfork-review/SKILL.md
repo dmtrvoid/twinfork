@@ -4,7 +4,7 @@ description: Use when the person wants to compare two git branches (or a branch 
 ---
 
 Twinfork starts the base and the branch as two isolated running copies of the app, overlays them
-in the browser, lists every changed element and backend difference, and lets the person accept,
+in the browser, lists the branch's changes — each once, with everything it shows on screen — and lets the person accept,
 comment or decide merge or discard.
 
 When the person asks for this kind of comparison or review:

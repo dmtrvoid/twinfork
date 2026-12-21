@@ -1,10 +1,13 @@
-// Is this web app a phone's app — one that has no sense on a desktop's width? Two signs of the app's own, read from its
-// first page and its manifest: the manifest asks for a portrait orientation («orientation»), or it is an installed app
-// (display standalone / fullscreen) whose page also turns the pinch zoom off. A hint only: the screen offers the phone,
-// the person decides (src/portal/app/compare/MobileHint.tsx). Not a measure of how the page lays itself out at 1440 and
-// at 390 — that is not here, and a site that merely adapts is never taken for a phone's.
+// Is this web app a phone's app — one that has no sense on a desktop's width? Three signs of the app's own, read from
+// its first page and its manifest: the manifest asks for a portrait orientation («orientation»); it is an installed app
+// (display standalone / fullscreen) whose page also turns the pinch zoom off («app-like»); or the page itself is made for
+// the Home Screen of an iPhone («home-screen»: `apple-mobile-web-app-capable` and `viewport-fit=cover`) — the one sign a
+// dev server shows when its manifest is linked only in the build (vite-plugin-pwa). With a sign, the screen shows the
+// versions on a phone and the person may go back to desktop (src/portal/app/compare/MobileHint.tsx). Not a measure of
+// how the page lays itself out at 1440 and at 390 — that is not here, and a site that merely adapts has none of these
+// signs or has rules for a desktop's width (src/agent/wide.ts).
 
-export type MobileReason = "orientation" | "app-like";
+export type MobileReason = "orientation" | "app-like" | "home-screen";
 
 const LINK = /<link\b[^>]*>/gi;
 const META = /<meta\b[^>]*>/gi;
@@ -22,15 +25,27 @@ export function manifestHref(html: string): string | null {
   return null;
 }
 
+/** The `content` of the page's `<meta name>`, lower-cased and without spaces; "" when it has none. */
+function metaContent(html: string, name: string): string {
+  for (const tag of html.match(META) ?? []) {
+    if (attr(tag, "name")?.toLowerCase() === name)
+      return (attr(tag, "content") ?? "").toLowerCase().replace(/\s+/g, "");
+  }
+  return "";
+}
+
 /** The page turns the pinch zoom off (`user-scalable=no`, or a `maximum-scale` of 1). */
 export function fixedViewport(html: string): boolean {
-  for (const tag of html.match(META) ?? []) {
-    if (attr(tag, "name")?.toLowerCase() !== "viewport") continue;
-    const content = (attr(tag, "content") ?? "").toLowerCase().replace(/\s+/g, "");
-    if (/user-scalable=(no|0)/.test(content) || /maximum-scale=1(\.0+)?(,|$)/.test(content))
-      return true;
-  }
-  return false;
+  const content = metaContent(html, "viewport");
+  return /user-scalable=(no|0)/.test(content) || /maximum-scale=1(\.0+)?(,|$)/.test(content);
+}
+
+/** The page is made for an iPhone's Home Screen: it opens there as an app and draws under the notch and the bar. */
+function homeScreen(html: string): boolean {
+  return (
+    metaContent(html, "apple-mobile-web-app-capable") === "yes" &&
+    metaContent(html, "viewport").includes("viewport-fit=cover")
+  );
 }
 
 /** What the page and its manifest say; `manifest` is the parsed JSON, or null where there is none. */
@@ -41,7 +56,7 @@ export function mobileSignal(html: string, manifest: unknown): MobileReason | nu
   const display = typeof m.display === "string" ? m.display.toLowerCase() : "";
   if ((display === "standalone" || display === "fullscreen") && fixedViewport(html))
     return "app-like";
-  return null;
+  return homeScreen(html) ? "home-screen" : null;
 }
 
 const MAX_BYTES = 512 * 1024;

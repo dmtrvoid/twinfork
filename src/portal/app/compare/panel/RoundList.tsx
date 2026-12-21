@@ -7,6 +7,7 @@ import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { FoldChevron } from "@/components/work";
 import { cn } from "@/lib/utils";
+import type { EditRow } from "../../../../compare/edit-rows.js";
 import { unacceptCalls } from "../../../../compare/groups.js";
 import type { Entry } from "../../../../compare/list.js";
 import { isEntry } from "../../../../review/subject.js";
@@ -26,8 +27,10 @@ import { useCompare } from "../model";
 import { useSayEach } from "../review/ItemActions";
 import { markIn, type ReviewView, useReviewView } from "../review/state";
 import { type DecisionRow, useDecisionOrder } from "./decide";
+import { EditCard } from "./EditCard";
 import { EntryCard } from "./ItemCard";
 import type { CardMode } from "./RowParts";
+import { usePanelRows } from "./rows";
 
 /**
  * The colour of each kind — the tag, the rail's dot: amber changed, blue (moved's) code, green (added's) new; the
@@ -77,18 +80,21 @@ export function RoundList({ mode }: { mode: Exclude<CardMode, "aside"> }) {
   const slice = view?.slice;
   const [pageOpen, setPageOpen] = useState(false);
   const byUid = new Map(state.entries.map((e) => [e.uid, e]));
+  const { edits } = usePanelRows();
+  const rows = new Map([...(edits?.here ?? []), ...(edits?.next ?? [])].map((r) => [r.uid, r]));
   const kinds = slice?.kinds ?? new Map<string, RoundKind>();
   // The list's order first (what the page numbers), then the review's for what the list does not hold (a file, a gone one).
   const order = [
+    ...[...rows.keys()].filter((u) => kinds.has(u)),
     ...state.entries.map((e) => e.uid).filter((u) => kinds.has(u)),
-    ...[...kinds.keys()].filter((u) => !byUid.has(u)),
+    ...[...kinds.keys()].filter((u) => !byUid.has(u) && !rows.has(u)),
   ];
   const of = (kind: RoundKind) => order.filter((u) => kinds.get(u) === kind);
   // J / K walk the tab — its sections top to bottom, «Page code changed» only unfolded,
   // never «Gone»; an item the list has no card of (a file) is no stop.
   const walk = ROUND_KINDS.filter((k) => toDecide(k) && (k !== "page" || pageOpen))
     .flatMap(of)
-    .filter((u) => byUid.has(u))
+    .filter((u) => byUid.has(u) || rows.has(u))
     .map((uid): DecisionRow => ({ kind: "entry", uid }));
   useDecisionOrder(walk, true, true);
   if (!view || !slice) return null;
@@ -128,6 +134,7 @@ export function RoundList({ mode }: { mode: Exclude<CardMode, "aside"> }) {
                     uid={uid}
                     kind={kind}
                     entry={byUid.get(uid)}
+                    row={rows.get(uid)}
                     view={view}
                     slice={slice}
                     mode={mode}
@@ -206,10 +213,13 @@ function RoundRow({
   uid,
   kind,
   entry,
+  row,
   view,
   slice,
   mode,
 }: {
+  /** The edit it is, in a review made of edits. */
+  row: EditRow | undefined;
   uid: string;
   kind: RoundKind;
   entry: Entry | undefined;
@@ -232,6 +242,10 @@ function RoundRow({
       {entry && kind !== "gone" ? (
         <ul className="m-0 list-none p-0">
           <EntryCard entry={entry} mode={mode} />
+        </ul>
+      ) : row && kind !== "gone" ? (
+        <ul className="m-0 list-none p-0">
+          <EditCard row={row} mode={mode} />
         </ul>
       ) : (
         <PlainRow item={item} kind={kind} />

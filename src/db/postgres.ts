@@ -467,8 +467,14 @@ async function ensureStatsExtension(instance: PgInstance): Promise<void> {
  * `fn` on a connection of the version's own server to its maintenance database `postgres` (never
  * the app's: the statements there are Twinfork's, not the project's), closed after it.
  */
-export async function inMaintenance<T>(
+export const inMaintenance = <T>(
   instance: PgInstance,
+  fn: (client: pgClient.Client) => Promise<T>,
+): Promise<T> => connected(instance, "postgres", fn);
+
+async function connected<T>(
+  instance: PgInstance,
+  database: string,
   fn: (client: pgClient.Client) => Promise<T>,
 ): Promise<T> {
   const client = new pgClient.Client({
@@ -476,7 +482,7 @@ export async function inMaintenance<T>(
     port: instance.port,
     user: instance.user,
     password: instance.password,
-    database: "postgres",
+    database,
     connectionTimeoutMillis: 10_000,
   });
   client.on("error", () => undefined); // a late socket error after end() must not crash the host
@@ -493,11 +499,23 @@ export async function inMaintenance<T>(
  * DROP or CREATE of a database goes through here — a port taken over by the person's own Postgres
  * must never see one.
  */
-export async function inOwnMaintenance<T>(
+export const inOwnMaintenance = <T>(
   inst: PgInstance,
   fn: (client: pgClient.Client) => Promise<T>,
+): Promise<T> => inOwn(inst, "postgres", fn);
+
+/** The same in the app's own database: the rows a scenario puts there (rows.ts). */
+export const inOwnDatabase = <T>(
+  inst: PgInstance,
+  fn: (client: pgClient.Client) => Promise<T>,
+): Promise<T> => inOwn(inst, inst.database, fn);
+
+function inOwn<T>(
+  inst: PgInstance,
+  database: string,
+  fn: (client: pgClient.Client) => Promise<T>,
 ): Promise<T> {
-  return inMaintenance(inst, async (client) => {
+  return connected(inst, database, async (client) => {
     const { rows } = await client.query<{ data_directory: string }>("SHOW data_directory");
     const dir = rows[0]?.data_directory ?? "";
     if (canonical(dir) !== canonical(inst.dataDir)) {

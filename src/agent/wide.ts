@@ -1,7 +1,7 @@
 // Does the page lay itself out for a desktop's width? Its own styles say so: a rule for a window of at least a tablet's
 // width (`@media (min-width: 768px)`, Tailwind's `md:`/`lg:` — `@media (width >= 48rem)`). An app whose manifest asks for
 // a portrait screen but that has such rules is a site that also installs on a phone (Linkwarden), not a phone's app:
-// the hint «This looks like a phone's app» stays away (src/portal/app/compare/MobileHint.tsx). Styles of another origin
+// the phone is not chosen for it (src/portal/app/compare/MobileHint.tsx). Styles of another origin
 // cannot be read and say nothing.
 
 /** A window at least this wide (CSS px) is a tablet's or a desktop's. */

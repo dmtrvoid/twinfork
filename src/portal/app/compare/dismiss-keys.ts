@@ -1,7 +1,6 @@
-// Esc, or a click in a site, puts away what stands over the canvas — the plate «Nothing changed on this page», the agent's
-// scenario walked on opening. Esc only when nothing opened later is on top (the comment box, a lens: they hold Esc first)
-// and not typed in a field. A frame's pointer events never reach the portal: a click in a site is heard as its window's
-// blur with a frame focused.
+// Esc, or a click in a site, stops the agent's scenario walked on opening. Esc only when nothing opened later is on top (the
+// comment box, a lens: they hold Esc first) and not typed in a field. A frame's pointer events never reach the portal: a click
+// in a site is heard as its window's blur with a frame focused.
 import { useEffect } from "react";
 import { isTypingTarget } from "../../../compare/typing.js";
 import { escTop } from "./esc-order";

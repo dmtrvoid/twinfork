@@ -128,7 +128,7 @@ export function noiseRow(
 }
 
 /** What the other open said differently from `base`, element by element; null — not one page with it. */
-function differences(base: Snapshot, look: Snapshot): Map<string, string> | null {
+export function differences(base: Snapshot, look: Snapshot): Map<string, string> | null {
   if (look.path !== base.path) return null;
   const diff = diffSnapshots(base, look);
   if (diff.state !== "normal") return null;
@@ -213,8 +213,11 @@ export class SecondLook {
   private everywhere = new Map<string, string[]>();
   private out: Out | null = null;
   private serial = 0;
-  /** Base's page on screen: where, and since when it shows it. */
-  private here: { path: string; since: number } | null = null;
+  /**
+   * Base's page on screen: where, since when it shows it, when it showed it last — and when the same document last showed the
+   * page before it.
+   */
+  private here: { path: string; since: number; last: number; left?: number } | null = null;
 
   constructor(private readonly now: () => number) {}
 
@@ -224,7 +227,25 @@ export class SecondLook {
       this.here = null;
       return;
     }
-    if (this.here?.path !== snapshot.path) this.here = { path: snapshot.path, since: this.now() };
+    const now = this.now();
+    if (this.here?.path === snapshot.path) this.here.last = now;
+    else {
+      const left = this.here?.last;
+      this.here = {
+        path: snapshot.path,
+        since: now,
+        last: now,
+        ...(left === undefined ? {} : { left }),
+      };
+    }
+  }
+
+  /**
+   * What the document asked before this was asked by a page it has left since (a site that changes its pages without a load);
+   * 0 — the page on screen is the one it opened with.
+   */
+  openedAfter(): number {
+    return this.here?.left ?? 0;
   }
 
   private page(path: string): Looked {

@@ -13,7 +13,7 @@ import type { DataRoot, ValuePair } from "../../../data/types.js";
 import type { CodeFile } from "../../../review/code.js";
 import { ABSENT, DATA_BAND, HEAD_TITLE, ORIGIN_WORD } from "../../../text/data-words.js";
 import { groupThousands } from "../../../text/thousands.js";
-import { Hunk } from "./CodePanel";
+import { Hunk } from "./code-hunk";
 import { setCodeStepper } from "./code-step";
 import { elementsOf } from "./echo-elements";
 import { drop, escTop, raise } from "./esc-order";

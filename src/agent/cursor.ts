@@ -4,7 +4,8 @@
 // ghost: on the paired element, at the same share of its box; translucent when only an ancestor
 // paired; hidden with a label at the edge when the element is missing here; an arrow at the edge
 // when the pair is out of view. In either view the element under it looks hovered (service
-// classes) and the page hears the pointer come (`Repeat`); the same for the focus.
+// classes) and the page hears the pointer come (`Repeat`); the same for the focus. On a phone's or a tablet's screen
+// (`setTouch`) there is no mouse: instead of the ghost, the finger while it is pressed (touch.ts).
 import type { Point } from "../compare/anchor.js";
 import type { AgentMessage, PortalMessage } from "../compare/protocol.js";
 import { DIVERGED } from "../text/diverged-words.js";
@@ -20,6 +21,7 @@ import { Repeat } from "./repeat.js";
 import { adoptStyles } from "./sheet.js";
 import { nativeHasFocus } from "./stand-in.js";
 import { measureContext } from "./text-width.js";
+import { Touch } from "./touch.js";
 
 type Ghost = Extract<PortalMessage, { type: "ghost" }>;
 type Caret = Extract<PortalMessage, { type: "caret" }>;
@@ -76,8 +78,15 @@ export function arrow(): SVGSVGElement {
   return svg;
 }
 
+/** The portal cannot name the finger's element for a moment (a snapshot on its way): longer, and the finger is gone (ms). */
+const LOST_MS = 1000;
+
 export class Cursor {
   private split = false;
+  /** The page is on a phone's or a tablet's screen. */
+  private onTouch = false;
+  private touch: Touch;
+  private lost = 0;
   private map: { seq: number; paired: Set<number>; only: Set<number> } | null = null;
   private pseudo: PseudoStates | null = null;
   private layer: HTMLElement;
@@ -133,6 +142,7 @@ export class Cursor {
     this.tagEl.append(dot, DIVERGED.clickTag);
     this.layer.append(this.box, this.ghostEl, this.edge, this.caretEl, this.tagEl);
     root.append(this.layer);
+    this.touch = new Touch(root, this.layer);
     this.hide();
     this.listen();
     const redraw = () => {
@@ -153,6 +163,14 @@ export class Cursor {
       this.caret = null;
       this.hide();
     }
+  }
+
+  /** The page is drawn on a phone's or a tablet's screen, or no longer is. */
+  setTouch(on: boolean) {
+    if (on === this.onTouch) return;
+    this.onTouch = on;
+    this.touch.setScreen(on);
+    if (this.split) this.draw();
   }
 
   /**
@@ -212,6 +230,7 @@ export class Cursor {
       if (!e.isTrusted || !el) return;
       moved(e);
       this.pending = { x: e.clientX, y: e.clientY, el };
+      if (this.onTouch && this.down) this.touch.at({ x: e.clientX, y: e.clientY });
       if (this.frame) return;
       this.frame = requestAnimationFrame(() => {
         this.frame = 0;
@@ -239,7 +258,10 @@ export class Cursor {
       const el = eventElement(e);
       if (!e.isTrusted || !el) return;
       this.down = down;
-      if (down && this.split) this.ring(e.clientX, e.clientY);
+      if (this.onTouch) {
+        if (down) this.touch.at({ x: e.clientX, y: e.clientY });
+        else this.touch.up();
+      } else if (down && this.split) this.ring(e.clientX, e.clientY);
       if (down) {
         const r = el.getBoundingClientRect();
         this.pressed = {
@@ -257,6 +279,7 @@ export class Cursor {
     };
     addEventListener("pointerdown", press(true), { capture: true, passive: true });
     addEventListener("pointerup", press(false), { capture: true, passive: true });
+    addEventListener("pointercancel", press(false), { capture: true, passive: true });
     document.documentElement.addEventListener("pointerleave", (e) => {
       if (!e.isTrusted) return;
       this.pending = null;
@@ -384,7 +407,7 @@ export class Cursor {
     this.ghost = g;
     this.draw();
     const el = this.ghostTarget();
-    if (el && g.down && !wasDown && this.split) {
+    if (el && g.down && !wasDown && this.split && !this.onTouch) {
       const r = el.getBoundingClientRect();
       this.ring(r.left + r.width * g.at.x, r.top + r.height * g.at.y);
     }
@@ -402,7 +425,13 @@ export class Cursor {
   ghostOff(release: boolean) {
     this.ghost = null;
     this.draw();
-    if (!release) return;
+    // Named again in a moment, the finger is led on from where it was.
+    if (!release) {
+      clearTimeout(this.lost);
+      this.lost = window.setTimeout(() => this.ghost || this.touch.up(), LOST_MS);
+      return;
+    }
+    this.touch.up();
     this.pseudo?.set({ hover: null, active: null });
     this.repeat.pointer(null);
   }
@@ -498,6 +527,9 @@ export class Cursor {
     this.drawCaret();
     const g = this.ghost;
     if (!g) return;
+    // On a touch screen nothing is shown between the touches.
+    if (this.onTouch && (!g.down || g.level === "absent")) this.touch.up();
+    if (this.onTouch && !g.down) return;
     if (g.level === "absent") {
       const color = g.kind ? kindColor(g.kind) : "#999";
       // The dot's colour by the CSSOM, not a `style` attribute a strict CSP refuses.
@@ -524,6 +556,10 @@ export class Cursor {
       return;
     }
     const approx = g.level === "approx";
+    if (this.onTouch) {
+      this.touch.at({ x, y }, approx);
+      return;
+    }
     this.ghostEl.className = approx ? "g approx" : "g";
     const words = `${g.lead}${approx ? " · approximately" : ""}`;
     if (words !== this.drawn) {

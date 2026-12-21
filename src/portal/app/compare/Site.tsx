@@ -1,8 +1,6 @@
-// The live site in the canvas with the scenario player around it (the scenarios package's zone), and the plate «Nothing
-// changed on this page» over it.
+// The live site in the canvas with the scenario player around it (the scenarios package's zone).
 import { cn } from "@/lib/utils";
 import { useCompare } from "./model";
-import { NothingHere } from "./NothingHere";
 import { Player } from "./scenarios/Player";
 import { Stage } from "./stage";
 
@@ -24,7 +22,6 @@ export function Site() {
         )}
       >
         <Stage />
-        <NothingHere />
       </div>
       <Player at="bottom" />
     </div>

@@ -7,7 +7,7 @@ import { describeStep, type Step } from "../compare/steps.js";
 import type { FieldChange } from "../compare/types.js";
 import { sizeSteps } from "../text/rules.js";
 import type { Side } from "../types.js";
-import type { Subject } from "./types.js";
+import type { EditEvidence, Subject } from "./types.js";
 
 export { CHANGED_WORD } from "../text/review-words.js";
 
@@ -101,6 +101,10 @@ export function contentOf(s: Subject): unknown {
       // its accept holds until the page is really edited (no migration of stored reviews).
       return [s.kind, s.label, s.detail, ...contentWords(s.content, s.first)];
     }
+    case "edit":
+      // Its own lines, wherever they stand now: lines moved by another edit open nothing, nor does another result on screen
+      // (another change gave it). What it showed is signed beside (`valuesOf`), for the round's tab.
+      return [s.kind, s.tier, s.mark.content];
     case "task": {
       // What was asked and of which element; the link to the changes (phase 2) is where it is now.
       const t = s.target;
@@ -136,6 +140,8 @@ export interface OnePage {
       changes?: FieldChange[][];
     };
     content?: string;
+    /** `DiffItem.signedAs`. */
+    signedAs?: { label: string; detail: string };
   };
   /** `ElementEntry.first`: the block's content an accept signed before blocks had one knew. */
   first?: string;
@@ -149,9 +155,10 @@ function ownContent(s: OnePage): unknown {
   // A fold whose elements changed each its own way: every one of them, as its own changes sign.
   const each = s.item.repeat?.changes?.map((changes) => changesOf({ changes }));
   // Its line under the name says the pixels: its changes say the same in steps.
+  const { label, detail } = s.item.signedAs ?? s;
   const own = s.item.changes.some(measured)
-    ? [s.kind, s.label, changesOf(s.item)]
-    : [s.kind, s.label, s.detail, changesOf(s.item)];
+    ? [s.kind, label, changesOf(s.item)]
+    : [s.kind, label, detail, changesOf(s.item)];
   // An added block stands on what is inside it: the agent
   // editing it opens the accept. One without a content, and the block as an entry saved before blocks had one was
   // first seen again, sign as that code signed: its accept holds until the block is really edited (no migration).
@@ -273,6 +280,33 @@ const unmarked = (sig: string) =>
   sig.endsWith(UNDETERMINED) ? sig.slice(0, -UNDETERMINED.length) : sig;
 
 /**
+ * What each difference an edit was seen by showed, as its accept keeps it: «which␟what»; one another edit may change, or
+ * one that changes by itself — not. Without the mark of a source not determined: the edit is the source, found or not.
+ */
+const resultsOf = (shown: readonly EditEvidence[]): string[] =>
+  shown.flatMap((e) =>
+    e.shared || e.itself ? [] : [`${hash(e.uid)}\u241f${unmarked(e.content)}`],
+  );
+
+/**
+ * An accept of an edit that saw these results holds over what it is seen by now: no place the person saw shows another
+ * result. A place it is found on later opens nothing — one look at an edit is enough, wherever else it is.
+ */
+export function resultsHold(saw: readonly string[], shown: readonly EditEvidence[]): boolean {
+  const had = new Map(saw.map((v) => v.split("\u241f") as [string, string]));
+  return shown.every((e) => {
+    const was = e.shared || e.itself ? undefined : had.get(hash(e.uid));
+    return was === undefined || unmarked(was) === unmarked(e.content);
+  });
+}
+
+/** Each result an accept of an edit saw (`resultsOf`) is of one of these items; none — it signed no result. */
+export function sawOnly(saw: readonly string[], uids: readonly string[]): boolean {
+  const of = new Set(uids.map(hash));
+  return saw.length > 0 && saw.every((v) => of.has(v.split("\u241f")[0] ?? ""));
+}
+
+/**
  * Each value of a data item, signed apart (`PersonVerdict.vals`): an accept of a cause that showed several values holds
  * while the item shows only values it accepted — the branch dropping one of them (`reset --hard`, a revert) leaves
  * nothing new to look at. A value is its «before → after» alone: its `what` is the row's name, and that follows how the
@@ -280,18 +314,20 @@ const unmarked = (sig: string) =>
  * item, or a noise one (its numbers are no part of what it stands on).
  */
 export function valuesOf(s: Subject): string[] | undefined {
+  if (s.kind === "edit") return resultsOf(s.shown);
   if (s.kind !== "data" || s.root.verdict === "noise") return undefined;
   return s.root.values.map((v) => hash(JSON.stringify([v.base, v.branch])));
 }
 
 /**
- * An accept signed `sig` still holds over the item as it is now: the same signature — or, for a data
+ * An accept signed `sig` still holds over the item as it is now: the same signature (an edit: its own lines alone) — or, for a data
  * item, the same content where only the mark differs and the accept was not of an undetermined
  * source (a determined verdict that became undetermined, or an accept signed before the mark) — or, for a data item
  * whose accept signed its values (`vals`), only values the accept saw, under the same rule for the mark.
  */
 export function acceptHolds(sig: string, s: Subject, vals?: readonly string[]): boolean {
   const now = signatureOf(s);
+  if (s.kind === "edit") return sig === now;
   if (sig === now) return true;
   if (s.kind !== "data") return false;
   // An accept of an undetermined source carries the mark, and `unmarked` never does.

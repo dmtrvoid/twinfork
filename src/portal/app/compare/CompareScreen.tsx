@@ -10,7 +10,6 @@ import { useFoldPanel } from "../shell/fold-keys";
 import { useWorkspace } from "../shell/layout";
 import { useAutoLensFollow } from "./auto-lens";
 import { CanvasChrome } from "./CanvasChrome";
-import { CodePanel } from "./CodePanel";
 import { createCompareController, setPanelPlace } from "./controller";
 import { DataBand } from "./DataBand";
 import { FileStrip } from "./FileStrip";
@@ -176,7 +175,6 @@ function CompareView({ hash, strip }: { hash: string; strip: ReactNode }) {
           <CanvasChrome hash={hash} narrow={narrow} down={down} strip={strip} />
           {down ? <CanvasStatus hash={hash} /> : <Site />}
           <TestCard />
-          <CodePanel />
           <FileStrip />
           <DataBand />
         </Canvas>

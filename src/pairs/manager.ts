@@ -16,6 +16,7 @@ import { loadConfig } from "../config/load.js";
 import type { Config } from "../config/schema.js";
 import { restorePoint, savePoint } from "../db/points.js";
 import { pg } from "../db/postgres.js";
+import { putRows } from "../db/rows.js";
 import type { PgInstance } from "../db/types.js";
 import { buildEnv } from "../env.js";
 import { openIn, whereOpen, workSubject } from "../git/branches.js";
@@ -561,6 +562,26 @@ export class PairManager extends EventEmitter<{
       return { from: "start", line: journalSaved(point.name) };
     });
     return this.must(hash).points?.find((p) => p.id === point.id) as DbPoint;
+  }
+
+  /**
+   * A scenario's data step in one version: `rows` into `table` of its own database, the services running. Refused in words the
+   * scenario's line shows: the project has no Postgres of Twinfork's, or Postgres did not take the rows.
+   */
+  async putRows(
+    hash: string,
+    side: Side,
+    table: string,
+    rows: readonly Record<string, unknown>[],
+  ): Promise<number> {
+    const pair = this.must(hash);
+    const url = loadConfig(this.mainRoot).database?.url;
+    if (!url) throw new HttpError(409, "this project's reviews have no database of their own");
+    try {
+      return await putRows(pgInstance(pair, side, url), table, rows);
+    } catch (e) {
+      throw new HttpError(422, (e as Error).message);
+    }
   }
 
   /**

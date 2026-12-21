@@ -4,7 +4,14 @@
 // cookies apart. It talks only to the portal origin from its config, only via postMessage.
 // This file only wires the parts together; each part lives in its own module.
 
-import { type AgentConfig, DATA_FRAME, LOOK_FRAME } from "../compare/protocol.js";
+import {
+  type AgentConfig,
+  DATA_FRAME,
+  LOOK_FRAME,
+  PLACE_FRAME,
+  PRESS_FRAME,
+  VAULT_FRAME,
+} from "../compare/protocol.js";
 import { signInGate } from "../compare/sign-in.js";
 import { watchAsking } from "./asking.js";
 import { watchBlocking } from "./blocking.js";
@@ -20,18 +27,22 @@ import { forgetStorage } from "./forget.js";
 import { forwardHotkeys } from "./hotkeys.js";
 import { HoverStates } from "./hover-states.js";
 import { locate } from "./locate.js";
-import { AutoLogin } from "./login.js";
+import { AutoLogin, pageEnv } from "./login.js";
 import { Mirror } from "./mirror.js";
 import { DrawnModules, LoadedModules, PassingStates } from "./modules.js";
 import { Navigation } from "./navigation.js";
 import { Overlay } from "./overlay.js";
 import { setOwn } from "./own.js";
 import { Page } from "./page.js";
+import { startPlaceLook } from "./place-look.js";
+import { startPressLook } from "./press-look.js";
 import { installSameRandom } from "./random.js";
 import { ReactFacts } from "./react.js";
 import { startSecondLook } from "./second-look.js";
+import { drawWindow } from "./snapshot.js";
 import { StatePreview } from "./state-preview.js";
 import { pageTint } from "./tint.js";
+import { giveStorage, startVault } from "./vault.js";
 import { forwardView } from "./view-keys.js";
 import { Viewport } from "./viewport.js";
 
@@ -42,12 +53,20 @@ if (cfg && window.parent !== window && !(window as { __twinforkAgent?: boolean }
   (window as { __twinforkAgent?: boolean }).__twinforkAgent = true;
   isolateCookies(cfg.cookiePrefix);
   // Every frame of a version draws from its one sequence; only the one the person sees moves it on (random.ts).
-  const seen = window.name !== LOOK_FRAME && window.name !== DATA_FRAME;
+  const seen = ![LOOK_FRAME, DATA_FRAME, PLACE_FRAME, PRESS_FRAME, VAULT_FRAME].includes(
+    window.name,
+  );
   if (cfg.random) installSameRandom(window, cfg.random, seen);
   // Base's page opened once more out of sight only says what it shows.
   if (window.name === LOOK_FRAME) startSecondLook(cfg);
   // The branch on its probe port walks to a state and says what it shows.
   else if (window.name === DATA_FRAME) startDataLook(cfg);
+  // A record of a place, opened to see whether the edit shows on it.
+  else if (window.name === PLACE_FRAME) startPlaceLook(cfg);
+  // An empty page that holds a copy of the version's storage for those two.
+  else if (window.name === VAULT_FRAME) startVault(cfg);
+  // A page pressed to find what its buttons lead to.
+  else if (window.name === PRESS_FRAME) startPressLook(cfg);
   else start(cfg);
 }
 
@@ -89,10 +108,22 @@ function start(cfg: AgentConfig) {
   });
   // Each started request is told at once, not with the next snapshot's facts.
   const react = new ReactFacts((origin) => post({ type: "origin", origin }));
-  const login = new AutoLogin(cfg, (state) => {
-    post({ type: "login", state });
-    page.schedule();
-  });
+  const login = new AutoLogin(
+    cfg,
+    (state, at, visit) => {
+      if (state === "trying") signingIn();
+      post({
+        type: "login",
+        state,
+        ...(at === undefined ? {} : { at, path: here() }),
+        ...(visit ? { visit: true as const } : {}),
+      });
+      page.schedule();
+    },
+    pageEnv((path) => navigation.go(path)),
+  );
+  /** When every request of the page had its answer last (Date.now). */
+  let answered = 0;
 
   // The colour of the device's status bar over this page (tint.ts), told when it changes.
   let tinted = "";
@@ -110,6 +141,8 @@ function start(cfg: AgentConfig) {
   let ahead = () => false;
   /** A request of the page has no answer yet (Mirror.unanswered). */
   let unanswered = () => false;
+  /** The auto login begins (Mirror.signingIn). */
+  let signingIn = () => {};
   // The page: the current snapshot, sent to the portal whenever its content changes.
   const page = new Page({
     side: cfg.side,
@@ -144,10 +177,12 @@ function start(cfg: AgentConfig) {
     captured: () => viewport.applyHighlight(),
     mutated: () => {
       overlay.schedule();
-      login.check();
+      login.check(answered);
       // A tick of a clock moves only `lastMutation`.
       if (page.lastChange === page.lastMutation) hovering.changed(page.lastChange);
     },
+    // A hover's colour that eases in: its end's capture is the hover's, not the page's own look.
+    restyled: () => hovering.changed(performance.now()),
   });
   const viewport = new Viewport(page, overlay, post);
 
@@ -163,14 +198,27 @@ function start(cfg: AgentConfig) {
     reading = true;
     const at = page.snapshot?.path;
     const inPassing = passing.take();
+    // Both read the tree now, while it is what the snapshot shows.
+    const nodes = page.snapshot?.nodes;
+    const written = react.written(page.refs, (i) => !!nodes?.[i]?.visible).catch(() => []);
     void react
       .collect(page.seq, page.refs)
-      .then((facts) => {
-        post({ type: "facts", facts });
+      .then(async (facts) => {
+        const places = await written;
+        post({ type: "facts", facts: places.length ? { ...facts, places } : facts });
         // What the page drew, for the branch map.
         if (at === undefined) return;
-        const urls = drawn.take(at, facts, inPassing);
-        if (urls) post({ type: "drawn", path: at, urls, ...(inPassing ? { passing: true } : {}) });
+        const components = drawn.take(at, facts, inPassing);
+        const elements = places.map(({ nodes: _nodes, ...at }) => at);
+        const fresh = drawn.elements(at, elements, inPassing);
+        if (components || fresh.length)
+          post({
+            type: "drawn",
+            path: at,
+            components: components ?? [],
+            ...(fresh.length ? { elements: fresh } : {}),
+            ...(inPassing ? { passing: true } : {}),
+          });
       })
       // An observer must never hurt the page: no facts this time.
       .catch(() => {})
@@ -189,13 +237,20 @@ function start(cfg: AgentConfig) {
     post,
     page,
     login: () => login.state,
-    navigate: (path, fresh) => navigation.go(path, fresh),
+    navigate: (path, fresh) => {
+      login.led(path);
+      navigation.go(path, fresh);
+    },
     onRequest: (r, stack) => react.request(r, stack),
     onChannel: (_kind, _url, stack) => react.channel(stack),
-    onAnswered: () => page.answered(),
+    onAnswered: () => {
+      answered = Date.now();
+      page.answered();
+    },
   });
   ahead = () => mirror.ahead;
   unanswered = () => mirror.unanswered;
+  signingIn = () => mirror.signingIn();
   const cursor = new Cursor(
     {
       post,
@@ -206,19 +261,27 @@ function start(cfg: AgentConfig) {
     overlay.root,
   );
 
-  const navigation = new Navigation(page, (at, moved, traversed) => {
-    const path = here();
-    // Caused by an action or a performed step: it travels with that (told at once as its «nav»).
-    if (moved && !mirror.absorbNav(path))
-      post({ type: "nav", href: location.href, path, at, ...(traversed ? { traversed } : {}) });
-    login.check();
-    page.schedule();
-  });
+  const navigation = new Navigation(
+    page,
+    (at, moved, traversed) => {
+      const path = here();
+      // Caused by an action or a performed step: it travels with that (told at once as its «nav»).
+      if (moved && !mirror.absorbNav(path))
+        post({ type: "nav", href: location.href, path, at, ...(traversed ? { traversed } : {}) });
+      login.check(at);
+      page.schedule();
+    },
+    undefined,
+    () => mirror.leaving(),
+  );
 
   /** The portal's view is zoomed past its cell: space held is its grab (view-keys.ts). */
   let pannable = false;
   channel.listen({
-    navigate: (m) => navigation.go(m.path),
+    navigate: (m) => {
+      login.led(m.path);
+      navigation.go(m.path);
+    },
     scrollTo: (m) => viewport.follow(m),
     highlight: (m) => viewport.setHighlight(m),
     focus: (m) => {
@@ -237,17 +300,32 @@ function start(cfg: AgentConfig) {
       preview.setZoom(m.k);
       if (m.panel) overlay.setPanel(m.panel);
       cursor.setZoom(m.k);
+      cursor.setTouch(m.touch === true);
     },
     resnapshot: () => page.capture(true),
+    snap: (m) => {
+      void drawWindow(m.scale).then((url) =>
+        post({ type: "snapped", seq: m.seq, url, w: innerWidth, h: innerHeight }),
+      );
+    },
     "login-retry": () => login.retry(),
-    forget: () => forgetStorage(),
+    forget: () => {
+      login.forget();
+      forgetStorage();
+    },
     perform: (m) => {
       step();
       overlay.lift();
       void mirror.perform(m);
     },
+    echo: (m) => mirror.echo(m),
     // Said only to the probe's unseen frame (src/agent/data-look.ts), never to a version on screen.
     "data-steps": () => {},
+    "storage-out": (_, [port]) => giveStorage(port),
+    // Said to the vault alone (vault.ts).
+    "storage-in": () => {},
+    // Nor this: it is said to the page pressed out of sight (press-look.ts).
+    press: () => {},
     mode: (m) => cursor.setMode(m.split),
     "click-tag": (m) => cursor.setClickTag(m.on),
     "cursor-map": (m) => cursor.setMap(m),
@@ -279,7 +357,7 @@ function start(cfg: AgentConfig) {
     // Back or Forward loaded this document.
     ...(load?.type === "back_forward" ? { traversed: true } : {}),
   });
-  if (cfg.login) setInterval(() => login.check(), 1000);
+  if (cfg.login) setInterval(() => login.check(answered), 1000);
   const go = () => {
     // Then, once DOM and network are both quiet, the snapshot that says it is drawn.
     void page.settle().then(() => {

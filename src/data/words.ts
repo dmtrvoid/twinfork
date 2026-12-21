@@ -44,6 +44,8 @@ function cellOf(root: DataRoot, leg: Leg): string {
   }
   if (state === "follows") {
     if (leg === "response") return "different — expected";
+    // The element that shows it is an item of its own (the branch changed its words too), no Effect here: what it says.
+    if (leg === "screen" && !root.echo.length && f) return `${f.base} → ${f.branch}`;
     if (leg === "screen") return `${ROLE_WORD.echo}: ${root.echo.length}`;
     return "follows";
   }

@@ -5,7 +5,7 @@
 // scenario harness build compare states without a stage.
 import { useSyncExternalStore } from "react";
 import type { Rect } from "../../../compare/protocol.js";
-import { LENS_MIN_BAND, LENS_PAD } from "../../../text/rules.js";
+import { LENS_PAD, LENS_UNDER_MIN } from "../../../text/rules.js";
 import { SIDES, type Side } from "../../../types.js";
 import { createStore } from "../store";
 import { BEZEL } from "./device";
@@ -214,6 +214,35 @@ export function visibleBox(l: ViewLayout, n: 0 | 1): DeviceBox {
   return { left, top, width: Math.max(0, right - left), height: Math.max(0, bottom - top) };
 }
 
+/**
+ * The lens under the site: where its band's top stands — right under the site's window (the lowest of the `count`
+ * versions shown) when at least `LENS_UNDER_MIN` px are left there, else that much above the stage's foot, over the window's
+ * lower part — or as much as the band `need`s, if more; never above `roomTop` (the halves' labels).
+ */
+export function lensUnderTop(
+  size: StageSize,
+  l: ViewLayout,
+  count: 1 | 2,
+  roomTop: number,
+  need = 0,
+): number {
+  let foot = 0;
+  for (const n of count === 2 ? ([0, 1] as const) : ([0] as const)) {
+    const v = visibleBox(l, n);
+    foot = Math.max(foot, v.top + v.height);
+  }
+  return Math.max(roomTop, Math.min(foot + GAP / 2, size.h - Math.max(LENS_UNDER_MIN, need)));
+}
+
+/**
+ * The window's px above the band in cell `n` (the element is centred there); null — the band stands under the whole window.
+ */
+export function lensRoomAbove(l: ViewLayout, n: 0 | 1, top: number): number | null {
+  const v = visibleBox(l, n);
+  if (top >= v.top + v.height - 0.5) return null;
+  return Math.max(0, (top - l.frames[n].top) / l.k);
+}
+
 /** `visibleBox` as an iframe's `clip-path` in its own (unscaled) px: the page past its cell is not drawn over the next one. */
 export function cellClip(l: ViewLayout, n: 0 | 1): string | undefined {
   const c = l.cells[n];
@@ -303,32 +332,6 @@ export function lensColumns(
   return viewCells(size, "split", axis).map((c) => ({ left: c.left, width: c.w }));
 }
 
-/**
- * Where the band starts, from the canvas's top: where its crop of the element lies over the element's own place on the
- * canvas — the lens opens there, it does not send the eye elsewhere. The band is as tall as what it holds
- * (`LensBandFrame.high`): it rises only as much as its foot needs to stay on the canvas, and never above the room's top
- * (`lensRoomTop`: side by side the halves' labels keep their row). Not measured yet — at the element, with the least
- * band under it; no rect yet — the top of the canvas.
- */
-export function lensBandTop(
-  size: StageSize,
-  view: LensCut,
-  rects: Rects,
-  frame?: LensBandFrame,
-): number {
-  const at = elementAt(view, rects);
-  const high = frame?.high ?? Math.min(size.h, LENS_MIN_BAND);
-  let top = 0;
-  if (at) {
-    // the element's place in the band: `lensPlace`'s own, in the slot `head` under the band's top
-    const inBand = frame
-      ? lensPlace({ ...frame, slot: { x: 0, y: frame.head, w: frame.width, h: frame.crop } }, at.r)
-      : null;
-    top = at.y - (inBand ? inBand.top + at.r.y * inBand.k : 0);
-  }
-  return Math.max(lensRoomTop(view), Math.min(top, size.h - high - (frame ? GAP / 2 : 0)));
-}
-
 /** Two crops one over the other take at most this share of the canvas; taller — side by side, shrunk, whole. */
 const STACK_SHARE = 0.6;
 
@@ -355,15 +358,6 @@ export function lensAxis(
   return both <= size.h * STACK_SHARE ? "stacked" : axis;
 }
 
-/** What the band's place needs of the canvas's view: its mode and top version, the split's cut and where the versions are drawn. */
-export interface LensCut {
-  mode: "overlay" | "split";
-  top: "base" | "branch";
-  axis?: SplitAxis;
-  /** The view's layout (`viewLayout`): the versions are drawn at its scale, in its place — the band stands under the element there. */
-  layout: Pick<ViewLayout, "k" | "frames">;
-}
-
 /**
  * Where the room over the band starts on the canvas: its top; in split view under the row of the labels («Before ·
  * base» / «After · branch», drawn only there — the stage's frames start under it too; stacked, the upper cell's label,
@@ -378,37 +372,6 @@ export const lensRoomTop = (view: { mode: "overlay" | "split" }): number =>
  */
 export const overBand = (rects: Rects, axis: SplitAxis = "side"): ("base" | "branch")[] =>
   axis === "stacked" ? [stackedLead(rects)] : ["base", "branch"];
-
-/** What the band's place needs of the band: its crops' width, height and zoom, its head — from its top to its slots' — and its own height. */
-export interface LensBandFrame extends CropScale {
-  width: number;
-  zoom: LensZoom;
-  head: number;
-  crop: number;
-  high: number;
-}
-
-/**
- * The element the band opens at — its rect and its top on the canvas, px: side by side the higher of the two halves';
- * stacked the upper cell's (`stackedLead`); Overlay — the version on top's.
- */
-function elementAt(view: LensCut, rects: Rects): { r: Rect; y: number } | null {
-  const own = rects[view.top] ?? rects[view.top === "base" ? "branch" : "base"];
-  const split = view.mode === "split";
-  const k = view.layout.k;
-  const from = view.layout.frames[0].top;
-  const shown = !split
-    ? [own]
-    : view.axis === "stacked"
-      ? [rects[stackedLead(rects)]]
-      : [rects.base, rects.branch];
-  let first: { r: Rect; y: number } | null = null;
-  for (const r of shown) {
-    const y = r ? from + r.y * k : 0;
-    if (r && (!first || y < first.y)) first = { r, y };
-  }
-  return first;
-}
 
 /**
  * Stacked, the version the band stands under (in the upper cell) and whose page shows above it, dimmed: base, or the

@@ -10,7 +10,8 @@ import { Button } from "@/components/ui/button";
 import { WORK_PANE_EDGE } from "@/components/ui/work";
 import { Rail, RailCell } from "@/components/work";
 import { cn } from "@/lib/utils";
-import { isElement, isOffPage, pagesOf } from "../../../../compare/list.js";
+import { leadOf } from "../../../../compare/edit-rows.js";
+import { isOffPage } from "../../../../compare/list.js";
 import { isPicked, type Row, rowUid } from "../../../../compare/rows.js";
 import { FOLD_HINT, KEY_HINT } from "../../../../text/key-words.js";
 import { DECISION, TASK_WORD } from "../../../../text/review-words.js";
@@ -37,8 +38,8 @@ import {
   useReviewView,
 } from "../review/state";
 import { useRunAll } from "../scenarios/runs";
+import { EditTitle } from "./EditCard";
 import { FixTurnLine } from "./FixTurn";
-import { SelectedCard } from "./ItemCard";
 import { ItemList } from "./ItemList";
 import { ItemFilterContext } from "./item-filter";
 import { type PanelLayout, panelFrame, usePanelLayout } from "./layout";
@@ -59,6 +60,7 @@ import { RailTabs } from "./RailTabs";
 import { RoundDot } from "./RoundList";
 import { taskWords } from "./RowParts";
 import { PanelRowsProvider, usePanelRows } from "./rows";
+import { SelectedCard } from "./SelectedCard";
 import { SnapshotStrip } from "./SnapshotStrip";
 import { StartOverButton } from "./StartOver";
 import { taskNothing } from "./TaskRow";
@@ -210,10 +212,19 @@ function Strip({ filter, onFilter }: { filter: ItemFilter; onFilter: (f: ItemFil
   const onPage = facts.filter((f) => !f.offPage);
   // The rail lists what the tab lists: the list's own test of a mark.
   const listed = (uid: string) => matchesMark(filter, markIn(view, uid));
-  const offPage = facts.some((f) => f.offPage) || !!state.branchmap;
+  // The items no page shows (the server's, the database's): one cell for them, that opens the list at the first.
+  const firstOff = facts.find((f) => f.offPage);
   const openAt = (id: string) => {
     actions.setPanelOpen(true);
     requestAnimationFrame(() => document.getElementById(id)?.scrollIntoView({ block: "start" }));
+  };
+  const openAtItem = (uid: string) => {
+    actions.setPanelOpen(true);
+    requestAnimationFrame(() =>
+      document
+        .querySelector(`[data-testid="item:${CSS.escape(uid)}"]`)
+        ?.scrollIntoView({ block: "start" }),
+    );
   };
   const cell = (f: RowFacts) => {
     const mark = markIn(view, f.uid);
@@ -250,11 +261,11 @@ function Strip({ filter, onFilter }: { filter: ItemFilter; onFilter: (f: ItemFil
         <RailDecisions rows={onPage} cell={cell} listed={listed} />
       </div>
       <span aria-hidden className="my-0.5 h-px w-4.5 shrink-0 bg-border" />
-      {offPage && (
+      {firstOff && (
         <RailCell
           label="Off the page"
           className="text-muted-foreground"
-          onClick={() => openAt("off-page")}
+          onClick={() => openAtItem(firstOff.uid)}
           data-testid="cell-off-page"
         >
           <Folder className="size-3.25" />
@@ -415,7 +426,6 @@ function Bar() {
         mark={mark}
         say={say}
         busy={busy}
-        pages={f.pages}
         nothing={f.nothing}
         onComment={() => actions.comment(f.uid)}
       />
@@ -519,8 +529,6 @@ interface RowFacts {
   offPage: boolean;
   /** A task with nothing changed at its element, not accepted: «Comment» first (`RowActions`). */
   nothing: boolean;
-  /** The pages an entry is one change in the code on: «Accept on all N pages» from 2. */
-  pages: number;
   select: (actions: CompareActions) => void;
 }
 
@@ -537,8 +545,22 @@ function rowFacts(row: Row, view: ReviewView | null, numbers: Map<string, number
       testId: `cell-task:${uid}`,
       offPage: false,
       nothing: taskNothing(row.task) && markIn(view, uid).verdict !== "accepted",
-      pages: 1,
       select: (actions) => actions.selectTask(uid),
+    };
+  }
+  if ("edit" in row) {
+    const { edit, n } = row.edit;
+    const lead = leadOf(row.edit);
+    return {
+      row,
+      uid,
+      tile: lead ? <ItemTile kind={lead.kind} /> : <ItemTile kind="backend" glyph="·" />,
+      words: <EditTitle edit={edit} />,
+      cellName: `${n}: ${edit.label}`,
+      testId: `cell:${uid}`,
+      offPage: false,
+      nothing: false,
+      select: (actions) => actions.select(uid),
     };
   }
   const { entry } = row;
@@ -551,7 +573,6 @@ function rowFacts(row: Row, view: ReviewView | null, numbers: Map<string, number
     testId: `cell:${uid}`,
     offPage: isOffPage(entry),
     nothing: false,
-    pages: isElement(entry) ? pagesOf(entry).length : 1,
     select: (actions) => actions.select(uid),
   };
 }

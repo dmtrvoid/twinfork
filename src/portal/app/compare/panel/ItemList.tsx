@@ -1,7 +1,7 @@
 // The items of the panel as cards: page (and state) groups by area, each with a chevron; a task's card
 // holds the changes found at its element on the sunk level; each item numbered as on the page. Notes of the list — no
-// box, a line under them — over and under the items. Entries no page shows and the branch's files without an item
-// close the list under «Off the page», then «Scenarios». The list only assembles: a card is ItemCard.tsx, the
+// box, a line under them — over and under the items. A review made of the branch's edits lists them (EditList.tsx); a file is no
+// card of its own — what holds the merge is an edit. The pages nobody opened, the basket and «Scenarios» close the list. The list only assembles: a card is ItemCard.tsx, the
 // rows and numbers are the panel's (rows.tsx). The cards are keyed by the item's uid, not by a page's address.
 import { Loader2 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -11,10 +11,12 @@ import { type Group, groupTitle, largestFirst } from "../../../../compare/groups
 import type { PointedGroup } from "../../../../compare/highlight.js";
 import { type Entry, isStateLine } from "../../../../compare/list.js";
 import {
+  pickedEdit,
   pickedEntry,
   pickedTask,
   type Row,
   rowSection,
+  rowUid,
   shownRows,
 } from "../../../../compare/rows.js";
 import { groupSection, SECTIONS, type Section } from "../../../../compare/sections.js";
@@ -26,6 +28,7 @@ import { GROUP, LIST_WORDS, SECTION_WORDS } from "../../../../text/group-words.j
 import { notDrawnList } from "../../../../text/not-drawn-words.js";
 import { FIX_ROUND, QUIET } from "../../../../text/review-words.js";
 import { useCompare } from "../model";
+import { useNothingChanged } from "../NothingChanged";
 import {
   type ItemFilter,
   markIn,
@@ -38,7 +41,8 @@ import {
 import { AgentWay } from "../scenarios/AgentWay";
 import { ScenariosSection } from "../scenarios/ScenariosPanel";
 import { useWalking } from "../scenarios/useAgentAutoplay";
-import { listSays } from "../screenSays";
+import { foundInList, listSays } from "../screenSays";
+import { Basket } from "./Basket";
 import { BranchNotes } from "./BranchNotes";
 import { CommentedFiles, useCommentedFiles } from "./CommentedFiles";
 import {
@@ -53,6 +57,7 @@ import {
   useTellPointed,
 } from "./decide";
 import { EarlierItem, EarlierStates } from "./Earlier";
+import { EditList } from "./EditList";
 import { GroupBar } from "./GroupBar";
 import { HiddenTestOnly } from "./HiddenTestOnly";
 import { useHoldPlace } from "./hold-place";
@@ -71,17 +76,16 @@ import {
   UncomparedRow,
   UnmeasuredRow,
 } from "./Notes";
-import { OffPageSection } from "./OffPage";
 import { PageNoiseBlock } from "./PageNoise";
-import { RefactoringBlock, useRefactoring } from "./Refactoring";
 import { ReviewGone } from "./ReviewGone";
 import { RoundList } from "./RoundList";
 import type { CardMode } from "./RowParts";
 import { usePanelRows } from "./rows";
 import { StepCard } from "./StepCard";
+import { TaskEdits } from "./TaskEdits";
 import { TaskRow } from "./TaskRow";
 import { TestsSection, testsInOrder } from "./TestsSection";
-import { UnshownBlock } from "./Unshown";
+import { UnviewedRoutes } from "./UnviewedRoutes";
 
 /** A group of this many items or fewer folds into «Small groups». */
 const SMALL_GROUP = 2;
@@ -100,6 +104,8 @@ function blocksOf(rows: readonly Row[]): Block[] {
       out.push({ task: r, under: [] });
       continue;
     }
+    // An edit has no block here: its card is drawn by the list of edits.
+    if ("edit" in r) continue;
     const last = out.at(-1);
     if (r.under && last && "task" in last && last.task.task.uid === r.under)
       last.under.push(r.entry);
@@ -135,8 +141,7 @@ export function ItemList({
     [bind],
   );
   // The review's tasks in their page groups, heading the entries at their elements.
-  const { pages, offPage, lines, earlier, groups, groupOf } = usePanelRows();
-  const refactoring = useRefactoring();
+  const { pages, offPage, lines, earlier, groups, groupOf, edits } = usePanelRows();
   const commentedFiles = useCommentedFiles();
   const { chosen, open: unfolded } = useDecide();
   const [smallOpen, setSmallOpen] = useState(false);
@@ -148,6 +153,15 @@ export function ItemList({
       ?.querySelector(`[data-testid="item:${CSS.escape(selected)}"]`)
       ?.scrollIntoView({ block: "nearest" });
   }, [selected]);
+  // An edit the page came to show moves up, to «On this page»: its card stays before the person.
+  const edit = pickedEdit(state.selection);
+  const onPage = !!edit && !!edits?.here.some((r) => r.uid === edit);
+  useEffect(() => {
+    if (!edit || !onPage) return;
+    scroller.current
+      ?.querySelector(`[data-testid="item:${CSS.escape(edit)}"]`)
+      ?.scrollIntoView({ block: "center" });
+  }, [edit, onPage]);
 
   // The round, so an item accepted earlier and not seen now says «to recheck».
   // «Decide»: a group is one card with its open members inside; its members are
@@ -183,8 +197,8 @@ export function ItemList({
   const byUid = useMemo(() => new Map(entries.map((e) => [e.uid, e])), [entries]);
   // «Just accepted»: the newest accepts on top of «Decide», each to take back; a group's members — its one row.
   const taken = useMemo(
-    () => (decide ? lastTaken(view, byUid, groupOf) : []),
-    [decide, view, byUid, groupOf],
+    () => (decide ? lastTaken(view, byUid, groupOf, undefined, edits?.index) : []),
+    [decide, view, byUid, groupOf, edits],
   );
   // One subject on the page — the selected
   // item, else the chosen group, else the card under the pointer. A card under the pointer is no subject while something
@@ -219,11 +233,8 @@ export function ItemList({
       )
     : [];
   const sectionOfGroup = (g: Group) => groupSection(g, byUid);
-  // The backend's items and the schema stand in Behaviour, after its page rows, not under
-  // «Off the page» (that keeps the branch's files).
-  // An answer's new shape with the screen the same is the section «Refactoring»'s, not a row.
-  const inRefactoring = new Set(refactoring?.api.map((i) => i.id) ?? []);
-  const offShown = offPage.filter((e) => matches(e) && !inRefactoring.has(e.uid));
+  // The backend's items and the schema stand in Behaviour, after its page rows.
+  const offShown = offPage.filter(matches);
   // The tests of base have a section of their own, after Behaviour — the critical first.
   const tests = testsInOrder(offShown);
   const backend = offShown.filter((e) => e.kind !== "test");
@@ -261,6 +272,21 @@ export function ItemList({
         }),
       ])
     : [];
+  // A list of the branch's edits: what this page shows, the rest, then a difference none of them explains.
+  const inTab = (uid: string) => matchesMark(filter, markIn(view, uid));
+  const editsIn = edits && {
+    here: edits.here.filter((r) => inTab(r.uid) && !fixedIds.has(r.uid)),
+    next: edits.next.filter((r) => inTab(r.uid) && !fixedIds.has(r.uid)),
+    fixed: [...edits.here, ...edits.next].filter((r) => fixedIds.has(r.uid)),
+    loose: edits.loose.filter((e) => inTab(e.uid)),
+  };
+  const editStops: DecisionRow[] = editsIn
+    ? [...editsIn.fixed, ...editsIn.here, ...editsIn.next, ...editsIn.loose].map((r) => ({
+        kind: "entry",
+        uid: r.uid,
+      }))
+    : [];
+  order.unshift(...editStops);
   // The agent's fixes first, as the list draws them.
   order.unshift(...fixes.map((e): DecisionRow => ({ kind: "entry", uid: e.uid })));
   const card = (g: Group) => {
@@ -296,13 +322,28 @@ export function ItemList({
   const task = pickedTask(state.selection);
   // What the empty list says — the same reading the banners take (listSays).
   const says = listSays(state);
+  const same = useNothingChanged();
   const walking = useWalking();
   const unviewed = useUnviewedRoutes().length;
-  const { line, hint } = says;
+  const { hint } = says;
+  const found = foundInList(
+    state.path,
+    [...offPage, ...(edits?.loose ?? [])],
+    edits?.here,
+    edits?.next,
+  );
+  const line = says.line === "match" && found === "here" ? null : says.line;
   // While the list waits — a version catching up,
   // a version silent — its items are dimmed.
   const waits = !!says.stopped;
 
+  // The edits at a task's element: what the branch did about it, each a row of its own in the list.
+  const editsAt = (t: TaskView) => {
+    const linked = new Set(t.check === "linked" ? (t.task.link?.entries ?? []) : []);
+    return [...(edits?.here ?? []), ...(edits?.next ?? [])].filter((r) =>
+      r.evidence.some((e) => linked.has(e.uid)),
+    );
+  };
   const block = (b: Block) =>
     "task" in b ? (
       <TaskRow
@@ -315,6 +356,7 @@ export function ItemList({
         inner={b.under.some((e) => e.uid === selected)}
         review={!!view}
       >
+        {editsAt(b.task.task).length > 0 && <TaskEdits rows={editsAt(b.task.task)} />}
         {b.under.length > 0 &&
           b.under.map((e) => (
             <EntryCard key={e.uid} entry={e} mode={mode} under={b.task.task.uid} />
@@ -405,7 +447,7 @@ export function ItemList({
   // (`order`); «Round N» — its own sections (RoundList.tsx tells them); any other tab but «All» — the rows it draws, in the
   // order it draws them, so the item the keys land on has a row here. «All» walks the screen's rows (`CompareActions.next`).
   const stop = (r: Row): DecisionRow =>
-    "task" in r ? { kind: "task", uid: r.task.uid } : { kind: "entry", uid: r.entry.uid };
+    "task" in r ? { kind: "task", uid: r.task.uid } : { kind: "entry", uid: rowUid(r) };
   const walked: DecisionRow[] | null =
     filter === "round"
       ? null
@@ -413,10 +455,13 @@ export function ItemList({
         ? order
         : filter === "all"
           ? []
-          : sections.flatMap(({ section, backend: off }) => [
-              ...pagesIn(section).flatMap((p) => p.areas.flatMap((a) => a.rows.map(stop))),
-              ...off.map((e): DecisionRow => ({ kind: "entry", uid: e.uid })),
-            ]);
+          : [
+              ...editStops,
+              ...sections.flatMap(({ section, backend: off }) => [
+                ...pagesIn(section).flatMap((p) => p.areas.flatMap((a) => a.rows.map(stop))),
+                ...off.map((e): DecisionRow => ({ kind: "entry", uid: e.uid })),
+              ]),
+            ];
   useDecisionOrder(walked, false, filter !== "all");
 
   // The «Round N» tab — what the round brought, in its own sections (RoundList.tsx), and nothing else of the list.
@@ -491,8 +536,6 @@ export function ItemList({
           </span>
         </p>
       )}
-      {/* At the top of the list, apart from the decisions. */}
-      <RefactoringBlock />
       {state.diff.state === "both-error" && !says.stopped && (
         <p
           data-both-error={state.diff.errorStatus}
@@ -515,7 +558,7 @@ export function ItemList({
         </p>
       )}
       {/* While the agent's scenario walks, «nothing differs» would be said of a page the screen is leaving. */}
-      {line === "match" && !walking && (
+      {line === "match" && !walking && !(edits && same) && (
         <p
           className="px-1 py-2.5 text-ui text-muted-foreground"
           data-diverged={state.diverged ? true : undefined}
@@ -523,7 +566,7 @@ export function ItemList({
           {/* Two different states on screen — «no difference» would claim a comparison. */}
           {state.diverged
             ? QUIET.diverged
-            : pages.length || earlier.length
+            : pages.length || earlier.length || found
               ? QUIET.noDifferenceHere
               : unviewed
                 ? QUIET.noDifferenceYet(state.path, unviewed)
@@ -546,6 +589,21 @@ export function ItemList({
             ))}
           </ul>
         </section>
+      )}
+      {editsIn && edits && (
+        <EditList
+          fixed={editsIn.fixed}
+          here={editsIn.here}
+          same={same && filter !== "remarks"}
+          now={editsIn.next.find(
+            (r) => r.uid === state.walk.on.came && r.uid === pickedEdit(state.selection),
+          )}
+          next={editsIn.next}
+          loose={editsIn.loose}
+          waiting={edits.waiting}
+          mode={mode}
+          faint={waits}
+        />
       )}
       {sections.map(({ section, big, small, singles: own, backend: off }) => {
         if (section === "tests")
@@ -605,7 +663,14 @@ export function ItemList({
           </section>
         );
       })}
-      {entries.some((e) => !isStateLine(e) && !e.left) &&
+      {edits &&
+        !order.length &&
+        filter !== "all" &&
+        !(filter === "remarks" && commentedFiles.length) && (
+          <p className="px-1 py-5 text-center text-ui text-muted-foreground">No items</p>
+        )}
+      {!edits &&
+        entries.some((e) => !isStateLine(e) && !e.left) &&
         !shownGroups.length &&
         !(filter === "remarks" && commentedFiles.length > 0) &&
         !fixes.length &&
@@ -619,10 +684,11 @@ export function ItemList({
       <ElsewhereTasks />
       <UncomparedRow />
       <NoisyRow />
-      {/* The lines of a seen file no item shows, a card a file, before «Off the page». */}
-      <UnshownBlock />
-      <OffPageSection shown={[]} mode={mode} />
+      {/* The pages of `routes` nobody opened, and what of the branch cannot change what the app does. */}
+      <UnviewedRoutes />
+      {edits && <Basket />}
       {filter === "remarks" && <CommentedFiles />}
+      {decide && <CommentedFiles fixed />}
       <BranchNotes />
       <ScenariosSection />
     </div>

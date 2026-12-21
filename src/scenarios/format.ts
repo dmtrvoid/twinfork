@@ -50,6 +50,9 @@ export interface ScenarioFile {
   source: ScenarioSource;
 }
 
+/** A case is a few rows, not a seed. */
+const DATA_ROWS_MAX = 100;
+
 const ANCHOR_FIELDS = ["testid", "id", "name", "text", "tag", "role"] as const;
 const text = z.string().min(1, "cannot be empty");
 
@@ -79,6 +82,22 @@ const PointSchema = z.object({ x: share, y: share });
 const startPath = z.string().refine((p) => p.startsWith("/") && !p.startsWith("//"), {
   message: "the path starts with “/”, e.g. /projects",
 });
+
+/** What a `data` step says, for the file and for the keeper's route alike. */
+const DATA_STEP = {
+  table: z
+    .string()
+    .regex(/^[^.\s"]+(\.[^.\s"]+)?$/, "the name of one table, e.g. expenses or billing.invoices"),
+  rows: z
+    .array(
+      z.record(z.string().min(1), z.unknown()).refine((r) => Object.keys(r).length > 0, {
+        message: "a row needs at least one column",
+      }),
+    )
+    .min(1, "at least one row")
+    .max(DATA_ROWS_MAX, `at most ${DATA_ROWS_MAX} rows`),
+};
+export const DataStepSchema = z.object(DATA_STEP);
 
 const StepSchema: z.ZodType<Step> = z.discriminatedUnion(
   "type",
@@ -152,6 +171,8 @@ const StepSchema: z.ZodType<Step> = z.discriminatedUnion(
       at: PointSchema.optional(),
       to: AnchorSchema,
       toAt: PointSchema.optional(),
+      // px from the press, not shares.
+      way: z.array(z.object({ x: z.number(), y: z.number() })).optional(),
     }),
     // An API answer set alike in both versions (src/proxy/answers.ts).
     z
@@ -171,6 +192,8 @@ const StepSchema: z.ZodType<Step> = z.discriminatedUnion(
       .refine((a) => a.path !== ALL_ANSWERS || a.state === "real", {
         message: `the path “${ALL_ANSWERS}” only lifts every rule: its state is real`,
       }),
+    // Rows put alike into both versions' own databases (src/db/rows.ts).
+    z.object({ type: z.literal("data"), ...DATA_STEP }),
   ],
   { error: `unknown step type: use ${STEP_TYPES.join(", ")}` },
 );

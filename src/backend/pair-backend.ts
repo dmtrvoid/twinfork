@@ -30,8 +30,10 @@ export interface TrafficHooks {
    * branch's asked of base's server.
    */
   onTrace(trace: Trace, again?: AskAgain, inBase?: AskAgain): void;
-  /** A request of base's second open of a page (SideProxyOptions.onLook); the result — it ended. */
-  onLook(method: string, path: string): () => void;
+  /** A request of a page Twinfork opened out of sight (SideProxyOptions.onLook, `onHidden`); the result — it ended. */
+  onLook(side: Side, method: string, path: string): () => void;
+  /** A request of a record opened out of sight (ProxyRegistry.searchView); the result — it ended. */
+  onSearch(side: Side, method: string, path: string): () => void;
   /** The observer's baseline reads are in (or the limit passed): the proxy opens after it. */
   ready(): Promise<void>;
 }
@@ -68,7 +70,8 @@ export class PairBackend {
       onPage: (side, t0, at) => obs.onPage(side, t0, at),
       onStream: (side, t0) => obs.onStream(side, t0),
       onTrace: (trace, again, inBase) => obs.onTrace(trace, again, inBase),
-      onLook: (method, path) => obs.onLook(method, path),
+      onLook: (side, method, path) => obs.onLook(side, method, path),
+      onSearch: (side, method, path) => obs.onSearch(side, method, path),
       ready: () => obs.ready(),
     };
   }

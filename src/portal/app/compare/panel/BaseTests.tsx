@@ -22,6 +22,7 @@ import {
 } from "../../../../basetests/types.js";
 import { type TestsLine, testsLine } from "../../../../compare/basetests.js";
 import type { BaseTestEntry } from "../../../../compare/list.js";
+import { pickedEntry } from "../../../../compare/rows.js";
 import {
   STAGE_WORDS,
   testsWord,
@@ -495,7 +496,7 @@ const WINDOW_LEAST = 120;
  */
 function useWindowFollowsSelection() {
   const { state, actions } = useCompare();
-  const uid = state.selection?.kind === "entry" ? state.selection.uid : null;
+  const uid = pickedEntry(state.selection);
   const entry = state.entries.find((e) => e.uid === uid);
   const critical = entry?.kind === "test" && isCriticalTest(entry);
   const auto = useRef<string | null>(null);

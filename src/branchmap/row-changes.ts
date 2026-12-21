@@ -2,6 +2,7 @@
 // database says so itself — one in SQL, and one in code, by its query builder's calls. Its schema change is an item, what it does to the rows is none: a version's migrations run on an empty
 // database, before its seed (src/pairs/steps.ts), so no screen shows it. Read from the lines the branch added, by the words the
 // statements start with: what the rows become is for the person to read.
+import { MIGRATION_CODE } from "./edit-schema.js";
 import { MAX_TEXT } from "./edit-touches.js";
 import type { DiffFile, RowChange } from "./types.js";
 
@@ -132,8 +133,6 @@ function counted(
 // A migration in code — Knex, Sequelize, TypeORM, a script of
 // Prisma or Drizzle in a folder of migrations — changes rows by its query builder's calls and by the SQL it runs as a string.
 
-/** A migration in code: `migrations/…`, `db/migrate/…` of JS or TS (not the types of one). */
-const MIGRATION_CODE = /(^|\/)(migrations?|migrate)\/(?:.*\/)?[^/]+(?<!\.d)\.[cm]?[jt]s$/i;
 /** Where the way back starts, and where the way up starts again (a file may hold `down` first). */
 const CODE_DOWN =
   /^(?:export\s+(?:async\s+)?function\s+down\b|export\s+(?:const|let)\s+down\b|(?:module\.)?exports\.down\b|(?:(?:public|private|protected)\s+)?(?:async\s+)?down\s*\(|down\s*:\s*(?:async\b|function\b|\())/;

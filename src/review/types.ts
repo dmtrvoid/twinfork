@@ -12,8 +12,12 @@ import type { FileWaits } from "./counting.js";
  * Version 2 — one change of format: an element's item is one per change in the code, its pages inside (`ElementEntry.on`); an
  * off-page item's `page` is a path (the page its action was on), never the name of a group; a word on one change inside
  * an item carries `part` (the marks on the lens's rows). A file of version 1 is read as version 2 (review/migrate.ts).
+ *
+ * Version 3 — the items are the branch's edits (`EditSubject`), a difference says which it comes from (`ReviewItem.edits`). A
+ * file of version 2 reads as it is: its edits come with the first map of the diff, and take over what the person said of the
+ * differences (review/settle.ts).
  */
-export const REVIEW_VERSION = 2;
+export const REVIEW_VERSION = 3;
 
 export interface ReviewFile {
   version: typeof REVIEW_VERSION;
@@ -260,7 +264,191 @@ export interface TaskLink {
   compared?: "rewritten";
 }
 
-export type Subject = Entry | FileSubject | TaskSubject;
+// What an edit is called and known by — read from the code by branchmap/edit-name.ts and edit-again.ts (the keeper's side),
+// kept on its subject: here for the reason `EditAt` is.
+/**
+ * action — what a click or a form does; look — size, place, colour; text — the element that says these words; number — how
+ * one is counted; data — what the server answers; database; library; rewritten — other code meant to do the same; code —
+ * only where it is is known.
+ */
+export type EditKind =
+  | "action"
+  | "look"
+  | "text"
+  | "number"
+  | "data"
+  | "database"
+  | "library"
+  | "rewritten"
+  | "code";
+
+export interface EditName {
+  kind: EditKind;
+  /** The nearest words of the screen; absent — none is near. */
+  near?: string;
+  /** What a style without a class is on: `links`, `buttons`. */
+  on?: string;
+}
+
+/** What an edit is known by: kept with the review. */
+export interface EditMark {
+  /** A digest of its lines, came and went, wherever they stand: the same — the same edit, done the same way. */
+  content: string;
+  /** Its places in base: `path:12` a line that went, `path:12+` lines put after it. */
+  at: string[];
+  /** Digests of the lines it brought; at most `LINES`. */
+  came: string[];
+}
+
+/**
+ * An edit of the branch — one cause in its code (branchmap/edits.ts): the item a person decides on. It is in the review
+ * from the round's diff, before any page is opened; the differences the screen finds are what it is seen by
+ * (`ReviewItem.edits` ties each to its edit), never items of their own.
+ */
+/** How an edit runs nowhere, and how much of the app's code says so (edit-places.ts `nowhereOf`). */
+export interface Nowhere {
+  how: "code" | "style";
+  files: number;
+}
+
+export interface EditSubject {
+  kind: "edit";
+  /** Given as the edit is first met, kept while the rounds know it again (branchmap/edit-again.ts `namedAgain`). */
+  uid: string;
+  /** Its name in one line, in words of the screen (text/edit-name-words.ts): «Save → Save preferences». */
+  label: string;
+  /** The line under it: what kind of change and where. */
+  detail: string;
+  /** Of `detail`, what it changed on the page it was first seen on: «$3,924.24 → $3,444.24»; absent — the line says none. */
+  change?: string;
+  /** `label` came as «was → text»: the part struck through, and the rest. */
+  title: { was?: string; text: string };
+  name: EditName;
+  /**
+   * `nothing` — it runs nowhere: no element takes the style, nobody calls the function. `basket` — it cannot change what the
+   * app does (a test, a comment, a type): kept so the review is the whole branch, never an item.
+   */
+  tier: "item" | "nothing" | "basket";
+  /**
+   * Of `nothing`: where Twinfork looked — the app's code, `files` of it — and what it did not find there: `code` — anything that
+   * calls it, `style` — an element given it. Absent — an older review, said in the old words.
+   */
+  nowhere?: Nowhere;
+  /** What it is known by in the next round, and the base commit its places are of. */
+  mark: EditMark;
+  base: string;
+  /** Its lines, by file: for the agent and the code panel, never in the words of the item. */
+  parts: Array<{ file: string; start: number; end: number; oldStart: number; oldEnd: number }>;
+  /** The pages it is on, as templates of addresses; `everywhere` — above every page. */
+  places: string[];
+  everywhere?: true;
+  /** An address that would show it; absent — none is known, or it was shown. */
+  open?: string;
+  /** The differences on screen that come from it: it was shown. */
+  shown: EditEvidence[];
+  /**
+   * Of an edit whose lines draw an element: its differences no page draws — what the server answers, what the database keeps.
+   * They are its own, and say nothing of it being seen: the element may stand in a dialog nobody opened. An edit of the server
+   * alone has them in `shown`: there is nothing more of it to see.
+   */
+  answered?: AnsweredBy[];
+  /**
+   * Nothing of it is on record now, and it was shown all the same: a hint of a hover, gone with the pointer. Kept while its own
+   * lines stay as they were.
+   */
+  been?: true;
+  /** The agent's scenarios written for it that ended the same in both versions: its check found nothing on screen. */
+  checks?: string[];
+  /**
+   * Its check was played and its code is known not to have run in it (no page of it opened, its component not drawn): the
+   * scenario did not reach the change, and proves nothing of it.
+   */
+  notReached?: true;
+  /** Nothing differs by it, and not for want of looking: its components drew the pages compared. */
+  drawn?: true;
+  /**
+   * It was on screen where only the branch can be — past something it added —, so there is nothing in base to compare: the lines
+   * of the branch whose elements show it. No difference of it is known (`shown` is empty).
+   */
+  alone?: CodeLines[];
+  /**
+   * The person was led to it by the app's buttons, and what the page showed then base does not: no difference and no element
+   * says it is of this edit, this does.
+   */
+  led?: LedBy;
+  /**
+   * The tests that reach its files give the same in both versions, test by test (basetests/proof.ts): a refactoring the tests
+   * confirmed. «Reach» is by imports — the tests of the file, not of the function.
+   */
+  tested?: string[];
+  /** A test that reaches its files gives another result in the branch, or a new one fails on base: it changes behaviour. */
+  testsDiffer?: string[];
+  /** The tests of base run now: what they say of it is not known yet. */
+  testsRunning?: true;
+  /** The pages its code is on that were open in both versions, while none of its differences was found: where it was looked for. */
+  looked?: string[];
+  /**
+   * Of the pages it is on that were open, those the comparison does not read whole (a canvas, a value it masks): nothing of it
+   * was found there, and that says nothing — the person looks for themselves.
+   */
+  unread?: string[];
+  /** Differences (uids) that come from it or from another edit, and which is not known: it was not shown by them. */
+  maybe: string[];
+  /**
+   * Of the reworked elements among them, by uid: which of the element's lines (`lineKey`) this edit made, and which it or
+   * another did; `apart` — lines that take two elements for one, this edit's and another's. Absent — none is reworked, or kept before lines were told apart.
+   */
+  lines?: Record<string, { own: string[]; maybe: string[]; apart?: string[] }>;
+  /** Runs of its lines with a warning: the screen cannot prove them (`beyond`), or other code still reads what they took out. */
+  notes?: Array<Unshown & { file: string }>;
+  /** Its migrations that change rows already in the database: both versions migrate an empty one, so no screen shows how. */
+  rows?: Array<{ file: string; counts: Array<{ word: string; n: number; more?: true }> }>;
+  /**
+   * The agent says it is a refactoring, and why (`.twinfork/intent.md`, branchmap/refactoring-note.ts). A word, not a proof:
+   * with something in `shown` it did not hold.
+   */
+  refactoring?: string;
+}
+
+/**
+ * `words` — new words of its lines came on screen, of a component that reads its file; `ran` — its code ran at the last button,
+ * and what the page shows after it base does not show.
+ */
+export type LedBy = { how: "words"; words: string[] } | { how: "ran" };
+
+/** Lines of a version's file: both ends in. */
+export interface CodeLines {
+  file: string;
+  from: number;
+  to: number;
+}
+
+/** What the tests of both versions say of an edit (src/basetests/proof.ts). */
+export type { TestsProof } from "../basetests/types.js";
+
+/** A difference of an edit that no page draws (`EditSubject.answered`). */
+export interface AnsweredBy {
+  /** The review item of it. */
+  uid: string;
+  /** It comes from this edit or from another, and which is not known. */
+  unsure?: true;
+}
+
+/** A difference an edit was seen by. */
+export interface EditEvidence {
+  /** The review item of it. */
+  uid: string;
+  /** What it showed (signature.ts): an accept of the edit stands on it. */
+  content: string;
+  /** It is another edit's too: its result may change by that one, so no accept stands on it. */
+  shared?: true;
+  /** Its value is another one each time, whatever the branch does: no accept stands on it. */
+  itself?: true;
+  /** An element on several pages: a page with another result opens the accept at once, as it opens an element's own. */
+  pages?: true;
+}
+
+export type Subject = Entry | FileSubject | TaskSubject | EditSubject;
 
 export interface ReviewItem {
   /** Stable across sessions and rounds: the list entry's uid, or `fileUid(path)`. */
@@ -269,6 +457,11 @@ export interface ReviewItem {
   subject: Subject;
   /** Where to look in the code: changed files of the branch the item's page loaded. */
   files: string[];
+  /**
+   * The edits (uids) a difference on screen comes from: it is decided with them. [] — the keeper looked and no edit explains
+   * it. Absent — not looked yet, or the review is of a time before edits, or the item is no difference.
+   */
+  edits?: string[];
   /** The last round the item was seen in. */
   seenIn: number;
   /** Its state was visited again in this round and it no longer differs. */
@@ -374,6 +567,11 @@ export interface PersonVerdict extends MessageBase, OnPart {
   vals?: string[];
   /** An accept: what was accepted, in one line («Expenses → Website»), for the history. */
   was?: string;
+  /**
+   * An accept of an edit: whether anything of it had been on screen by then (by-eye.ts `lookedAt`). The keeper's word, read off
+   * the review as the accept is written — no button says it. Absent — of another item, or written before edits kept it.
+   */
+  seen?: boolean;
 }
 
 export interface AgentReply extends MessageBase {
@@ -457,6 +655,8 @@ export interface DecisionCount {
   recheck: number;
   /** Of `open`, those with an item under «Earlier states» nobody has said a word on. */
   earlier: number;
+  /** Of `accepted`, those nothing of was ever on screen (`Readiness.unviewed`); absent — none. */
+  unseen?: number;
 }
 
 /** A file of `Readiness.unproven`: its item and its runs the screen cannot prove (each with its `beyond`). */
@@ -470,7 +670,7 @@ export interface UnprovenFile {
 /**
  * What holds a merge without --force, in the order a refusal says it: the going round was not compared on screen; something
  * is not decided (an item, an objection, one to recheck, a comment on the whole branch); places the screen cannot prove that
- * the person has not said they checked (`Readiness.unproven`); files accepted without viewing.
+ * the person has not said they checked (`Readiness.unproven`); what was accepted without seeing it.
  */
 export type MergeHold = "not-compared" | "undecided" | "unproven" | "unviewed";
 
@@ -485,7 +685,7 @@ export interface Readiness {
    * themselves — an accept with `CHECKED_NOTE` (review/by-eye.ts); [] — none.
    */
   unproven: UnprovenFile[];
-  /** The files accepted without viewing (review/by-eye.ts), repo-relative paths. */
+  /** What was accepted without seeing it (review/by-eye.ts): an edit's name, a file's repo-relative path. */
   unviewed: string[];
   accepted: number;
   total: number;
@@ -533,6 +733,8 @@ export interface SeenUpdate {
   upsert?: Subject[];
   /** Item id → changed files of the branch it leads to. */
   files?: Record<string, string[]>;
+  /** Item id → the edits it comes from (`ReviewItem.edits`): the keeper's own word, no tab says it. */
+  edits?: Record<string, string[]>;
   /** Items whose state was visited and no longer differs. */
   gone?: string[];
   /** Items that left the list for good (a stale guess): removed only if nobody wrote about them. */

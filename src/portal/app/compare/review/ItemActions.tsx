@@ -10,10 +10,11 @@ import { isCriticalTest } from "../../../../basetests/types.js";
 import { acceptCalls, type Call, unacceptCalls } from "../../../../compare/groups.js";
 import { capOf } from "../../../../compare/keytable.js";
 import type { DecisionKey } from "../../../../compare/protocol.js";
+import { wordsGoTo } from "../../../../compare/rows.js";
 import type { SayInput } from "../../../../review/types.js";
 import { BASE_TESTS_WORDS } from "../../../../text/basetests-words.js";
+import { EDIT_WORDS } from "../../../../text/edit-words.js";
 import { NO_CHANGE } from "../../../../text/no-change-words.js";
-import { ONE_CHANGE } from "../../../../text/one-change-words.js";
 import { writeLabel } from "../../../../text/review-words.js";
 import { PAUSED_ACCEPT_HINT } from "../../../../text/unavailable-words.js";
 import { decides } from "../fresh-press";
@@ -24,6 +25,7 @@ import { playOne } from "../scenarios/runs";
 import { HintAt, useHeldHere } from "./KeyHint";
 import { POINTED } from "./pointed";
 import { acceptedIn, hasConversation, type Mark, markIn, openIn, useReviewView } from "./state";
+import { useUnseen } from "./unseen";
 
 /**
  * `say` with a busy flag and the error as text, for the buttons that write to the review. `next`:
@@ -71,14 +73,21 @@ export function useSayEach() {
  * takes: «Accept» the open ones, «Undo» every accepted one, in any round. The card, the lens, the rail's tray, «Decide»'s
  * line and «Unlinked» say it through this; A — `acceptOpen` (decide.ts).
  */
-export function useGroupSay(members: readonly string[]) {
+export function useGroupSay(elements: readonly string[]) {
   const view = useReviewView();
+  const { state } = useCompare();
+  // Elements of one edit are one decision: a word goes to it once, however many of them are on screen.
+  const members = [
+    ...new Set(elements.map((uid) => wordsGoTo(state.review?.review, state.selection, uid))),
+  ];
   const { sayEach, busy, error, can, accepts, held } = useSayEach();
   const open = openIn(view, members);
   const taken = acceptedIn(view, members);
   const accept = () => sayEach(acceptCalls(open));
   const undo = () => sayEach(unacceptCalls(taken));
-  return { open, taken, accept, undo, sayEach, busy, error, can, accepts, held };
+  // Several elements, one edit: the buttons say one accept, not how many elements there are.
+  const one = members.length === 1 && elements.length > 1;
+  return { open, taken, one, accept, undo, sayEach, busy, error, can, accepts, held };
 }
 
 /**
@@ -145,9 +154,12 @@ export function AcceptButton({
   const canDecideNow = useCanDecide();
   // Neither version answers — «Accept» is off (an accepted item's «Undo accept» stays).
   const paused = !useCanAccept();
+  // An edit nothing of which was on screen: the button says it is accepted without seeing it, and waits while its page comes.
+  const unseen = useUnseen(id);
+  const wait = unseen === "on-the-way" ? EDIT_WORDS.onTheWay : undefined;
   if (!canDecideNow) return null;
   if (accepted) {
-    return (
+    const undo = (
       <Button
         variant="soft"
         size="22"
@@ -160,6 +172,23 @@ export function AcceptButton({
       >
         Undo accept
       </Button>
+    );
+    if (unseen !== "seen-since") return undo;
+    return (
+      <>
+        <Button
+          size="22"
+          className={className}
+          disabled={busy || paused}
+          data-decision="accept-seen"
+          {...decides(`accept-seen:${id}`)}
+          aria-keyshortcuts={kbd ? capOf("accept") : undefined}
+          onClick={() => void say(id, { type: "accept" }, true)}
+        >
+          {EDIT_WORDS.acceptSeen}
+        </Button>
+        {undo}
+      </>
     );
   }
   if (critical) {
@@ -189,12 +218,14 @@ export function AcceptButton({
     <HintAt anchor={anchor}>
       <Button
         size="22"
-        variant={outline ? "soft" : "pri"}
+        // The brightest button of a card is never the one that accepts what nobody saw.
+        variant={outline || unseen ? "soft" : "pri"}
         className={cn(className, (pointed || held) && POINTED)}
-        disabled={busy || paused}
-        title={paused ? PAUSED_ACCEPT_HINT : undefined}
+        disabled={busy || paused || !!wait}
+        title={paused ? PAUSED_ACCEPT_HINT : wait}
         data-decision="accept"
-        {...decides(`accept:${id}`)}
+        data-unseen={unseen ?? undefined}
+        {...decides(`accept:${unseen ? "unseen:" : ""}${id}`)}
         data-pointed={pointed || undefined}
         aria-keyshortcuts={kbd ? capOf("accept") : undefined}
         // A click (not Enter on the focused button) counts toward the hint and may be the one it stops.
@@ -202,7 +233,7 @@ export function AcceptButton({
           press("accept", anchor, () => void say(id, { type: "accept" }, true), e.detail > 0)
         }
       >
-        {label}
+        {unseen ? EDIT_WORDS.acceptUnseen : label}
         {kbd && (
           <Kbd variant="quiet" aria-hidden>
             {capOf("accept")}
@@ -257,8 +288,8 @@ export function CommentButton({
 }
 
 /**
- * The first buttons of an item's row — one for its card, a task's card and the collapsed bar: «✓ Accept» — or, in its place, «✓ Accept on all N pages» when the item is
- * one change in the code on N ≥ 2 pages — then «✎ Comment», its word where the agent stands.
+ * The first buttons of an item's row — one for its card, a task's card and the collapsed bar: «✓ Accept», then «✎ Comment», its word where the agent stands. `first` — what the place has to
+ * offer before them (the way to an edit not on screen): the accept is soft beside it.
  * A task with nothing changed at its element puts «Comment» first and primary, the accept soft: the
  * one place of that rule. What else the row has goes after them (the caller's). The keys are the keys' table's.
  */
@@ -267,23 +298,22 @@ export function RowActions({
   mark,
   say,
   busy,
-  pages = 1,
   nothing = false,
   accept,
   comment,
+  first: before,
   onComment,
 }: {
   id: string;
   mark: Mark;
   say: ReturnType<typeof useSay>["say"];
   busy: boolean;
-  /** The pages the item is one change on: from 2, the accept says it accepts on all of them. */
-  pages?: number;
   /** A task with nothing changed at its element. */
   nothing?: boolean;
   /** The place's own words: a task's. */
   accept?: string;
   comment?: string;
+  first?: ReactNode;
   onComment: () => void;
 }) {
   const accepted = mark.verdict === "accepted";
@@ -297,8 +327,8 @@ export function RowActions({
       accepted={accepted}
       say={say}
       busy={busy}
-      label={accept ?? (pages > 1 ? ONE_CHANGE.acceptAll(pages) : "✓ Accept")}
-      outline={nothing}
+      label={accept ?? "✓ Accept"}
+      outline={nothing || !!before}
       kbd
     />
   );
@@ -312,7 +342,12 @@ export function RowActions({
       onClick={onComment}
     />
   );
-  return <>{first ? [commentButton, acceptButton] : [acceptButton, commentButton]}</>;
+  return (
+    <>
+      {before}
+      {first ? [commentButton, acceptButton] : [acceptButton, commentButton]}
+    </>
+  );
 }
 
 /** «? Question»: the quiet one of the row. */
@@ -379,14 +414,14 @@ export function NoChangeActions({
 
 export function ItemActions({
   id,
-  pages = 1,
+  first,
   lens,
   more,
   className,
 }: {
   id: string;
-  /** The pages the item is one change in the code on: from 2, «✓ Accept on all N pages». */
-  pages?: number;
+  /** Before «Accept»: the way to an edit that is not on screen. */
+  first?: ReactNode;
   /**
    * «Lens Z» of a reworked item on screen — the card's ready button, that opens the lens of its own
    * element: the row knows nothing of the lens.
@@ -411,7 +446,7 @@ export function ItemActions({
           mark={mark}
           say={say}
           busy={busy}
-          pages={pages}
+          first={first}
           onComment={() => actions.comment(id, { question: false })}
         />
         {!accepted && !hasConversation(item) && (

@@ -18,6 +18,8 @@ export interface ReviewStatus {
   branch: string;
   accepted: number;
   total: number;
+  /** Of `accepted`, what was never on screen; missing — none. */
+  unseen?: number;
   /** Answers the agent has yet to give: open remarks and open objections it has not answered (`unanswered`). */
   waiting: number;
   /** Of `waiting`: the open remarks. */

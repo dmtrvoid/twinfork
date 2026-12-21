@@ -52,10 +52,17 @@ export interface ReviewRoutesDeps {
    * so what it says does not run ahead of the round's files (portal/map-writes.ts). None — at once.
    */
   written?(pair: Pair): Promise<void>;
+  /** «Start over»: the branch map forgets the pages opened, with what was found on them (`BranchMaps.unsee`). None — no map. */
+  unsee?(pair: Pair): Promise<void>;
   /** Write the round's remarks into the branch; the pair keeper does it. */
   returnWork(pair: Pair, opts: { updateFromMain?: boolean }): Promise<Returned>;
   /** Is an agent session listening for the comments of this branch. */
   wakeState(pair: Pair): Promise<WakeState>;
+  /**
+   * Can an agent take a remark of this branch — a session of it is open, listens, or one that ended can be continued —, and the
+   * lines that say how to connect one when not (the same as `twinfork init` prints). Absent — not known.
+   */
+  agentOf?(pair: Pair): { on: boolean; connect: string[] };
   /** «↩ Chat»: is there a chat of the branch's agent to go back to. */
   hasChat(pair: Pair): boolean;
   /** Open it in the agent's app; false — none, or the opener could not start. */
@@ -239,6 +246,7 @@ export function reviewRoutes(deps: ReviewRoutesDeps): Route<PairCtx>[] {
       handler: async (ctx) => {
         latest(ctx.pair);
         const store = await storeOf(ctx.pair);
+        await deps.unsee?.(ctx.pair);
         store.startOver();
         send(ctx.res, 200, snapshot(store, ctx.pair));
       },
@@ -279,7 +287,11 @@ export function reviewRoutes(deps: ReviewRoutesDeps): Route<PairCtx>[] {
     {
       method: "GET",
       path: `${review}/wake`,
-      handler: async (ctx) => send(ctx.res, 200, { state: await deps.wakeState(ctx.pair) }),
+      handler: async (ctx) =>
+        send(ctx.res, 200, {
+          state: await deps.wakeState(ctx.pair),
+          ...(deps.agentOf ? { agent: deps.agentOf(ctx.pair) } : {}),
+        }),
     },
     {
       method: "GET",

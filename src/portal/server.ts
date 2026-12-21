@@ -12,14 +12,18 @@ import { existsSync, readFileSync } from "node:fs";
 import { createServer, type Server, type ServerResponse } from "node:http";
 import { extname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
+import { ADAPTERS } from "../adapters/registry.js";
 import type { AgentSession } from "../adapters/types.js";
+import { testsProof } from "../basetests/proof.js";
 import { BranchMaps } from "../branchmap/service.js";
 import { parseChoice } from "../compare/device-choice.js";
 import { loadConfig } from "../config/load.js";
 import { listBranches } from "../git/branches.js";
 import { branchCommits, branchKnown, branchTip, localName, mainRef } from "../git/index.js";
+import { type BaseTestsRunner, keyOf } from "../pairs/basetests.js";
 import { readDevice, writeDevice } from "../pairs/device-setting.js";
 import { LimitError } from "../pairs/manager.js";
+import { Places } from "../places/service.js";
 import { openUrl, tailFile } from "../proc.js";
 import { reviewRoutes } from "../review/routes.js";
 import { dropSelfAccept } from "../review/self-accept.js";
@@ -49,6 +53,7 @@ import { newToken, refusal, tokenMeta } from "./guard.js";
 import type { ManagerPort } from "./manager-port.js";
 import { mapWrites } from "./map-writes.js";
 import { noiseRoutes } from "./noise-routes.js";
+import { placesRoutes } from "./places-routes.js";
 import { pointRoutes } from "./points-routes.js";
 import { followRounds } from "./round.js";
 import { summaryRoutes } from "./summary-routes.js";
@@ -57,6 +62,12 @@ import { startAgent, wakeStateOf } from "./wake.js";
 
 /** The built React app (dist/portal/app next to the compiled server). */
 const APP_DIR = fileURLToPath(new URL("./app/", import.meta.url));
+
+/** The runner's state of the tests when it is of the pair's commits as they are now. */
+const testsOfPair = (r: Pick<BaseTestsRunner, "get">, p: Pair) => {
+  const t = r.get(p.hash);
+  return t?.key === keyOf(p) ? t : undefined;
+};
 
 /**
  * `Host` names the machine by its address rather than `localhost`. The guard lets only these two
@@ -192,9 +203,23 @@ export function createPortal(
         requestsSeen: (p, side, from, to) =>
           compare.backend.observer(p.hash)?.requestsBetween(side, from, to) ?? [],
         documentAfter: (p, side, t) => compare.backend.observer(p.hash)?.documentAfter(side, t),
+        tests: {
+          // The run of the pair's commits once it ended: an edit's proof changes with it.
+          key: (p) => {
+            const t = testsOfPair(compare.basetests, p);
+            return t ? `${t.phase}:${t.endedAt ?? ""}` : "";
+          },
+          proof: (p, files) => testsProof(files, testsOfPair(compare.basetests, p)),
+        },
       })
     : null;
+  // A run of the tests ended: what they say of each edit goes to the review (basetests/proof.ts).
+  if (compare && branchmaps) compare.basetests.on("change", (hash) => branchmaps.retest(hash));
   const maps = mapWrites(branchmaps);
+  const places = branchmaps
+    ? new Places({ placesOf: (p) => branchmaps.places(p), broadcast })
+    : null;
+  manager.on("removed", (hash) => places?.forget(hash));
   // The round: a new commit of the branch, the pair up on it (src/round/round.ts decides).
   followRounds(manager, {
     root: meta.root,
@@ -385,6 +410,7 @@ export function createPortal(
       storeOf: (p) => reviews.storeOf(p),
       look: (p) => reviews.look(p),
       written: (p) => maps.written(p.hash),
+      ...(branchmaps ? { unsee: (p: Pair) => branchmaps.unsee(p) } : {}),
       returnWork: async (p, o) => {
         const woke = wakeAs(p);
         const done = await reviews.returnWork(p, o);
@@ -394,6 +420,18 @@ export function createPortal(
         return agent ? { ...done, agent } : done;
       },
       wakeState: async (p) => wakeAs(p),
+      agentOf: (p) => {
+        const on =
+          [...sessions.values()].some((x) => x.branch === p.branch) || wakeAs(p) !== "none";
+        if (on) return { on, connect: [] };
+        // What this machine still lacks for an agent to show up; nothing lacks — how to install it at all.
+        const root = fileURLToPath(new URL("../..", import.meta.url));
+        const lacks = ADAPTERS.flatMap((a) => a.check?.(root) ?? []);
+        return {
+          on,
+          connect: lacks.length ? lacks : ADAPTERS.flatMap((a) => a.install?.(root) ?? []),
+        };
+      },
       hasChat: (p) => chatOf(sessions.values(), p.branch) !== null,
       openChat: async (p) => {
         const link = chatOf(sessions.values(), p.branch);
@@ -415,6 +453,7 @@ export function createPortal(
     ...summaryRoutes({ reviews }),
     ...pointRoutes(manager),
     ...branchmapRoutes(branchmaps, maps.written),
+    ...placesRoutes(meta.root, places && compare ? { places, proxies: compare.proxies } : null),
     ...compareRoutes(meta.root, compare),
     ...noiseRoutes(meta.root, (hash) => compare?.backend.observer(hash)?.noisyFields() ?? []),
     // /logs/:side/:name — full log of a step or a service

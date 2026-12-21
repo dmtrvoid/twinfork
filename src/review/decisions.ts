@@ -28,7 +28,7 @@ export interface HeldItem {
 export function entriesOf(items: readonly ReviewItem[]): Entry[] {
   return items.flatMap((i): Entry[] => {
     const s = i.subject;
-    if (s.kind === "file" || s.kind === "task") return [];
+    if (s.kind === "file" || s.kind === "task" || s.kind === "edit") return [];
     return [{ ...s, uid: i.id, ...(i.gone !== undefined ? { gone: true as const } : {}) }];
   });
 }
@@ -74,15 +74,16 @@ export interface DecisionUnit {
 /**
  * The one rule of «which decision is this item part of», for the count and for every list that says decisions (the merge
  * dialog). A member of a group with two or more held members — the group's; a step under an element the count holds —
- * its element's; any other item — its own.
+ * its element's; any other item — its own. `grouped` — false where the items are the branch's edits (`madeOfEdits`).
  */
 export function decisionOf(
   entries: readonly Entry[],
   held: { has(id: string): boolean },
+  grouped = true,
 ): (id: string) => DecisionUnit {
   const { groups, causes } = readingOf(entries);
   const unitOf = new Map<string, DecisionUnit>();
-  for (const g of groups) {
+  for (const g of grouped ? groups : []) {
     const members = g.members.filter((uid) => held.has(uid));
     if (members.length < 2) continue;
     const unit = { key: `group␟${g.key}`, group: { of: g, held: members.length } };
@@ -104,8 +105,9 @@ export function decisionOf(
 export function countDecisions(
   entries: readonly Entry[],
   held: ReadonlyMap<string, HeldItem>,
+  grouped = true,
 ): DecisionCount {
-  const unit = decisionOf(entries, held);
+  const unit = decisionOf(entries, held, grouped);
   const units = new Map<string, { accepted: boolean } & Omit<HeldItem, "accepted">>();
   for (const [id, h] of held) {
     const { key } = unit(id);

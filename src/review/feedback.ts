@@ -6,20 +6,26 @@
 // (the agent sees the answer was not taken). How an item reads is `describeSubject` (subject.ts); what is
 // particular to this file — its path, its title, the words of its sections — is `WriterSpec`, so
 // another file made of the same review (the imported tasks' `tasks.md`, `TASKS`) is another spec, not another writer.
+import { type EditIndex, editIndex, linesOf } from "../compare/edit-rows.js";
+import type { Entry } from "../compare/list.js";
+import { explainDetail } from "../compare/rework-words.js";
 import { shellQuote } from "../shell.js";
+import { EDIT_WORDS } from "../text/edit-words.js";
+import { EXPLAIN } from "../text/explain-words.js";
 import { counted } from "../text/labels.js";
 import { REPLY_COMMAND } from "../text/reply-command.js";
 import { QUIET, RECHECK, REFACTORING } from "../text/review-words.js";
 import { linesWord, UNSHOWN } from "../text/unshown-words.js";
 import { FEEDBACK_PATH, TASKS_PATH } from "../twinfork-files.js";
-import { CHECKED_NOTE } from "./by-eye.js";
+import { CHECKED_NOTE, isBlind } from "./by-eye.js";
+import { acceptedWords } from "./commit-words.js";
 import { fileWaitOf, rootsOf } from "./counting.js";
 import { code, indent } from "./markdown.js";
 import { LINE } from "./package.js";
 import { placeWords } from "./place-words.js";
 import { readiness } from "./readiness.js";
 import { partsOf } from "./signature.js";
-import { describeSubject, fileWaits, isTask } from "./subject.js";
+import { describeSubject, fileWaits, isEntry, isTask } from "./subject.js";
 import {
   acceptOf,
   conversationOf,
@@ -35,6 +41,7 @@ import {
   withdrawalsToSay,
 } from "./thread.js";
 import type {
+  EditSubject,
   FileSubject,
   Message,
   ObjectionState,
@@ -244,14 +251,31 @@ function groupRules(items: readonly ReviewItem[]): string[] {
   ];
 }
 
+/** A difference as the edit is told of it: of an element several edits made, its own lines, then what follows from several. */
+function madeBy(e: Entry, edit: EditSubject, index: EditIndex | null): Entry {
+  const made = linesOf(e, edit, index);
+  if (!made?.own.length) return e;
+  const shared = made.shared.length ? ` (${EXPLAIN.alsoShared(explainDetail(made.shared))})` : "";
+  const detail = `${explainDetail(made.own)}${shared}`;
+  // A page with another result keeps its own words: these lines are of this one's.
+  const on =
+    "on" in e ? e.on?.map((p) => (p.detail === e.detail ? { ...p, detail } : p)) : undefined;
+  return { ...e, detail, ...(on ? { on } : {}) } as Entry;
+}
+
 /**
  * An item to work on: header, facts, where to look, the open remark (and what came before), and,
  * under a Root cause, the open objections to its Effects.
  */
-function itemBlock(item: ReviewItem, ctx: FeedbackContext, changed: readonly string[]): string[] {
+function itemBlock(
+  item: ReviewItem,
+  ctx: FeedbackContext,
+  changed: readonly string[],
+  evidence: (edit: ReviewItem) => Entry[],
+): string[] {
   const scenario = (page: string) =>
     ctx.scenarioOf?.(item) ?? ctx.scenarios.find((sc) => sc.start === page)?.name;
-  const subject = describeSubject(item.subject, { scenario });
+  const subject = describeSubject(item.subject, { scenario, evidence: evidence(item) });
   const { remark, objections: open } = owed(item);
   // The package's «Task» answers a remark; a Root cause sent back for objections only has its own.
   const lines = remark
@@ -341,7 +365,9 @@ function whereToLook(
   changed: readonly string[],
 ): string[] {
   if (item.subject.kind === "file") return [code(item.subject.path)];
-  const named = text ? changed.filter((p) => namesFile(text, p, changed)) : [];
+  // An edit's lines are said above; only another file the comment names is news.
+  const own = item.subject.kind === "edit" ? item.subject.parts.map((p) => p.file) : [];
+  const named = text ? changed.filter((p) => !own.includes(p) && namesFile(text, p, changed)) : [];
   return [
     ...named.map((p) => `${code(p)} (${NAMED_IN_COMMENT})`),
     ...item.files.filter((p) => !named.includes(p)).map(code),
@@ -450,11 +476,12 @@ export function renderFeedback(
   out.push(`Base: ${short(ctx.base)} (merge-base with main). Branch: ${short(ctx.branch)}.`, "");
   if (spec.fromPerson) {
     // The head says how its numbers tie — the decisions are the screen's, the items below are the work.
-    const { accepted: done, total } = readiness(review).decisions;
+    const { decisions } = readiness(review);
+    const { total } = decisions;
     const work = redo.length + questions.length;
     if (total || work) {
       out.push(
-        `Twinfork counts decisions: ${done} of ${total} accepted. Below: the ${counted(work, "item", "items")} that need${work === 1 ? "s" : ""} work.`,
+        `Twinfork counts decisions: ${acceptedWords(decisions)}. Below: the ${counted(work, "item", "items")} that need${work === 1 ? "s" : ""} work.`,
         "",
       );
     }
@@ -522,22 +549,37 @@ export function renderFeedback(
 
   out.push("## How to work", ...spec.howTo, ...(items.some(objected) ? OBJECTIONS_HOW_TO : []), "");
 
-  const { same } = rootsOf(review.items, roundOf(review));
+  const roots = rootsOf(review.items, roundOf(review));
+  const { same } = roots;
+  const byId = new Map(review.items.map((i) => [i.id, i.subject]));
+  const index = editIndex(review.items, roundOf(review));
+  const evidence = ({ subject: edit }: ReviewItem): Entry[] =>
+    edit.kind !== "edit"
+      ? []
+      : [...edit.shown, ...(edit.answered ?? []).filter((a) => !a.unsure)].flatMap(({ uid }) => {
+          const s = byId.get(uid);
+          return s && isEntry(s) ? [madeBy(s, edit, index)] : [];
+        });
+  // In a review made of edits a change nobody saw is an item like any other: the person decides on it.
   const hidden = items
+    .filter((i) => !roots.byEdit && i.subject.kind === "file")
     .filter(isUnseenFile)
     .filter((i) => verdictOf(i) !== "accepted" && !owed(i).remark);
   const accepted = items.filter((i) => verdictOf(i) === "accepted" && !objected(i));
 
   out.push(...groupRules([...redo, ...questions]));
   if (redo.length) {
-    out.push(`## ${h.redo} (${redo.length})`, ...redo.flatMap((i) => itemBlock(i, ctx, changed)));
+    out.push(
+      `## ${h.redo} (${redo.length})`,
+      ...redo.flatMap((i) => itemBlock(i, ctx, changed, evidence)),
+    );
   }
   if (questions.length || branchQuestions.length) {
     out.push(
       `## ${h.questions} (${questions.length + branchQuestions.length})`,
       QUESTIONS_LEAD,
       "",
-      ...questions.flatMap((i) => itemBlock(i, ctx, changed)),
+      ...questions.flatMap((i) => itemBlock(i, ctx, changed, evidence)),
       ...branchQuestions.flatMap((n) => [
         `- (the whole branch) Question (round ${n.round}): ${indent(n.text)}`,
         "",
@@ -561,9 +603,13 @@ export function renderFeedback(
     // Places the screen could not prove, which the person tried on their own («I checked these N myself»).
     const byPerson = (i: ReviewItem) =>
       acceptOf(i)?.note === CHECKED_NOTE ? ` — ${CHECKED_NOTE}` : "";
+    const unseen = (i: ReviewItem) =>
+      i.subject.kind === "edit" && isBlind(i) ? ` — ${EDIT_WORDS.acceptedUnseen}` : "";
     out.push(
       `## ${h.accepted} (${accepted.length})`,
-      ...accepted.map((i) => `${describeSubject(i.subject).accepted}${byPerson(i)}${unchecked(i)}`),
+      ...accepted.map(
+        (i) => `${describeSubject(i.subject).accepted}${byPerson(i)}${unseen(i)}${unchecked(i)}`,
+      ),
       "",
     );
   }

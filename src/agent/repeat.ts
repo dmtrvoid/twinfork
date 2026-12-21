@@ -5,6 +5,7 @@
 // not touched: this runs in the message of the ghost, and a step's own message waits for nothing of it.
 import type { AgentMessage } from "../compare/protocol.js";
 import { focusedElement, focusMove, pointerMove } from "./dom.js";
+import { dragging } from "./drag.js";
 import { heldFocus, hold, standing } from "./stand-in.js";
 
 export interface RepeatHost {
@@ -19,16 +20,31 @@ export class Repeat {
   private hovered: Element | null = null;
   private focused: Element | null = null;
   private settled = true;
+  /** Where the pointer went while a drag is made here: the drag has the pointer, it goes there after. */
+  private after: { to: Element | null; point: { x: number; y: number } } | null = null;
 
   constructor(private host: RepeatHost) {}
 
   /** The pointer is over `to` here at this point of the viewport; null — it is not on the page. */
   pointer(to: Element | null, point = { x: 0, y: 0 }) {
+    const drag = dragging();
+    if (drag) {
+      const waits = this.after !== null;
+      this.after = { to, point };
+      if (!waits) void drag.catch(() => {}).then(() => this.afterDrag());
+      return;
+    }
     if (to === this.hovered) return;
     const from = this.hovered?.isConnected ? this.hovered : null;
     this.hovered = to;
     pointerMove(from, to, point);
     this.moved();
+  }
+
+  private afterDrag() {
+    const last = this.after;
+    this.after = null;
+    if (last) this.pointer(last.to?.isConnected ? last.to : null, last.point);
   }
 
   /** The focus is on `to` here; null — on nothing the leading version has. */

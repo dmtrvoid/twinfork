@@ -9,6 +9,7 @@ import type { PgInstance } from "../db/types.js";
 import { type DatabaseStep, otherDatabases, otherDatabaseWords } from "../detect/other-db.js";
 import { fsProject } from "../detect/types.js";
 import { buildEnv, databaseService, dotenvsOutside, type SideRuntime } from "../env.js";
+import { fileEventsSettled } from "../fs-settled.js";
 import { addWorktree, git, OWN_LOCK, orphanedWorktree } from "../git/index.js";
 import {
   groupAlive,
@@ -40,6 +41,8 @@ import { notePoint } from "./points.js";
 import type { StepExecutor, StepIO } from "./sequence.js";
 
 const HEALTH_TIMEOUT_MS = 180_000;
+/** A wait for the disk's file events shorter than this is not worth a line in the journal. */
+const SETTLE_NOTE_MS = 1_000;
 /** A service that has answered HTTP 5xx this long is told about, not waited for in silence. */
 const HEALTH_NOTE_AFTER_MS = 30_000;
 /**
@@ -381,6 +384,14 @@ export function versionSteps(ctx: VersionContext): StepExecutor {
         return "done";
       case "start": {
         await stopServices(pair, side);
+        // What install, migrate and seed wrote must not reach the services' watchers as edits (src/fs-settled.ts).
+        const settled = await fileEventsSettled(dirname(st.dir), { signal: io.signal });
+        if (settled.kind !== "not-needed" && settled.ms >= SETTLE_NOTE_MS)
+          io.log(
+            settled.kind === "settled"
+              ? `waited ${Math.round(settled.ms / 1000)} s for macOS to hand out the file events of the install`
+              : `macOS had not handed out the file events of the install in ${Math.round(settled.ms / 1000)} s: a service in watch mode may restart once or more`,
+          );
         const lines: string[] = [];
         st.absent = [];
         for (const [name, svc] of Object.entries(config.services)) {

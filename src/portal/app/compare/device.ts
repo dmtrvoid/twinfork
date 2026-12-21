@@ -21,7 +21,7 @@ let touched = false;
 let loaded = false;
 const store = createStore<DeviceChoice>(DEFAULT_DEVICE);
 const readyStore = createStore({ done: false });
-/** The project's choice has come from the keeper (or it could not be asked): the hint waits for it. */
+/** The project's choice has come from the keeper (or it could not be asked): the automatic phone waits for it. */
 export const useDeviceReady = (): boolean =>
   useSyncExternalStore(readyStore.subscribe, () => readyStore.get().done);
 /** The project's choice, asked of the keeper at the first use; a choice made before it came is the person's, and stays. */
@@ -45,8 +45,8 @@ export const deviceChoice = {
   set(patch: Partial<DeviceChoice>) {
     get();
     touched = true;
-    // Any choice of the person — a model, desktop, the hint turned down — ends the hint.
-    store.set({ ...patch, asked: true });
+    // Any choice — a model, desktop, the line closed — is made: nothing chooses over it, and Twinfork's own line goes.
+    store.set({ auto: false, ...patch, asked: true });
     keeper.setDevice(store.get()).catch(() => {});
   },
 };
@@ -127,6 +127,16 @@ export function screenOf(c: DeviceChoice): DeviceScreen | null {
 }
 
 export const useDeviceScreen = (): DeviceScreen | null => screenOf(useDeviceChoice());
+
+/** A custom size no wider or no taller than this is a phone's. */
+const PHONE_MAX = 500;
+
+/** The screen is touched, not pointed at: a phone, a tablet, a custom size of a phone. */
+export const isTouchScreen = (s: DeviceScreen | null): boolean =>
+  s !== null &&
+  (s.kind === "phone" ||
+    s.kind === "tablet" ||
+    (s.kind === "custom" && Math.min(s.w, s.h) <= PHONE_MAX));
 
 /** The size the site sees: the screen under the status bar. */
 export const viewportOf = (s: Pick<DeviceScreen, "w" | "h" | "bar">) => ({

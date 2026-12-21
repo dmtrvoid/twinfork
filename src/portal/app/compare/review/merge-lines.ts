@@ -2,6 +2,7 @@
 // (a group of changes is one, a step goes with its element: review/decisions.ts), so the list folds the same way, by the
 // same rule (`decisionOf`), or «5 decisions not made» stands over eleven lines.
 import { groupTitle } from "../../../../compare/groups.js";
+import { madeOfEdits } from "../../../../review/counting.js";
 import { decisionOf, entriesOf } from "../../../../review/decisions.js";
 import type { ReviewItem } from "../../../../review/types.js";
 
@@ -24,7 +25,7 @@ export function mergeLines(
   held: { has(id: string): boolean },
 ): { open: MergeLine[]; recheck: MergeLine[] } {
   const entries = entriesOf(items);
-  const unit = decisionOf(entries, held);
+  const unit = decisionOf(entries, held, !madeOfEdits(items));
   const opened = new Map<string, MergeLine>();
   const rechecked = new Map<string, MergeLine>();
   const add = (id: string, into: Map<string, MergeLine>) => {

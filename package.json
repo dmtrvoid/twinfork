@@ -1,6 +1,6 @@
 {
   "name": "twinfork",
-  "version": "0.1.0-beta.3",
+  "version": "0.1.0-beta.4",
   "description": "Local acceptance tool for AI-agent branches: base and branch side by side, element-level review.",
   "type": "module",
   "license": "PolyForm-Noncommercial-1.0.0",

@@ -7,11 +7,22 @@
 // signed in where the form is, but only a form that reads as a sign-in by itself (`LoginForm.signIn`): off the
 // login page a change-password or a sign-up form must not get the test user. On the login page a form of a password alone
 // is the sign-in of a one-owner app (PostOwl): the password goes in, the user is not asked for.
+// An app that shows a guest its pages never leads to its form: the agent opens the login page itself, once per tab and run, and
+// comes back to the page it left. Not where this version is signed in already — in this tab (`state`) or in another one of the
+// same browser (`LoginEnv.session`).
 // Once the session has stayed signed in, the login page is the person's: a logout lands there
 // and must stay there, otherwise the form would sign straight back in. That is of one run of the
 // pair (`AgentConfig.run`): a new pair of the same branch in the same tab signs in again.
 import { AGENT_LOGIN_PATH, type AgentConfig, type LoginState } from "../compare/protocol.js";
-import { LOGIN_BLOCKED_MAX, LOGIN_BOUNCE_MS, LOGIN_RETRY_MS, LOGIN_TRIES } from "../text/rules.js";
+import {
+  LOGIN_BLOCKED_MAX,
+  LOGIN_BOUNCE_MS,
+  LOGIN_FORM_MS,
+  LOGIN_RETRY_MS,
+  LOGIN_TRIES,
+  PAGE_LOAD_MAX_MS,
+} from "../text/rules.js";
+import { browserMark } from "./cookies.js";
 import { here, setFieldValue as setValue, isVisible as visible } from "./dom.js";
 import { submitForm } from "./own-dom.js";
 
@@ -43,8 +54,12 @@ export interface LoginEnv {
     set(key: string, value: string): void;
     remove(key: string): void;
   };
+  /** «This browser is signed in to this version», told to its other tabs; it lives as long as the browser's session does. */
+  session: { get(key: string): boolean; set(key: string, on: boolean): void };
   /** location.pathname */
   pathname(): string;
+  /** location.hash */
+  hash(): string;
   /** pathname + search */
   where(): string;
   /** The visible login form, or null while no password field is rendered. */
@@ -52,10 +67,12 @@ export interface LoginEnv {
   /** The test user's password from the proxy; null — the proxy has none or refused. */
   password(): PromiseLike<string | null>;
   assign(url: string): void;
+  /** To a page of the app the way its own links go: what it keeps in memory stays (`Navigation.go`). */
+  go(path: string): void;
 }
 
 /** The real thing: Date, sessionStorage, location and the document's form. */
-export function pageEnv(): LoginEnv {
+export function pageEnv(go: (path: string) => void = (path) => location.assign(path)): LoginEnv {
   return {
     now: () => Date.now(),
     storage: {
@@ -63,8 +80,11 @@ export function pageEnv(): LoginEnv {
       set: (k, v) => sessionStorage.setItem(k, v),
       remove: (k) => sessionStorage.removeItem(k),
     },
+    session: browserMark,
     pathname: () => location.pathname,
+    hash: () => location.hash,
     where: here,
+    go,
     assign: (url) => location.assign(url),
     async password() {
       const res = await (nativeFetch ?? fetch)(AGENT_LOGIN_PATH, {
@@ -137,6 +157,16 @@ function postsItself(e: Event): boolean {
   return method === "post";
 }
 
+/** The page at `pathname` + `hash` is the sign-in page of the config. A hash router's (`/#/login`) is in the fragment, its query there too. */
+export function isLoginPage(login: { path: string }, pathname: string, hash: string): boolean {
+  const [path = "", route] = login.path.split("#");
+  if (bare(pathname) !== bare(path || "/")) return false;
+  return route === undefined || bare(hash.slice(1).split("?")[0] ?? "") === bare(route);
+}
+
+/** An address without what changes nothing in it: a slash at its end, an empty fragment (`/#/` is `/`). */
+const bare = (address: string) => address.replace(/#\/?$/, "").replace(/(.)\/$/, "$1");
+
 export class AutoLogin {
   state: LoginState = "none";
   private key: string;
@@ -151,10 +181,15 @@ export class AutoLogin {
   private asking = false;
   /** The proxy would not give the password (or did not answer): said out loud, not retried. */
   private refused = false;
+  /** Since when this document waits for the login page it asked for: nothing on it is the answer. 0 — it did not ask. */
+  private leaving = 0;
+  /** Since when the visited login page stands without its form. */
+  private formless = 0;
 
   constructor(
     private cfg: AgentConfig,
-    private report: (s: LoginState) => void,
+    /** `at` — with «ok»: when the page it led to began (`check`); `visit` — with «trying»: this page is left for the sign-in. */
+    private report: (s: LoginState, at?: number, visit?: boolean) => void,
     private env: LoginEnv = pageEnv(),
   ) {
     // Of this run of the pair: a new pair of the same branch in the same tab is not handed over.
@@ -174,10 +209,32 @@ export class AutoLogin {
     if (!this.cfg.login) return;
     const was = this.env.storage.get(`${this.key}_state`);
     if (this.onLoginPage()) {
+      // The agent's own visit: the sign-in goes on from the page it left.
+      if (was === "trying" && this.back !== null) {
+        this.state = "trying";
+        return;
+      }
       this.env.storage.remove(`${this.key}_state`);
       return;
     }
+    // Not signed in after its tries: so on every page until a retry.
+    if (was === "guest" || was === "failed") {
+      this.state = "guest";
+      this.keep("guest");
+      return;
+    }
+    // Signed in by another tab of this browser: this one finds the session there.
+    if (was === null && this.env.session.get(this.key)) {
+      this.state = "ok";
+      this.keep("ok");
+      return;
+    }
     if (was !== "trying" && was !== "ok") return;
+    // The server took the visit off the login page before any form was sent: nobody signed in here.
+    if (was === "trying" && this.back !== null && !this.tries) {
+      this.keep("none");
+      return;
+    }
     if (was === "trying") this.leftAt = this.env.now();
     // Said by the first snapshot (Page reads `state`): a report now would come before the hello.
     this.state = "ok";
@@ -202,6 +259,20 @@ export class AutoLogin {
     else this.env.storage.remove(`${this.key}_own`);
   }
 
+  /** The address the agent left for the login page, to come back to; null — it is on no visit. */
+  private get back(): string | null {
+    return this.env.storage.get(`${this.key}_back`);
+  }
+  private set back(address: string | null) {
+    if (address === null) this.env.storage.remove(`${this.key}_back`);
+    else this.env.storage.set(`${this.key}_back`, address);
+  }
+
+  /** The agent went to the login page by itself in this tab: it does so once. */
+  private get visited(): boolean {
+    return this.env.storage.get(`${this.key}_visited`) === "1";
+  }
+
   private get tries(): number {
     return Number(this.env.storage.get(this.key) ?? "0");
   }
@@ -211,14 +282,35 @@ export class AutoLogin {
 
   private onLoginPage(): boolean {
     const login = this.cfg.login;
-    return login !== null && this.env.pathname() === login.path;
+    return login !== null && isLoginPage(login, this.env.pathname(), this.env.hash());
   }
 
-  private set(s: LoginState) {
+  private address(): string {
+    return this.env.where() + this.env.hash();
+  }
+
+  /** To the login page, the address here kept for the way back. */
+  private visit(login: { path: string }) {
+    const here = this.address();
+    this.back = here;
+    this.leaving = this.env.now();
+    this.env.assign(`${login.path}?next=${encodeURIComponent(here)}`);
+  }
+
+  /** The visit is over: to the page it began on, unless the app led there itself. */
+  private comeBack() {
+    const to = this.back;
+    if (to === null) return;
+    this.back = null;
+    if (bare(to) !== bare(this.address())) this.env.go(to);
+  }
+
+  private set(s: LoginState, at?: number, visit = false) {
     if (this.state === s) return;
     this.state = s;
     this.keep(s);
-    this.report(s);
+    if (s !== "trying") this.env.session.set(this.key, s === "ok");
+    this.report(s, at, visit);
   }
 
   /** The state for the tab's next document (`resume`). */
@@ -233,8 +325,11 @@ export class AutoLogin {
     this.check();
   }
 
-  /** Called on navigation, after DOM changes and once a second. */
-  check() {
+  /**
+   * Called on navigation, after DOM changes and once a second. `since` — what could have taken the form away: when the address
+   * changed, else when the page's last request was answered. By now the page after it may have asked for its data already.
+   */
+  check(since = 0) {
     const login = this.cfg.login;
     if (!login) return;
     if (!this.ready) {
@@ -242,10 +337,24 @@ export class AutoLogin {
       return;
     }
     const form = this.formHere();
-    if (!this.onLoginPage() && !form) {
-      if (this.state === "trying") {
-        this.leftAt = this.env.now();
-        this.set("ok");
+    const onLoginPage = this.onLoginPage();
+    if (onLoginPage) this.leaving = 0;
+    if (!onLoginPage && !form) {
+      if (this.leaving) {
+        if (this.env.now() - this.leaving >= PAGE_LOAD_MAX_MS) this.set("failed");
+      } else if (this.state === "trying" && this.back !== null && !this.tries) {
+        // The app took the visit off its login page, no form sent: nobody signed in here.
+        this.set("none");
+        this.comeBack();
+      } else if (this.state === "trying") {
+        const now = this.env.now();
+        this.leftAt = now;
+        // Nothing the form waited for came since its submit: it went by itself, now.
+        this.set("ok", since >= this.lastTry ? since : now);
+        this.comeBack();
+      } else if (this.back !== null && this.state !== "failed") {
+        // The sign-in ended its document: this is the page after it.
+        this.comeBack();
       } else if (
         this.state === "ok" &&
         this.leftAt &&
@@ -256,13 +365,28 @@ export class AutoLogin {
         this.leftAt = 0;
         this.handedOver = true;
       } else if (this.state === "failed") {
-        this.set("none"); // a public page: being stuck on the login form is over
+        this.back = null;
+        this.set("guest"); // a public page: being stuck on the login form is over, and nobody is signed in
+      } else if (this.state === "none" && !this.visited && !this.handedOver) {
+        this.env.storage.set(`${this.key}_visited`, "1");
+        this.set("trying", undefined, true);
+        this.visit(login);
       }
       return;
     }
-    if (!form) return; // the form has not rendered yet
+    if (!form) {
+      // Not rendered yet. A visited page that never draws one is no login page.
+      this.formless ||= this.env.now();
+      // The app draws its login page without a form to the user signed in: a document opened here says so too.
+      if (this.state === "none" && this.env.session.get(this.key)) this.set("ok");
+      else if (this.back !== null && this.env.now() - this.formless >= LOGIN_FORM_MS)
+        this.set("failed");
+      return;
+    }
+    this.formless = 0;
     if (this.handedOver) {
       this.set("none");
+      this.env.session.set(this.key, false);
       return;
     }
     if (this.env.now() - this.lastTry < LOGIN_RETRY_MS) return;
@@ -319,6 +443,26 @@ export class AutoLogin {
     this.env.password().then(done, () => done(null));
   }
 
+  /**
+   * The portal takes the page to `path`. A form there is no bounce of a session the app refused — it was asked for —: it
+   * spends none of the tries, and no submit of the sign-in before is waited for. Signed in a moment ago, a version led to the
+   * sign-in page the branch changed stood there for a while, compared, and was taken away from what was found.
+   */
+  led(path: string) {
+    const login = this.cfg.login;
+    if (!login || this.state !== "ok") return;
+    const [address = "", hash = ""] = path.split("#");
+    if (isLoginPage(login, address.split("?")[0] ?? "", hash && `#${hash}`)) {
+      this.tries = 0;
+      this.lastTry = 0;
+    }
+  }
+
+  /** The app's storage goes (`forgetStorage`), the session in it too: the next document signs in anew. */
+  forget() {
+    this.env.session.set(this.key, false);
+  }
+
   retry() {
     this.tries = 0;
     this.password = null;
@@ -328,7 +472,8 @@ export class AutoLogin {
     this.keep("none");
     const login = this.cfg.login;
     if (!login) return;
+    this.formless = 0;
     if (this.onLoginPage() || this.formHere()) this.check();
-    else this.env.assign(`${login.path}?next=${encodeURIComponent(this.env.where())}`);
+    else this.visit(login);
   }
 }

@@ -3,44 +3,12 @@
 // all ask this file whether a record of the review is an item to accept; none of them keeps a condition of its own.
 // Which of them a round checks by opening their page («to recheck») is here too.
 // A leaf: types and the leaf review/judges.ts only, so the list (src/compare/list.ts) can use it to tell a line of state from an item.
+import { isCriticalTest } from "../basetests/types.js";
+import { doneInOne, stepCauses } from "../compare/step-cause.js";
+import { entriesOf } from "./decisions.js";
 import { judgedFile } from "./judges.js";
+import { COUNTING, FAMILY, type SubjectFamily } from "./kinds.js";
 import type { FileSubject, ReviewItem, Subject } from "./types.js";
-
-/**
- * How each kind of record stands with the count: an `item` is to be accepted (and held by the merge), a `line`
- * is only said («not mirrored», «not compared»: seen, nothing to accept — no number, no J / K, no «Accept»; what holds
- * on a page compared in part is the file of the branch on it, `fileWait`), a `file` counts by the place of the branch map
- * it is in (`FILE_WAITS`). A `Record` keyed by the kinds of
- * `Subject`: a new kind that has no answer is a compile error here, not a condition in a screen.
- */
-export const COUNTING: Record<Subject["kind"], "item" | "line" | "file"> = {
-  changed: "item",
-  added: "item",
-  removed: "item",
-  moved: "item",
-  resized: "item",
-  shifted: "item",
-  reworked: "item",
-  diverged: "item",
-  unrepeated: "line",
-  uncompared: "line",
-  "api-shape": "item",
-  "api-status": "item",
-  "api-headers": "item",
-  slower: "item",
-  queries: "item",
-  writes: "item",
-  schema: "item",
-  // A test of base that fails on the branch's code holds the merge like any item.
-  test: "item",
-  "new-page": "item",
-  rewritten: "item",
-  data: "item",
-  file: "file",
-  task: "item",
-  // An agent's scenario that gave no change holds the merge like an item nobody looked at.
-  "no-change": "item",
-};
 
 /**
  * Which places of the branch map leave a file for the person to decide on. A seen file and a backend
@@ -178,52 +146,8 @@ export const partPagesOf = (at: FilePlace): string[] => at.inPart ?? [];
  * new or rewritten, a data root — the list sends them to the keeper when they are live in a round that has not seen
  * them yet — and a task, whose link is made anew each round. Such an item accepted in an earlier round and not seen
  * in this one is «to recheck». A file, an API or database finding and the schema are not checked by opening a page;
- * a line of state is no item. A `Record`, so a new kind has to say.
+ * a line of state is no item.
  */
-
-export type SubjectFamily =
-  | "element"
-  | "file"
-  | "backend"
-  | "schema"
-  | "tests"
-  | "page"
-  | "data"
-  | "note"
-  | "task"
-  | "scenario";
-
-/**
- * Every kind of subject (an entry, a file, a task) in its family. A `Record` keyed by the kinds of
- * `Subject`: a new kind that has no family is a compile error here, not a string compared in a screen.
- */
-export const FAMILY: Record<Subject["kind"], SubjectFamily> = {
-  changed: "element",
-  added: "element",
-  removed: "element",
-  moved: "element",
-  resized: "element",
-  shifted: "element",
-  reworked: "element",
-  diverged: "note",
-  unrepeated: "note",
-  uncompared: "note",
-  "api-shape": "backend",
-  "api-status": "backend",
-  "api-headers": "backend",
-  slower: "backend",
-  queries: "backend",
-  writes: "backend",
-  schema: "schema",
-  test: "tests",
-  "new-page": "page",
-  rewritten: "page",
-  data: "data",
-  file: "file",
-  task: "task",
-  "no-change": "scenario",
-};
-
 const SEEN_FAMILIES: readonly SubjectFamily[] = ["element", "page", "data", "task"];
 
 export const seenOnPage = (kind: Subject["kind"]): boolean => SEEN_FAMILIES.includes(FAMILY[kind]);
@@ -238,45 +162,154 @@ export const isLeft = (s: Subject): boolean => "left" in s && s.left === true;
 export const leftWithoutVerdict = (item: ReviewItem): boolean =>
   isLeft(item.subject) && !item.thread.length;
 
-/** A record that is only said on the screen, not an item (a line of state). */
-export const isLineKind = (kind: Subject["kind"]): boolean => COUNTING[kind] === "line";
+/** Where a difference of the screen stands in a review made of edits (`placeOf`). */
+export type Placed =
+  /** It comes from an edit: decided with it. */
+  | "evidence"
+  /** The keeper has not looked yet which edit it comes from: a moment after it was found. */
+  | "waiting"
+  /** No edit explains it and it changes by itself — a clock, a random number: no difference of the branch. */
+  | "itself"
+  /**
+   * It follows a value no edit explains, or is a step done in one version only for want of an element the other version lacks:
+   * told and decided with that value, with that element's item.
+   */
+  | "under"
+  /** No edit explains it, and nothing says why it differs: an item of its own, never hidden. */
+  | "loose"
+  /** A test of base on the branch's code: said with the branch's tests, asks for a decision only when critical. */
+  | "test"
+  /** No difference made by an edit: a step of the person's, a task, an edit itself. */
+  | "own";
+
+/** A value that is another one each time, whichever version is asked. */
+export const changesByItself = (s: Subject): boolean =>
+  s.kind === "data" &&
+  (s.root.verdict === "noise" || s.root.itself === true || s.root.markable?.random === true);
+
+export function placeOf(
+  item: ReviewItem,
+  roots: Pick<Roots, "ids" | "itself" | "values" | "steps">,
+): Placed {
+  const s = item.subject;
+  if (roots.steps.has(item.id)) return "under";
+  const family = FAMILY[s.kind];
+  if (s.kind === "test") return "test";
+  if (!DIFFERENCES.has(family)) return "own";
+  // What a step of the person's led to, done in one version only, is that step's, however it looks.
+  if ("afterStep" in s && s.afterStep !== undefined) return "own";
+  if (item.edits?.some((e) => roots.ids.has(e))) return "evidence";
+  // Not looked at, or tied in an earlier round to edits that are no more.
+  if (item.edits?.length !== 0) return "waiting";
+  const root = "under" in s ? s.under : undefined;
+  if (changesByItself(s) || (root && roots.itself.has(root))) return "itself";
+  if (root && roots.values.has(root)) return "under";
+  // Whether it is another one each time is being asked of base now.
+  return s.kind === "data" && s.root.judging ? "waiting" : "loose";
+}
+
+/** The families whose items are differences an edit makes. A scenario that gave none is said in the edit's card. */
+const DIFFERENCES: ReadonlySet<SubjectFamily> = new Set([
+  "element",
+  "backend",
+  "schema",
+  "page",
+  "data",
+  "scenario",
+]);
+
+/** A record of the screen that an edit may explain: until the keeper has said which, it is no item (`placeOf` — «waiting»). */
+export const isDifference = (s: { kind: Subject["kind"]; afterStep?: string }): boolean =>
+  DIFFERENCES.has(FAMILY[s.kind]) && s.afterStep === undefined;
+
+/** The person's last word on the item is a comment: it is owed an answer, or a look at the answer. */
+const commented = (item: ReviewItem): boolean => {
+  const said = item.thread.filter(
+    (m) =>
+      m.from === "person" &&
+      (m.type === "remark" || ((m.type === "accept" || m.type === "unaccept") && !m.part)),
+  );
+  return said.at(-1)?.type === "remark";
+};
 
 /**
- * Whether a record of the review is an item to accept. `roots` — the ids of the data roots of the review: an
- * element under one is accepted with the root while the root is there; without `roots` it never counts
- * alone. `rootFiles` — the files the roots seen this round have their Root cause in (`rootsOf`): such a file is
- * judged through its root (the branch map says so too — branchmap/link.ts puts the
- * root's file under «seen» — but only once it is computed again, a beat after the root came: «0 of 2» for a moment),
- * unless it is on a page compared in part (`fileWaitOf`).
- * A file that left the diff (`gone`) keeps its conversation but is no more a thing to accept.
+ * Whether a record of the review is an item to accept. `roots` — what the review's other items say of this one (`rootsOf`).
+ * In a review made of edits (`roots.byEdit`) the items are the edits: a difference that comes from one is decided with it, a
+ * file of the branch holds nothing — its lines are in the edits. Else an element under a data root is accepted with the root
+ * while the root is there (without `roots` it never counts alone), and a file whose Root cause a root seen this round has
+ * (`roots.files`) is judged through it, unless it is on a page compared in part (`fileWaitOf`).
+ * A file that left the diff (`gone`) keeps its conversation but is no more a thing to accept; an edit that left it is one
+ * only while the person's comment on it is not settled.
  */
-export function countsItem(
-  item: ReviewItem,
-  roots?: ReadonlySet<string>,
-  rootFiles?: ReadonlySet<string>,
-): boolean {
+export function countsItem(item: ReviewItem, roots?: Roots): boolean {
   const s = item.subject;
   const how = COUNTING[s.kind];
   if (how === "line") return false;
-  if ("under" in s && s.under && (!roots || roots.has(s.under))) return false;
+  // A comment is owed an answer whatever became of the edit: gone, or left with nothing that changes the app.
+  if (s.kind === "edit") return commented(item) || (s.tier !== "basket" && item.gone === undefined);
+  if (roots?.byEdit) {
+    // A file holds nothing but the person's own comment on it.
+    if (s.kind === "file") return item.gone === undefined && commented(item);
+    const place = placeOf(item, roots);
+    if (place === "test") return isCriticalTest(s);
+    // A scenario that gave no change is said by the edit it was written for, else among the scenarios.
+    return place === "own" || (place === "loose" && s.kind !== "no-change");
+  }
+  if ("under" in s && s.under && (!roots || roots.ids.has(s.under))) return false;
   if (s.kind !== "file") return how === "item";
-  return item.gone === undefined && fileWaitOf(s, s.path, rootFiles) !== null;
+  return item.gone === undefined && fileWaitOf(s, s.path, roots?.files) !== null;
 }
 
 /** A list entry the review has no record of yet (no thread, no roots) — does the count hold it? The chips before a review. */
 export const countsEntry = (e: Subject & { uid: string }): boolean =>
   countsItem({ id: e.uid, subject: e, files: [], seenIn: 0, thread: [] });
 
+/** What the items of a review say of each other, for `countsItem` (`rootsOf`). */
+export interface Roots {
+  /** The items others are decided with: the edits still in the branch, the data roots. */
+  ids: Set<string>;
+  /** The files judged through an item. */
+  files: Set<string>;
+  /** Nothing on the screen differs. */
+  same: boolean;
+  /** The review is made of the branch's edits. False — one of a time before them, or git could not say the diff. */
+  byEdit: boolean;
+  /** The data roots no edit explains whose value changes by itself. */
+  itself: Set<string>;
+  /** All the data roots. */
+  values: Set<string>;
+  /** The steps done in one version only that stand under a difference (`stepCauses`). */
+  steps: Set<string>;
+}
+
+/** The items of the review are the edits of the branch: no difference is grouped with another there, an edit is the group. */
+export const madeOfEdits = (items: readonly ReviewItem[]): boolean =>
+  items.some((i) => i.subject.kind === "edit" || i.edits !== undefined);
+
 /**
- * The data roots of the review for `countsItem`: their ids, and the files judged through an item — those of the roots seen
+ * The roots of the review for `countsItem`: the edits and data roots others stand under, and the files judged through an
+ * item — those of the data roots seen
  * in `round` and not gone (a root last seen in an earlier round says nothing of its file now — it may have changed again
  * since), and the client files that adapted to a new shape of an answer whose `api-shape` item is
  * in the review and not gone (`FileSubject.adapts`): the two halves of one edit, accepted as one.
  */
-export function rootsOf(
-  items: readonly ReviewItem[],
-  round: number,
-): { ids: Set<string>; files: Set<string>; same: boolean } {
+export function rootsOf(items: readonly ReviewItem[], round: number): Roots {
+  const known = read.get(items) ?? new Map<number, Roots>();
+  const roots = known.get(round) ?? readRoots(items, round);
+  known.set(round, roots);
+  read.set(items, known);
+  return roots;
+}
+
+/** Asked by every reader of the count, of one review's items many times over. */
+const read = new WeakMap<readonly ReviewItem[], Map<number, Roots>>();
+
+function readRoots(items: readonly ReviewItem[], round: number): Roots {
+  const byEdit = madeOfEdits(items);
+  const itself = new Set(
+    items.flatMap((i) => (i.edits?.length === 0 && changesByItself(i.subject) ? [i.id] : [])),
+  );
+  const values = new Set(items.flatMap((i) => (i.subject.kind === "data" ? [i.id] : [])));
   const ids = new Set<string>();
   const files = new Set<string>();
   const shapes = new Set<string>();
@@ -285,8 +318,9 @@ export function rootsOf(
   for (const i of items) {
     if (i.gone === undefined && SCREEN_FAMILIES.includes(FAMILY[i.subject.kind])) same = false;
     if (i.subject.kind === "api-shape" && i.gone === undefined) shapes.add(i.id);
+    if (i.subject.kind === "edit" && i.gone === undefined) ids.add(i.id);
     if (i.subject.kind !== "data") continue;
-    ids.add(i.id);
+    if (!byEdit) ids.add(i.id);
     // A record not as the list makes it (a hand-written review, a test's stand-in) may have no root: no file then.
     // A root whose verdict only guesses its place (`unknown`, `noise`) judges no file.
     const file = i.subject.root ? judgedFile(i.subject.root) : null;
@@ -297,8 +331,24 @@ export function rootsOf(
       files.add(i.subject.path);
     }
   }
-  return { ids, files, same };
+  return { ids, files, same, byEdit, itself, values, steps: byEdit ? stepsIn(items) : new Set() };
 }
+
+const stepsIn = (items: readonly ReviewItem[]): Set<string> => {
+  const entries = entriesOf(items);
+  return new Set(entries.some(doneInOne) ? stepCauses(entries).keys() : []);
+};
+
+/** The differences nobody has placed yet (`placeOf` — «waiting»): not counted, and the review is not done while one is there. */
+export const waitingIn = (items: readonly ReviewItem[], roots: Roots): ReviewItem[] =>
+  roots.byEdit
+    ? items.filter(
+        (i) =>
+          i.gone === undefined &&
+          COUNTING[i.subject.kind] === "item" &&
+          placeOf(i, roots) === "waiting",
+      )
+    : [];
 
 /** The families whose items are a difference on the screen. */
 const SCREEN_FAMILIES: readonly SubjectFamily[] = ["element", "page", "data"];

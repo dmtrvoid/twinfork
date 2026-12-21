@@ -2,6 +2,7 @@
 // (a browser bundle) needs too — whether an address fits a template, and the addresses a template
 // has among the pages visited and the links on screen.
 import { ownAddress, pathname } from "../text/address.js";
+import { escapeRe } from "../text/regex.js";
 import type { MapFile } from "./types.js";
 
 /** The address matches the template: `/projects/abc` ~ `/projects/:id`. */
@@ -9,8 +10,21 @@ export function matches(template: string, address: string): boolean {
   return paramsOf(template, address) !== null;
 }
 
-const segsOf = (t: string) => t.split("/").filter(Boolean);
+/** A parameter as code writes it: `[id]`, `[...rest]`, `{id}`, `<id>` — `:id`, `:rest*`. */
+const step = (seg: string) =>
+  !/^[[{<]/.test(seg)
+    ? seg
+    : seg
+        .replace(
+          /^\[{1,2}(\.\.\.)?([^\]]+)\]{1,2}/,
+          (_, rest, name) => `:${name}${rest ? "*" : ""}`,
+        )
+        .replace(/^(?:\{([^}]+)\}|<([^>]+)>)/, (_, a, b) => `:${a ?? b}`);
+const segsOf = (t: string) => t.split("/").filter(Boolean).map(step);
 const literal = (seg: string) => !seg.startsWith(":") && !seg.includes("*");
+/** How close a template is: a literal step before a param, a param before «the rest» — the smaller, the closer. */
+const rankOf = (t: readonly string[]) =>
+  t.map((seg) => (literal(seg) ? "0" : seg.includes("*") ? "2" : "1")).join("");
 
 /**
  * The route of `templates` that serves `address`: of those it fits, the one with a
@@ -19,7 +33,7 @@ const literal = (seg: string) => !seg.startsWith(":") && !seg.includes("*");
  * Null — none serves it.
  */
 export function routeOf(templates: readonly string[], address: string): string | null {
-  const a = segsOf(pathname(address));
+  const a = stepsOf(address);
   const named = (t: string[], i: number) =>
     templates.some((o) => {
       const s = segsOf(o);
@@ -29,30 +43,76 @@ export function routeOf(templates: readonly string[], address: string): string |
     .filter((t) => matches(t, address))
     .map(segsOf)
     .filter((t) => t.every((seg, i) => literal(seg) || seg.includes("*") || !named(t, i)));
-  const rank = (t: string[]) =>
-    t.map((seg) => (literal(seg) ? "0" : seg.includes("*") ? "2" : "1")).join("");
-  const best = fit.sort((x, y) => (rank(x) < rank(y) ? -1 : rank(x) > rank(y) ? 1 : 0))[0];
+  const best = fit.sort((x, y) => (rankOf(x) < rankOf(y) ? -1 : rankOf(x) > rankOf(y) ? 1 : 0))[0];
   return best ? `/${best.join("/")}` : null;
+}
+
+/** An address's steps, as it is: what stands in brackets there is a value. */
+const stepsOf = (address: string) => pathname(address).split("/").filter(Boolean);
+
+/** A step's value; one no browser could decode («100%») — as it is. */
+function decoded(seg: string): string {
+  try {
+    return decodeURIComponent(seg);
+  } catch {
+    return seg;
+  }
 }
 
 /** Template params taken from an address, or null if it does not match. */
 export function paramsOf(template: string, address: string): Record<string, string> | null {
-  const path = pathname(address);
-  const t = template.split("/").filter(Boolean);
-  const a = path.split("/").filter(Boolean);
+  const t = segsOf(template);
+  const a = stepsOf(address);
   const out: Record<string, string> = {};
-  for (let i = 0; i < t.length; i++) {
-    const seg = t[i] ?? "";
-    if (seg === "*" || seg.endsWith("*")) {
-      if (seg.startsWith(":")) out[seg.slice(1, -1)] = a.slice(i).join("/");
-      return out;
+  let at = 0;
+  for (const [i, seg] of t.entries()) {
+    if (seg.endsWith("*")) {
+      // «The rest» — up to what the template asks for after it.
+      const end = a.length - (t.length - i - 1);
+      if (end < at) return null;
+      if (seg.startsWith(":")) out[seg.slice(1, -1)] = a.slice(at, end).join("/");
+      at = end;
+      continue;
     }
-    const v = a[i];
+    const v = a[at++];
     if (v === undefined) return null;
-    if (seg.startsWith(":")) out[seg.slice(1)] = decodeURIComponent(v);
+    if (seg.startsWith(":")) out[seg.slice(1)] = decoded(v);
     else if (seg !== v) return null;
   }
-  return a.length === t.length ? out : null;
+  return at === a.length ? out : null;
+}
+
+/** «GET /books/:id» as the server may be asked for it: code often drops the mount prefix, `app.use("/api", router)`. */
+function mountsOf(path: string): string[] {
+  return /^\/api(?:\/|$)/.test(path) ? [path] : [path, `/api${path === "/" ? "" : path}`];
+}
+
+/** The path of `endpoint` that `request` fits, as written or with its mount prefix; null — neither, or another method. */
+function asked(endpoint: string, request: string): string | null {
+  const [method, written = ""] = endpoint.split(" ");
+  const [by, path = ""] = request.split(" ");
+  return (method === by && mountsOf(written).find((t) => matches(t, path))) || null;
+}
+
+/** «GET /api/books/:id» is hit by the request «GET /api/books/42» — the method, and the path with its mount prefix or without. */
+export const hits = (endpoint: string, request: string): boolean =>
+  asked(endpoint, request) !== null;
+
+/**
+ * Of `handlers` those that answer `request`: the closest it hits — `/api/*` beside «/books/:id» takes no book, and one
+ * written with the prefix is before one without it.
+ */
+export function answering<T extends { method: string; path: string }>(
+  handlers: readonly T[],
+  request: string,
+): T[] {
+  const hit = handlers.flatMap((handler) => {
+    const path = asked(`${handler.method} ${handler.path}`, request);
+    if (path === null) return [];
+    return [{ handler, rank: `${rankOf(segsOf(path))}${path === handler.path ? "0" : "1"}` }];
+  });
+  const best = hit.map((h) => h.rank).sort()[0];
+  return hit.filter((h) => h.rank === best).map((h) => h.handler);
 }
 
 /** A link a page shows: its own-origin address (path + search) and what it says. */
@@ -67,7 +127,7 @@ export interface ScreenLink {
  * param is unknown.
  */
 export function fill(template: string, visited: string[], templates: string[]): string | null {
-  const segs = template.split("/").filter(Boolean);
+  const segs = segsOf(template);
   const known: Record<string, string> = {};
   // A page's params come from the route that serves it — `/notes/new` is a page of its own route, «new» is no
   // `:id` (`routeOf`).
@@ -259,4 +319,16 @@ export function addressesFor(
     ...[...branch.filter((l) => inBase.has(l.path)), ...branch, ...base].map((l) => l.path),
   ];
   return [...new Set(order)].map((path) => ({ path, text: text.get(path) ?? "" }));
+}
+
+/**
+ * `/api/projects/:id/expenses` as a client calls it: a parameter is a template's `${…}`, a `:name`, or a value of its own
+ * (`/api/projects/proj-1/expenses`). Only a whole path: a prefix of it (`/api/projects/:id`) is another endpoint.
+ */
+export function clientCallPattern(template: string): RegExp {
+  const segs = template
+    .split("/")
+    .filter(Boolean)
+    .map((s) => (s.startsWith(":") ? "(?:\\$\\{[^}]*\\}|:\\w+|[\\w.~%-]+)" : escapeRe(s)));
+  return new RegExp(`/${segs.join("/")}(?![\\w/-])`);
 }

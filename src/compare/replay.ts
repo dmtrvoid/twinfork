@@ -7,12 +7,13 @@
 import type { ScenarioSource } from "../scenarios/format.js";
 import type { ResultLine } from "../scenarios/replay-types.js";
 import { ELEMENT_HIDDEN, NO_OPTION, ONE_VERSION } from "../text/one-version-words.js";
-import { LANDING_MS, QUEUE_SETTLE_MS, STEP_TIMEOUT_MS } from "../text/rules.js";
+import { ASKED_AGAIN_MS, LANDING_MS, QUEUE_SETTLE_MS, STEP_TIMEOUT_MS } from "../text/rules.js";
 import { SIDES, type Side } from "../types.js";
 import { type Command, performIn } from "./engine.js";
 import type { AgentMessage } from "./protocol.js";
 import { type RunGoal, Runner, type RunnerHost, type RunOutcome } from "./runner.js";
 import {
+  type AskedAgain,
   describeStep,
   gotoStep,
   LIFT_ANSWERS,
@@ -112,6 +113,11 @@ export interface ReplayHost extends RunnerHost {
    * a landing or a recount waits with it (at most CATCHUP_MAX_MS).
    */
   held(): boolean;
+  /**
+   * The way to an answer's difference is walked: the requests sent since `since` are asked of the keeper (`Replay.answered`).
+   * No element shows it, so nothing on screen says whether it is there.
+   */
+  askAgain(uid: string, since: number): void;
   /** The route is walked and its entry is on screen: show it. */
   landed(uid: string): Command[];
   /**
@@ -171,6 +177,19 @@ function reachedAt(s: Extract<RouteStatus, { state: "stopped" }>): ResultLine["r
   return { at: s.at, detail: ONE_VERSION.reached(step, option) };
 }
 
+/** Differences of an answer the keeper compares each time it sees the request. */
+const ANSWERS = new Set(["api-shape", "api-status", "api-headers"]);
+/** Entries that name a state of the app or of its data, not an element. */
+const OF_NO_ELEMENT = new Set([
+  "diverged",
+  "unrepeated",
+  "slower",
+  "queries",
+  "writes",
+  "schema",
+  "test",
+]);
+
 export class Replay {
   private runner: Runner;
   private view: RunView | null = null;
@@ -180,7 +199,11 @@ export class Replay {
     via: "jump" | "steps";
     /** The kind the entry had when the route started: a half drawn state shows another. */
     kind: string;
+    /** The keeper was asked of its request. */
+    asked?: true;
   } | null = null;
+  /** When the way to the entry began: what is asked from then on is the way's. */
+  private began = 0;
   private queue: Queue | null = null;
   private queues = 0;
   private verdicts: Record<string, ResultLine> = {};
@@ -258,6 +281,7 @@ export class Replay {
   /** Walk to an entry along its route, by address where the state lives there. */
   toEntry(uid: string, route: Route): Command[] {
     const lifted = this.stop();
+    this.began = this.host.now();
     const { steps, via } = plan(route);
     const cmds = this.runner.start({ kind: "entry", uid }, steps, via, "all", this.host.now());
     return [...lifted, ...cmds, ...this.update()];
@@ -312,6 +336,11 @@ export class Replay {
   /** Step mode: play on through the trail step `target` (0 is the start page), pause after it. */
   nextUntil(target: number): Command[] {
     return [...this.runner.runTo(this.host.now(), target), ...this.update()];
+  }
+
+  /** Where `side` already stands by the step of the run on its way (`Runner.went`). */
+  went(side: Side): string | null {
+    return this.runner.went(side);
   }
 
   /**
@@ -477,6 +506,14 @@ export class Replay {
     const e = this.host.entry(l.uid);
     const late = this.host.now() >= l.until;
     const goal = { kind: "entry" as const, uid: l.uid };
+    if (e && ANSWERS.has(e.kind)) {
+      if (!l.asked) {
+        l.asked = true;
+        l.until = this.host.now() + ASKED_AGAIN_MS;
+        this.host.askAgain(l.uid, this.began);
+      } else if (late) this.answered(l.uid, null);
+      return [];
+    }
     // Wait for the entry as it was found; at the end take it as it is, if it is there at all.
     if (e?.live && (e.kind === l.kind || late)) {
       this.landing = null;
@@ -484,7 +521,8 @@ export class Replay {
       return this.host.landed(l.uid);
     }
     // A diverged or «not mirrored» entry names a state, not an element: being there is landing.
-    const state = e?.kind === "diverged" || e?.kind === "unrepeated";
+    // Nor does what is of no element at all: a schema, a query, a test.
+    const state = !!e && OF_NO_ELEMENT.has(e.kind);
     if (!e || state || late) {
       this.landing = null;
       const steps = e?.route?.steps ?? [];
@@ -505,6 +543,17 @@ export class Replay {
       };
     }
     return [];
+  }
+
+  /** The keeper's word on the request the way led to; null — none: the way is done, and nothing is said of the answer. */
+  answered(uid: string, answer: AskedAgain | null): void {
+    const l = this.landing;
+    if (l?.uid !== uid) return;
+    this.landing = null;
+    this.view = {
+      goal: { kind: "entry", uid },
+      status: { state: "done", via: l.via, ...(answer ? { answer } : {}) },
+    };
   }
 
   /** The last scenario ended and the list had time to follow: count it, end the queue. */

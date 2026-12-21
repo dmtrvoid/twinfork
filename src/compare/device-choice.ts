@@ -136,8 +136,10 @@ export interface DeviceChoice {
   landscape: boolean;
   /** The device's bezel around each version; off — the bare screen. */
   frame: boolean;
-  /** The person has chosen (or turned the hint down): the phone's hint is not offered again (MobileHint.tsx). */
+  /** The device has been chosen — by the person, or by Twinfork for a phone's app: it is not chosen again (MobileHint.tsx). */
   asked: boolean;
+  /** Twinfork chose the phone itself and the person has not answered: the line with «Show desktop» is on screen. */
+  auto: boolean;
   custom: { w: number; h: number };
 }
 
@@ -146,6 +148,7 @@ export const DEFAULT_DEVICE: DeviceChoice = {
   landscape: false,
   frame: true,
   asked: false,
+  auto: false,
   custom: { w: 390, h: 844 },
 };
 
@@ -166,6 +169,7 @@ export function parseChoice(raw: string | null | undefined): DeviceChoice {
       landscape: v.landscape === true,
       frame: v.frame !== false,
       asked: v.asked === true,
+      auto: v.auto === true,
       custom: {
         w: clamp(v.custom?.w, DEFAULT_DEVICE.custom.w),
         h: clamp(v.custom?.h, DEFAULT_DEVICE.custom.h),

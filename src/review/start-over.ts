@@ -1,7 +1,7 @@
 // «Start over»: what the person's words on a review amount to, for the button and the dialog; and the review after it. Pure.
 import { isEntry, isTask } from "./subject.js";
 import { acceptOf, openObjections } from "./thread.js";
-import type { Message, ReviewFile, ReviewItem } from "./types.js";
+import type { EditSubject, Message, ReviewFile, ReviewItem, Subject } from "./types.js";
 
 /** An item the diff still has: one that left it (`gone`) lives by its words only. */
 const live = (i: ReviewItem): boolean => i.gone === undefined;
@@ -37,6 +37,31 @@ export const acceptedIn = (review: Pick<ReviewFile, "items">): number =>
 export const hasWords = (review: Pick<ReviewFile, "items" | "branchNotes">): boolean =>
   review.items.some((i) => live(i) && said(i).length > 0) || (review.branchNotes?.length ?? 0) > 0;
 
+/** As before any page was opened: a task is linked to nothing on its page, a change of the branch was shown by nothing. */
+function unopened(s: Subject): Subject {
+  if (s.kind === "edit") return unseen(s);
+  if (!isTask(s) || !s.link) return s;
+  const { link: _link, ...task } = s;
+  return task;
+}
+
+/** A change of the branch: its name and its place in the code stay, what showed it goes. */
+function unseen({
+  answered: _answered,
+  been: _been,
+  drawn: _drawn,
+  alone: _alone,
+  led: _led,
+  checks: _checks,
+  looked: _looked,
+  unread: _unread,
+  lines: _lines,
+  change: _change,
+  ...edit
+}: EditSubject): EditSubject {
+  return { ...edit, shown: [], maybe: [] };
+}
+
 /**
  * The review after «Start over» at `at`: no accept and no remark of the person's, on any item or on the whole branch, and
  * nothing the screen found — the page as it opens finds its changes again, what the person's clicks led to does not come
@@ -46,7 +71,11 @@ export const hasWords = (review: Pick<ReviewFile, "items" | "branchNotes">): boo
 export function startedOver(review: ReviewFile, at: string): ReviewFile {
   const items = review.items
     .filter((i) => live(i) && !isEntry(i.subject))
-    .map((i) => ({ ...i, thread: i.thread.filter((m) => isTaskText(i, m)) }));
+    .map((i) => ({
+      ...i,
+      subject: unopened(i.subject),
+      thread: i.thread.filter((m) => isTaskText(i, m)),
+    }));
   const { branchNotes: _notes, ...rest } = review;
   return { ...rest, items, startedOverAt: at };
 }

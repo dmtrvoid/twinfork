@@ -29,7 +29,7 @@
 //   page has no answer says `unanswered` (the portal's list waits for it); once every request is
 //   answered, one more goes after the page had its moment to redraw (`answered`), even unchanged.
 import { AnchorIndex } from "../compare/anchor.js";
-import { sameTimes } from "../compare/compared.js";
+import { sameDrawings, sameSpots, sameTimes } from "../compare/compared.js";
 import type { LoginState, Snapshot } from "../compare/protocol.js";
 import { wordsAt } from "../text/moments.js";
 import {
@@ -72,6 +72,11 @@ export interface PageHost {
   captured?(): void;
   /** The DOM really changed (not our overlay, not our service classes). */
   mutated?(): void;
+  /**
+   * A CSS transition or animation of the page began: its look changes with no DOM change (a `:hover` colour, a service
+   * class). Its end brings a capture (`ended`) — before the pointer has settled, when the hover drew it.
+   */
+  restyled?(): void;
 }
 
 /** One capture of the page and the lookups between its elements and nodes. */
@@ -83,6 +88,8 @@ export class Capture {
     private captured: Captured,
     /** performance.now() when it was taken. */
     readonly at: number,
+    /** Taken in the middle of a change — of the DOM, or of an animation: another one after it may differ by a few px only. */
+    readonly hasty: boolean,
   ) {}
 
   get snapshot(): Snapshot {
@@ -95,7 +102,10 @@ export class Capture {
   get hash(): string {
     return this.captured.hash;
   }
-  /** What an earlier capture says: the same content, and its times as they were or ticked on. */
+  /**
+   * What an earlier capture says: the same content, and its times as they were or ticked on. Of a hasty one — every spot to
+   * the px too: the fingerprint's steps are coarse, and the last px of a way would stay a difference of the versions.
+   */
   says(p: Capture): boolean {
     const [a, b] = [this.snapshot.viewport, p.snapshot.viewport];
     return (
@@ -103,14 +113,16 @@ export class Capture {
       // Another window size is news even with the same page: the portal compares only snapshots of one size.
       a?.w === b?.w &&
       a?.h === b?.h &&
-      sameTimes(p.snapshot.nodes, this.snapshot.nodes, Math.abs(this.at - p.at))
+      sameTimes(p.snapshot.nodes, this.snapshot.nodes, Math.abs(this.at - p.at)) &&
+      sameDrawings(p.snapshot.nodes, this.snapshot.nodes) &&
+      (!p.hasty || sameSpots(p.snapshot.nodes, this.snapshot.nodes))
     );
   }
   /** This capture under another seq (itself if it already has it). */
   withSeq(seq: number): Capture {
     if (seq === this.seq) return this;
     const { snapshot } = this.captured;
-    return new Capture({ ...this.captured, snapshot: { ...snapshot, seq } }, this.at);
+    return new Capture({ ...this.captured, snapshot: { ...snapshot, seq } }, this.at, this.hasty);
   }
   /** Elements by node index. */
   get refs(): readonly Element[] {
@@ -209,6 +221,9 @@ export class Page {
   /** performance.now() of the first change no capture has taken yet. */
   private dirtySince: number | null = null;
 
+  /** The end of what a capture caught in motion is waited for. */
+  private motion = false;
+
   /** Who waits for the next change that counts (`nextChange`). */
   private wakes = new Set<() => void>();
 
@@ -235,6 +250,12 @@ export class Page {
       this.schedule();
     };
     addEventListener("transitionend", ended, { capture: true, passive: true });
+    // Its start is the moment the look changed: what caused it is told by that moment, as a DOM change's is.
+    const began = (e: Event) => {
+      if (!(e.target instanceof Element && ours(e.target))) this.host.restyled?.();
+    };
+    addEventListener("transitionrun", began, { capture: true, passive: true });
+    addEventListener("animationstart", began, { capture: true, passive: true });
     // The window resized (the portal's frames grew or shrank): no DOM changes, yet whatever is laid out by its size moved —
     // taken again, so both versions are compared at the size they now have (Screen.compare).
     addEventListener(
@@ -384,14 +405,27 @@ export class Page {
     // Changes the observer has not reported yet (it reports after the current task) count too.
     this.noted(this.observer.takeRecords());
     const l = this.latest;
-    // Another address is another snapshot, the DOM the same or not: `path` is what the portal compares by.
-    const same = l?.snapshot.path === here();
+    // Another address or another word on the sign-in is another snapshot, the DOM the same or not: the portal compares by
+    // `path`, and takes a page for a guest's by `login` — it would lead a version away in the middle of its sign-in.
+    const same = l?.snapshot.path === here() && l.snapshot.login === this.host.login();
     if (l && same && this.lastMutation < l.at && performance.now() - l.at < RESNAP_STALE_MS)
       return l;
     const at = performance.now();
     const c = capture(this.host.side, this.seq + 1, this.host.status, this.host.login());
     this.watch(c.roots);
-    return new Capture(c, at);
+    if (c.ends.length) this.afterMotion(c.ends);
+    return new Capture(c, at, c.ends.length > 0 || at - this.lastChange < RESNAP_DEBOUNCE_MS);
+  }
+
+  /** What was in motion has come to its place: another capture says where. A script's animation ends with no event. */
+  private afterMotion(ends: Promise<unknown>[]) {
+    if (this.motion) return;
+    this.motion = true;
+    void Promise.allSettled(ends).then(() => {
+      this.motion = false;
+      this.lastMutation = performance.now();
+      this.schedule();
+    });
   }
 
   /** The capture becomes the published (and the newest) one, under `seq`. */

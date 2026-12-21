@@ -5,9 +5,10 @@
 import type { PartRead } from "../http-shape/answer-read.js";
 import type { EditAt, Unshown } from "../review/types.js";
 import type { RoundCode } from "../round/touched.js";
+import type { MapEdit } from "./edits-seen.js";
 
 /** Where a file's edit stands (`EditAt`, review/types.ts — the review keeps it on its file subjects). */
-export type { EditAt, RoundCode, Unshown };
+export type { EditAt, MapEdit, RoundCode, Unshown };
 
 /** One changed file of `git diff base branch`. */
 export interface DiffFile {
@@ -160,6 +161,13 @@ export interface RowChange {
   more?: true;
 }
 
+/**
+ * How a page drew a component or an element: `kept` — on a page the versions were compared on; `alone` — on a screen only the
+ * branch reaches (the person went on from something it added): nothing there was compared; `passing` — only while something was
+ * hovered, or on a page too different to compare.
+ */
+export type HowDrawn = "kept" | "alone" | "passing";
+
 export interface MapFile extends Omit<DiffFile, "plus" | "minus"> {
   layer: Layer;
   /** Config service it lives in. */
@@ -176,6 +184,14 @@ export interface MapFile extends Omit<DiffFile, "plus" | "minus"> {
    * `MAX_REACHED_BY` (link.ts). The component a value broke in reaches the changed file it calls.
    */
   reachedBy?: Record<string, number>;
+  /**
+   * Of a file pages open in both versions show: the components of it their documents drew (`Components.ids`), by name —
+   * how (`HowDrawn`). `""` — one of its components, which one is not known. {} — none of them was
+   * drawn; absent — no page said what it drew.
+   */
+  drew?: Record<string, HowDrawn>;
+  /** Of the same pages, the elements of the file they drew, each version's by its own text (`elementKey`, edit-ran.ts); absent — none told. */
+  elements?: Record<string, HowDrawn>;
   /** List entries (uids) it gave. */
   entries: string[];
   /**
@@ -232,6 +248,15 @@ export interface BranchMap {
    */
   round?: RoundCode;
   /**
+   * The branch's diff as edits, one per cause in the code (edits.ts), known before any page is opened. No screen reads
+   * them yet. Absent — git could not say.
+   */
+  edits?: MapEdit[];
+  /**
+   * Items (uids) no edit of the branch explains: the value changes by itself, or Twinfork is wrong. Absent — none.
+   */
+  loose?: string[];
+  /**
    * The keeper's name of this content (a digest, so the same across keepers): a screen that has
    * this revision has nothing new to read in the map.
    */
@@ -245,5 +270,11 @@ export interface BranchMap {
    * The tests and docs the branch changed — not files of the map either, but the screen says how many and names them
    * («3 tests, 1 doc not shown»), so a task that asks for a test is not read as «none». Absent — none.
    */
-  unshown?: Array<{ path: string; kind: "test" | "doc"; added: number; removed: number }>;
+  unshown?: Array<{
+    path: string;
+    kind: "test" | "doc";
+    added: number;
+    removed: number;
+    gone?: true;
+  }>;
 }

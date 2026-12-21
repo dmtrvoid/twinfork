@@ -66,6 +66,8 @@ export const MARK_PRESS = {
   select: "Show this change",
   accept: "Accept",
   undo: "Undo accept",
+  /** Nothing of the change was on screen: its card has the button that accepts it so. */
+  unseen: "Not shown yet — its card accepts it without seeing",
 } as const;
 
 /** The glyph in front of a verdict in the callout. */
@@ -408,119 +410,15 @@ export const OFF_PAGE_NOTE = {
   routesWhy: "Listed in routes: of .twinfork/config.yml — the change may be on any of them.",
   routesAll: (n: number) => `Show all ${n}`,
   routesFewer: "Show fewer",
-  /**
-   * The file by its name and what to do, not a number. `open` — the page that
-   * would show it; null — a state of a page opened already.
-   */
-  filesUnseen: (name: string, open: string | null, more: number) =>
-    `${name}${more ? ` +${more}` : ""} not seen — ${open ? `open ${open}` : "open the state that shows it"} to compare it`,
-  /**
-   * A file the map ties to no page has no state to open — its lines are what there is to read. Twinfork says what it
-   * does not know, not that no page shows the file: a page that is open may draw it through a package it could not follow.
-   */
-  filesUnlinked: (name: string, more: number) =>
-    `${name}${more ? ` +${more}` : ""} — page unknown: open it to read its lines`,
-  /**
-   * The files of a server's page
-   * seen by its route — a view the handler renders, the route's own file, a module every route of which was open.
-   */
-  seenTitle: "Seen — its page is open",
-  /**
-   * «seen» stays «its page is open in both», the words say that is all — a changed condition a choice on the page runs
-   * (a filter, a box, a form) may not have run at all.
-   */
-  seenHint:
-    "Compared as the page opened — a filter, a box or a form on it may run the changed lines: try it.",
-  /** The truth check of the recheck: what was compared, not more — the pages as they opened, not every state of them. */
-  allOnPages:
-    "Every file of the branch that a page can show was on a page open in both — compared as those pages opened: a filter or a form on them may run lines this did not.",
-  /**
-   * The branch changed no file a page could show — only tests, lockfiles or Twinfork's own: «Every branch file was on a
-   * page» would be true of none.
-   */
-  noFiles:
-    "The branch changed no file a page shows — only tests, lockfiles or the review's own files.",
-  drawnBy: (route: string, call: string, name: string) =>
-    `drawn by ${route} (${call} “${name}”) · open in both · no difference in what it showed`,
-  routeOpen: (routes: readonly string[]) =>
-    `${routes.length > 1 ? "routes" : "route"} ${routes.join(", ")} · open in both`,
-  /** A module the handlers use: «used by every page» or «used by 3 pages». */
-  usedBy: (every: boolean, pages: number) =>
-    every ? "used by every page" : `used by ${count(pages, "page", "pages")}`,
-  sharedSeen: (every: boolean, pages: number): string =>
-    `${OFF_PAGE_NOTE.usedBy(every, pages)}: ${pages} of ${pages} pages open · no difference in what they showed`,
-  /** «Not checked — used by every page: 4 of 9 pages open, no difference on them», then the way to the rest. */
-  sharedOpen: (every: boolean, open: number, pages: number, found = false): string =>
-    `Not checked — ${OFF_PAGE_NOTE.usedBy(every, pages)}: ${open} of ${pages} pages open${open && !found ? ", no difference on them" : ""}`,
-  openRest: (open: number) => (open ? "open the rest" : "open them"),
-  /** The next route of it has a param no page gave yet: the route to open, by hand. */
-  nextRoute: (template: string) => `next: ${template}`,
-  lookedAccept: "✓ Looked, accept",
-  lookedNote: (open: number, pages: number) => `looked: ${open} of ${pages} pages open`,
-  /**
-   * Variant 3: an API file of a backend service — the endpoints its change is in that no page open in both versions
-   * requested in both yet; `known` — a page did request one (then «open <page>» follows).
-   */
-  endpoints: (list: readonly string[], known: boolean) =>
-    known
-      ? `Answers ${list.join(", ")} — requested on a page, not yet in both versions:`
-      : `Answers ${list.join(", ")} — no page opened in both versions requested it yet`,
-  /** Requested in both, its answer not read in full: the rest of it was not compared. */
-  endpointInPart: (endpoint: string, page: string, read: string) =>
-    `Answers ${endpoint} — requested on ${page} in both versions · ${read}`,
-  openPage: (page: string) => `open ${page}`,
-  /** After the recheck: what to open for an API file no page is known to call — the page that would. */
-  pageRequesting: (endpoint: string) => `a page that requests ${endpoint}`,
-  /**
-   * A server file changed in handlers of routes no page opens by address — the routes left,
-   * and how many of them were heard in both versions.
-   */
-  requestsLeft: (left: readonly string[], done: number, all: number) =>
-    `Not checked — the edit is in ${left.join(", ")}: send ${left.length > 1 ? "them" : "it"} from the pages · ${done} of ${all} done`,
-  /**
-   * …and when code outside the handlers changed too (code every route may use): the routes whose handlers changed, and
-   * how many of all the routes of the file were exercised in both versions.
-   */
-  outsideHandlers: (changed: readonly string[], done: number, all: number) =>
-    `Not checked — the edit is ${changed.length ? `in ${changed.join(", ")} and ` : ""}outside the handlers (code every route may use): open / send each route of this file · ${done} of ${all} done`,
-  allRoutes: (n: number) => `every route of this file exercised in both versions (${n})`,
-  pageSending: (endpoint: string) => `a page that sends ${endpoint}`,
-  sentInBoth: (requests: readonly string[]) => `${requests.join(", ")} sent in both`,
-  /** …and seen: each of its endpoints requested in both versions on these pages. */
-  endpointSeen: (endpoints: readonly string[], pages: readonly string[]) =>
-    `${endpoints.join(", ")} requested on ${pages.join(", ")} · open in both · no difference in those answers`,
 } as const;
 
-/**
- * The section of the edits that did not change the screen, and its panel of code. Not «Refactoring» — the edit
- * may run on input the pages did not get: «Code changed», «No difference as the pages opened · other input was not tried»,
- * one «✓ Looked, accept»; no setting accepts it by itself.
- */
+/** Code that changed while the screen stays the same: what the head and `feedback.md` say of it. The section «Code changed» is gone. */
 export const REFACTORING = {
-  section: "Code changed",
-  title: "No difference as the pages opened",
-  sub: (files: number, pages: number) =>
-    `${count(files, "file", "files")}${pages ? ` · ${count(pages, "page", "pages")}` : ""} · other input was not tried`,
-  /** Files whose lines touch comments, whitespace, the order of imports or types: in the section, they hold nothing. */
-  quiet: "comments and types only",
-  api: "API format",
   apiWarn:
     "The response changed: another client of this endpoint (an app, a script) would break. Twinfork sees only this site.",
-  review: "Review code",
-  accept: "✓ Looked, accept",
-  accepted: "Accepted",
-  /**
-   * The head: the section's files and answers, and the files seen by their route whose edit
-   * may not have run — «1 code change to look at».
-   */
+  /** The head: the files seen by their route whose edit may not have run — «1 code change to look at». */
   head: (n: number) => `${count(n, "code change", "code changes")} to look at`,
-  /** The panel of code. */
-  sideBySide: "Side by side",
-  unified: "Unified",
-  nextChange: "J / K — next change",
-  close: "esc",
-  sendBack: "Send back to agent",
-  /** `feedback.md`: a file of the section the person has not accepted yet. */
+  /** `feedback.md`: a component's file whose code changed while the pages compared draw the same, not accepted yet. */
   feedback:
     "Code changed — no difference as the pages opened; other input was not tried. The person reads the code and accepts.",
   /**
@@ -529,6 +427,44 @@ export const REFACTORING = {
    */
   mayNotRun:
     "Its page was open in both, but the edit stands where opening it may not have run it. The person looks at it; a scenario that runs it would show it.",
+} as const;
+
+/** How the way to a difference in an answer ends: by what the server answered, not by an element (`Replay.answered`). */
+export const ASKED_AGAIN = {
+  differs: "✓ Asked again — the answers still differ",
+  same: "Asked again — this time the answers are the same",
+  unasked: "Steps done, but the page did not send the request",
+  /** Of `AskedAgain` (src/compare/steps.ts). */
+  detail: ({
+    how,
+    request,
+    what,
+    alike,
+  }: {
+    how: "differs" | "same" | "unasked";
+    request: string;
+    what?: string;
+    alike?: true;
+  }): string =>
+    how === "differs"
+      ? `${request}${what ? ` · ${what}` : ""}.${alike ? " The page itself looks the same in both." : ""}`
+      : how === "same"
+        ? `${request} · base and branch`
+        : `${request} — not sent in both versions`,
+} as const;
+
+/** A version nobody signed in: the config names a test user, and the auto login did not get through. */
+export const NOT_LOGGED_IN = {
+  chip: "Not logged in",
+  title: "Not logged in: auto-login failed",
+  body: (sides: readonly string[]): string =>
+    sides.length > 1
+      ? "Both versions are open as a guest, and the list compares what a guest sees."
+      : `${sides[0]} is open as a guest, the other version is logged in: the list compares the two.`,
+  noFormTitle: "Auto-login failed",
+  noForm: (sides: readonly string[], path: string): string =>
+    `${sides.join(" and ")}: no sign-in form at ${path}. Check login.path in .twinfork/config.yml.`,
+  retry: "Retry login",
 } as const;
 
 /**
@@ -608,16 +544,6 @@ export const QUIET = {
       `Comparison did not see all of ${pages > 1 ? "these pages" : "this page"}`,
     todo: "Look at the rest yourself and accept.",
   },
-  looked: "✓ Looked, accept",
-  /** Where the edit is: «line 7: 12:30 → 12:31», «line 18: “Pay within”», «lines 1–38». */
-  where: (
-    lines: string | null,
-    change: { from: string; to: string } | null | undefined,
-    words: string | null | undefined,
-  ) => {
-    const what = words ? `“${words}”` : change ? `${change.from} → ${change.to}` : null;
-    return lines && what ? `${lines}: ${what}` : (lines ?? what);
-  },
   /** Beside «ready to merge» — files accepted by looking, not compared. */
   byEye: (n: number) => `${n} by eye`,
   nothing: "Nothing to accept",
@@ -627,17 +553,6 @@ export const QUIET = {
   toLook: (n: number) => `${count(n, "file", "files")} to look at`,
   toLookShort: (n: number) => `${n} to look at`,
   pagesToLook: (n: number) => `${count(n, "page", "pages")} to look at`,
-  notCheckedTitle: (n: number) => `${count(n, "file", "files")} not checked yet`,
-  notCheckedWhy: "No compared page loaded them.",
-  /**
-   * Files drawn only in passing
-   * states (a hover). `page` — «this page» when it is the page in front.
-   */
-  notCheckedPassing: (page: string) => `Loaded on ${page}; what it draws is not on the screen.`,
-  /** `blind` — some of them without viewing; else all by a look. */
-  allAccepted: (blind: boolean) => `Not checked · accepted ${blind ? "without viewing" : "by eye"}`,
-  showFiles: (n: number) => `Show the ${count(n, "file", "files")}`,
-  hideFiles: "Hide the files",
 } as const;
 
 /**
@@ -691,51 +606,11 @@ export const TASK_ELSEWHERE = {
 export const FILE_CARD = {
   open: "Open",
   /**
-   * The branch's files an item
-   * already covers — one grey line under «Off the page», folded.
-   */
-  covered: (n: number) => `${n} ${n === 1 ? "file" : "files"} covered by items`,
-  /**
    * A migration that changes existing rows
    * — «changes existing rows (2 UPDATE, 1 DELETE), no item shows how», and the way to its lines.
    */
   changesRows: (counts: ReadonlyArray<{ word: string; n: number; more?: true }>) =>
     `changes existing rows (${counts.map((c) => `${c.n} ${c.word}`).join(", ")}${counts.some((c) => c.more) ? " or more" : ""}), no item shows how`,
-  readIt: "read it",
-  /** Under the addresses taken from the links on the page in front. */
-  fromLinks: "Addresses taken from links on this page",
-  unknown: "Address unknown: open the page yourself, filling values into the URL pattern.",
-  /**
-   * A file with the Root cause of a value item: «Root cause of item 1». The word is
-   * `ROLE_WORD.root` of src/text/data-words.ts, written out: this file imports nothing.
-   */
-  rootOf: (n: number | null) => (n ? `Root cause of item ${n}` : "Root cause of a value item"),
-  /**
-   * A component loaded on the page in
-   * front, not drawn there, and the page's link to the state where it may be (a tab).
-   */
-  notOnScreen: "Not on screen yet",
-  /** «The component is on project pages, on the **Summary** tab — not opened yet.»: the words around the tab. */
-  onTab: (pages: string) => [`The component is on ${pages}, on the `, " tab — not opened yet."],
-  /**
-   * Several tabs not opened — a button each, the person picks;
-   * Twinfork does not name the one.
-   */
-  onTabs: (pages: string) => `The component is on ${pages}, on one of these tabs — not opened yet:`,
-  openState: (page: string, state: string) => `Open ${page} → ${state}`,
-  alsoOn: "Also on:",
-  /** A quiet link under the main button, not a button of its own. */
-  acceptBlind: "Accept without viewing",
-  /** The same, as a button of the card of a file nobody has seen. */
-  acceptBlindButton: "✓ Accept without viewing",
-  /**
-   * A component drawn only in passing states — the bold
-   * words, then what to do; its accept and the note the review keeps of it.
-   */
-  onHover: ["Shows on hover", " — hover it in the branch frame, then accept the file"],
-  acceptFile: "✓ Accept file",
-  hoverNote: "shows on hover",
-  undoAccept: "Undo accept",
 } as const;
 
 /**
@@ -1008,35 +883,10 @@ export const FILE_STRIP = {
     "cannot-see": "Looked, accept",
     "after-action": "After an action",
     "in-part": "Page seen in part",
-    quiet: "Only code changed",
     other: "Branch file",
   },
-  /** «+ package-lock.json — 391 lines, not shown · open»: a lockfile is not reviewed, its size is said. */
-  lockfile: (name: string, lines: number): string =>
-    `+ ${name} — ${lines} ${lines === 1 ? "line" : "lines"}, not shown`,
-  openLockfile: "open",
   /** Over the lines of a file no item stands for: code with no frame is read as a reason to send merged work back. */
   noItem: "No visible difference from this file — read it for intent, not to judge the screen",
-} as const;
-
-/**
- * The tests and docs the branch changed (`BranchMap.unshown`): not reviewed on a page, but said — «+ 4 more files not shown:
- * 3 tests, 1 doc · list», so a task that asks for a test or a doc is not read as «none in this PR».
- */
-export const UNSHOWN_FILES = {
-  /** «+ 4 more files not shown: 3 tests, 1 doc». */
-  line: (tests: number, docs: number): string => {
-    const parts = [
-      ...(tests ? [`${tests} ${tests === 1 ? "test" : "tests"}`] : []),
-      ...(docs ? [`${docs} ${docs === 1 ? "doc" : "docs"}`] : []),
-    ];
-    const n = tests + docs;
-    return `+ ${n} more ${n === 1 ? "file" : "files"} not shown: ${parts.join(", ")}`;
-  },
-  list: "list",
-  hide: "hide",
-  size: (added: number, removed: number): string => `+${added} −${removed}`,
-  open: "open",
 } as const;
 
 /** The «Send back» sheet when words are typed in the comment box and not saved: they would not go to the agent. */

@@ -125,6 +125,41 @@ export const LOOK_HEADER = "x-twinfork-look";
  * it is in; the probe port's own origin keeps its requests apart from the page on screen, so no mark is needed.
  */
 export const DATA_FRAME = "twinfork-data-look";
+/**
+ * A record of a place opened out of sight in both versions (src/places/): the agent says what it shows and the components that
+ * draw it, and does nothing. On search ports of its own (ProxyRegistry.searchView), so its requests, its storage and its
+ * address are apart from the page on screen.
+ */
+export const PLACE_FRAME = "twinfork-place-look";
+/** The name of the unseen frame a page is pressed in, to find what its buttons lead to (src/places/press.ts). */
+export const PRESS_FRAME = "twinfork-press-look";
+/**
+ * The empty page beside those two that holds a copy of the storage the version has on screen, in memory (src/agent/vault.ts).
+ * Its address is answered by the search port itself; the app is not asked.
+ */
+export const VAULT_FRAME = "twinfork-vault";
+export const VAULT_PATH = "/__twinfork/vault";
+
+/** What a page pressed out of sight came to after its steps. */
+export interface Pressed {
+  /** The look it answers. */
+  n: number;
+  snapshot: Snapshot;
+  /** Of this snapshot, with where its elements are written. */
+  facts: FrontFacts | null;
+  /** The step (from 0) that found no target: what the page shows is before it. */
+  failed?: number;
+  /**
+   * The last step was kept from what it does: it would have sent something to the server, it asked the person, it would have
+   * opened another document.
+   */
+  stopped?: "writes" | "asks" | "leaves";
+  /** Pieces of the branch's changed code that ran at the last step and not before it (`MarkedLines.id`, src/proxy/marks.ts). */
+  ran?: string[];
+}
+
+/** The window's function the marks in a module call (src/proxy/marks.ts). */
+export const MARK = "__twinforkRan";
 const LOOK_MARK = "__twinfork_look=1";
 
 /** `address` (path and query, or a whole URL) with the mark, as the last word of its query. */
@@ -184,6 +219,12 @@ export interface SnapNode {
    * pinned by `position: fixed` or `sticky` (its document coordinates ride the scroll) — and a snapshot saved before.
    */
   place?: Pick<Rect, "x" | "y">;
+  /**
+   * An animation or a transition was moving, sizing or fading it, or what it is in, as the snapshot was taken, and ends by
+   * itself soon (`MOTION_MAX_MS`): its place, size and visibility are of the way, compared with nothing. Another snapshot goes
+   * when it has ended.
+   */
+  moving?: true;
   /** Worth a list item on its own; wrappers only give structure. */
   meaningful: boolean;
   /** Page area the element lives in: "Header", "Form", heading of its section… (src/text/areas.ts) */
@@ -210,8 +251,18 @@ export interface SnapNode {
   shadow?: true;
   /** A truncated page: some of its children are not in the snapshot (unknown, not removed). */
   partial?: true;
+  /**
+   * An svg with words: all it draws, as a hash (src/agent/svg-print.ts). The same in both versions — the svg is compared;
+   * another one, or none (it draws what its markup does not say, or a snapshot saved before) — it is not (`svgText`).
+   */
+  drawing?: string;
   /** `aria-modal="true"`: a dialog whatever its role says — one self-contained thing (a card). */
   modal?: true;
+  /**
+   * Of a live region nobody sees — clipped to a point, it is there to be read out (`aria-live`, `role="status"`): the last thing
+   * said, compared by what each version has said (src/compare/announced.ts). Its size, place and look mean nothing: no `place`.
+   */
+  announces?: true;
   /**
    * Hidden (`visible` false): the index of the element that opens the hidden thing it is in — a closed tab's tab, a popover's
    * or a dialog's button, a `<details>`'s summary (src/agent/opener.ts). Absent — visible, or nothing known opens it.
@@ -230,7 +281,7 @@ export interface Uncompared {
   frames: number;
   /** Canvases: pixels, not elements. */
   canvases: number;
-  /** SVG with text inside: the svg is one element, its text is not compared. */
+  /** SVG with text inside: the svg is one element, its text is not compared — but for one that is the same in both (`drawing`). */
   svgText: number;
 }
 
@@ -240,7 +291,12 @@ export interface Truncated {
   of: number;
 }
 
-export type LoginState = "none" | "trying" | "ok" | "failed";
+/**
+ * What a version's auto login came to. `failed` — it stands on the form it could not get through; `guest` — the same version on
+ * a page open to guests: the page is compared, and who sees it is said. `none` — nothing to say: no login, not begun yet, or
+ * the page took the agent off its sign-in page by itself.
+ */
+export type LoginState = "none" | "trying" | "ok" | "failed" | "guest";
 
 /** The dev server whose error overlay covers a page (`Broken`). */
 export type OverlayBy = "vite" | "webpack" | "next";
@@ -429,6 +485,8 @@ export type FocusDecor =
       dim?: true;
       /** Text of the callout under the element, e.g. "Add task → Create task". */
       callout: string | null;
+      /** The callout is the lines of a reworked element, one a row: what changed, shown however few — not the element's name. */
+      lines?: true;
       /**
        * The callout of an item one decides: it says where to decide, «Decide in the panel →» — no buttons on the page (the page never moves
        * the focus to a decision button). The overlay's
@@ -512,6 +570,25 @@ export interface Blocked {
   message: string;
 }
 
+/** A React component a document drew, as its facts know it (`CompFact`). */
+export interface DrawnComponent {
+  /** The file it is written in, as served: «/src/components/X.tsx». */
+  file: string;
+  /** Its display name; a build may cut it or give it none of the source's («_c», «Anonymous»). */
+  name: string;
+  /** The line of the source it begins at; absent — the served file's alone is known. */
+  line?: number;
+}
+
+/** An element a document drew, where its JSX is written. */
+export interface DrawnElement {
+  /** As `DrawnComponent`'s. */
+  file: string;
+  line: number;
+  /** From 0; absent — the build does not tell it. */
+  column?: number;
+}
+
 export type AgentMessage =
   /**
    * A new document and where it begins, as its config says (AgentConfig's `DocumentStart`); `traversed` — the browser's
@@ -535,17 +612,30 @@ export type AgentMessage =
    * `failed` — a step found no target, what it shows is no state the page on screen is in; `wrote` — as `look`.
    */
   | { type: "data-look"; n: number; snapshot: Snapshot; failed?: string; wrote?: true }
+  /** A record opened out of sight (`PLACE_FRAME`), once drawn and whenever it changes; `facts` — of this snapshot; `wrote` — as `look`. */
+  | { type: "place-look"; snapshot: Snapshot; facts: FrontFacts | null; wrote?: true }
+  /** A page pressed out of sight (`PRESS_FRAME`), once it rests after the steps of a `press` of the same `n`. */
+  | ({ type: "pressed" } & Pressed)
+  /** The vault (`VAULT_FRAME`) holds the copy that came by the port of `storage-in` of the same `n`. */
+  | { type: "stored"; n: number }
   /**
    * Same-origin files this document loaded since the last report (paths), with the page then; none
    * — a page reached inside the app that loaded nothing new, said once: it was shown.
    */
   | { type: "modules"; path: string; urls: string[] }
   /**
-   * The files (paths) of the React components this document drew on the
+   * The React components this document drew on the
    * page since the last report there; none — on a page not reported yet: it drew no component of the app.
-   * `passing` — drawn in a passing snapshot only (`PassingStates`, a hover).
+   * `passing` — drawn in a passing snapshot only (`PassingStates`, a hover). `elements` — the elements of the app's code a
+   * person has before them there, those not told yet; absent — none new.
    */
-  | { type: "drawn"; path: string; urls: string[]; passing?: true }
+  | {
+      type: "drawn";
+      path: string;
+      components: DrawnComponent[];
+      elements?: DrawnElement[];
+      passing?: true;
+    }
   /** The React components behind snapshot `facts.seq` and the requests made so far. */
   | { type: "facts"; facts: FrontFacts }
   /**
@@ -580,12 +670,22 @@ export type AgentMessage =
       wheel?: { dy: number; x: number; y: number };
       pan?: "hold" | "free";
     }
-  | { type: "login"; state: LoginState }
+  /**
+   * What the agent does about the sign-in. `at` — with «ok» and `path`, the page it led to: when that page began (the address
+   * changed, else the last answer the form waited for) — what the version asks from then on is the page's, not the sign-in's.
+   * `visit` — with «trying»: the page in front, open to guests, is left for the sign-in page. It is no page the person sees.
+   */
+  | { type: "login"; state: LoginState; at?: number; path?: string; visit?: true }
   /**
    * The colour a phone's browser paints its status bar with for this page: its `theme-color`, else the background at
    * its top edge (`src/agent/tint.ts`); `dark` — light text reads on it. Said when it changes.
    */
   | { type: "tint"; color: string; dark: boolean }
+  /**
+   * Reply to `snap`: the window drawn as a picture (src/agent/snapshot.ts) — a JPEG data address, of the window `w` × `h`
+   * the page had; null — it could not be drawn.
+   */
+  | { type: "snapped"; seq: number; url: string | null; w: number; h: number }
   /** Reply to `focus`: where the element ended up in the viewport. */
   | {
       type: "focused";
@@ -705,6 +805,13 @@ export type AgentMessage =
   /** The focus left this version's elements. */
   | { type: "caret-out" }
   /**
+   * The person typed into a plain field here (`input`, `textarea`): what it holds now, a key at a time — shown in the other
+   * version as it is typed (`echo` to it). No step: typing still settles into one `input` step with its final value.
+   * `run` — the run of typing in this document, new at its first key: the field is paired once per run; `target` — its
+   * anchor here, `seq`/`i` — its node in the published snapshot.
+   */
+  | { type: "echo"; run: number; target: Anchor; seq: number; i: number; value: string }
+  /**
    * The leading version's pointer or focus is being repeated here (`settled` false), or it is and the
    * page had its moment to show what came of it (true): what this version shows now is compared.
    */
@@ -756,13 +863,23 @@ export type PortalMessage =
       align: "center" | "top";
       /** What is drawn at the element: an entry's spotlight and callout, or a selected task's frame and card. */
       decor: FocusDecor;
+      /**
+       * The lens stands over the window's lower part: the element is centred in the `room` px of the window above it, not in
+       * the whole window. None — the whole.
+       */
+      room?: number;
+      /**
+       * The selection moved to the element: the page glides to it (the eye sees where it went), and `focused` is said once it has
+       * stopped — never the place it started from. None — at once (the lens: its crop must not slide).
+       */
+      smooth?: true;
       /** The lens: the changed words to find in the element and measure. */
       text?: TextMark;
       /** A class change only a state shows: show the element as in it (src/agent/state-preview.ts). */
       state?: StateRequest;
       /**
-       * The lens, a version without the element: the box it has in the other version, from the top left of node `i` (its
-       * nearest ancestor both have) — that place is centred and answered for, the node itself is not lit.
+       * The lens, a version without the element: the box it has in the other version, from where the content of node `i`
+       * starts (its nearest ancestor both have; its own scroll taken out, as `SnapNode.place`) — that place is centred and answered for, the node itself is not lit.
        */
       place?: Rect;
     }
@@ -770,10 +887,13 @@ export type PortalMessage =
   /**
    * The portal draws this page at scale `k` (split view, lens): the overlay draws at 1 / k to keep its size on screen; `panel`
    * — where its item panel is, which the callout points to; `pan` — the view is zoomed past its cell and can be moved (space
-   * held in the page is the portal's grab then, src/agent/view-keys.ts).
+   * held in the page is the portal's grab then, src/agent/view-keys.ts); `touch` — on a phone's or a tablet's screen: a
+   * finger in place of the mouse (src/agent/touch.ts).
    */
-  | { type: "zoom"; k: number; panel?: PanelPlace; pan?: true }
+  | { type: "zoom"; k: number; panel?: PanelPlace; pan?: true; touch?: true }
   | { type: "resnapshot" }
+  /** The lens is open: draw the window as a picture at `scale` of its CSS pixels; the answer is `snapped` of the same `seq`. */
+  | { type: "snap"; seq: number; scale: number }
   | { type: "login-retry" }
   /** «Start over»: what the app keeps in this browser (storage, its cookies) is cleared; the frame loads anew right after. */
   | { type: "forget" }
@@ -792,6 +912,18 @@ export type PortalMessage =
     }
   /** The steps from the page's address to the state the probe looks at (`DATA_FRAME` only), then a snapshot. */
   | { type: "data-steps"; n: number; steps: Step[] }
+  /**
+   * The steps to take from the page as it opens, then what it shows (`PRESS_FRAME` only); `rest` — once nothing on it has
+   * changed for a while: an app that keeps its data in the browser draws it with no request to wait for.
+   */
+  | { type: "press"; n: number; steps: Step[]; rest?: true }
+  /**
+   * The version on screen: a copy of its storage goes down the port that comes with this. The portal holds neither end by
+   * then, so what is in the copy — the person's sign-in — passes by its code.
+   */
+  | { type: "storage-out" }
+  /** The vault (`VAULT_FRAME` only): the copy comes by the port that comes with this. */
+  | { type: "storage-in"; n: number }
   /** View mode: in split view the agent draws the ghost and the caret. */
   | { type: "mode"; split: boolean }
   /**
@@ -844,6 +976,11 @@ export type PortalMessage =
     }
   /** The focus has left the pair. */
   | { type: "caret-off" }
+  /**
+   * The leading version's field as the person types it: put the value in this version's field of that name, so the
+   * letters come in as they are typed. Only shown — the typing's step comes when it settles and is what counts.
+   */
+  | { type: "echo"; target: Anchor; value: string }
   /** Find the elements of tasks by the selectors their tools gave; the answer is `located`. */
   | { type: "locate"; seq: number; queries: Array<{ id: string; css: string }> };
 

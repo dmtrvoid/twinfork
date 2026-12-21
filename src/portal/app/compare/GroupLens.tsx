@@ -13,6 +13,7 @@ import { type Entry, explainOf } from "../../../compare/list.js";
 import { EXPLAIN } from "../../../text/explain-words.js";
 import { GROUP } from "../../../text/group-words.js";
 import { GROUP_LENS_WORDS, LENS_WORDS } from "../../../text/lens-words.js";
+import { MARK_WORD } from "../../../text/review-words.js";
 import { LENS_MIN_BAND } from "../../../text/rules.js";
 import { ExplainLines } from "./ExplainLines";
 import { decides } from "./fresh-press";
@@ -127,7 +128,7 @@ export function PatternRows({ view, className }: { view: GroupLensView; classNam
   const { row } = useLensView();
   const group = groupByKey(state.entries, view.key);
   // «↶ Undo K» beside «Accept» — what the card's buttons take (`useGroupSay`).
-  const { open, taken, accept, undo, busy, can, accepts, held } = useGroupSay(
+  const { open, taken, one, accept, undo, busy, can, accepts, held } = useGroupSay(
     group?.members ?? NO_MEMBERS,
   );
   const box = useRef<HTMLUListElement>(null);
@@ -186,13 +187,13 @@ export function PatternRows({ view, className }: { view: GroupLensView; classNam
               {...decides(`group-accept:${group.key}:${open.length}`)}
               onClick={() => void accept()}
             >
-              {GROUP.accept(open.length)}
+              {one ? "✓ Accept" : GROUP.accept(open.length)}
             </Button>
           )}
           {taken.length > 0 && (
             <>
               <span className="text-meta text-muted-foreground tabular-nums">
-                {GROUP.count(taken.length, group.members.length)}
+                {one ? MARK_WORD.accepted : GROUP.count(taken.length, group.members.length)}
               </span>
               <Button
                 variant="soft"
@@ -203,7 +204,7 @@ export function PatternRows({ view, className }: { view: GroupLensView; classNam
                 title={GROUP.undoName(taken.length, view.title)}
                 onClick={() => void undo()}
               >
-                {GROUP.undo(taken.length)}
+                {one ? "Undo accept" : GROUP.undo(taken.length)}
               </Button>
             </>
           )}
