@@ -9,20 +9,20 @@ switch or side by side. Differences of the interface and of the backend's behavi
 a list, you accept the items one by one, comments go back to the agent, and in the end one thing is
 decided: merge or discard.
 
-![Base and branch side by side: a click, a scroll and typing in one version happen in the other; the changed button is marked and the lens measures it](https://raw.githubusercontent.com/dmtrvoid/twinfork/main/docs/media/review.gif)
+![Base and branch side by side: a click, a scroll and typing in one version happen in the other; Twinfork goes to a change, shows 12 → 11 and its code; one change is sent back to the agent, the rest is accepted](https://raw.githubusercontent.com/dmtrvoid/twinfork/main/docs/media/review.gif)
 
 <sub>The demo app is a copy of [Conduit](https://github.com/TonyMckes/conduit-realworld-example-app) (MIT); the changes in its branches were made for the demo.</sub>
 
 <table>
 <tr>
-<td width="33%"><img src="https://raw.githubusercontent.com/dmtrvoid/twinfork/main/docs/media/root-cause.png" alt="A number that changed, traced from the screen to the server's answer and the line of code"></td>
+<td width="33%"><img src="https://raw.githubusercontent.com/dmtrvoid/twinfork/main/docs/media/root-cause.png" alt="A number that changed on the page, and under it the lines of code that changed it"></td>
 <td width="33%"><img src="https://raw.githubusercontent.com/dmtrvoid/twinfork/main/docs/media/api-change.png" alt="The pages look the same, but the API now sends a new field"></td>
-<td width="33%"><img src="https://raw.githubusercontent.com/dmtrvoid/twinfork/main/docs/media/round-2.png" alt="Round 2: the agent's fix and its answer, the accepted change stays accepted"></td>
+<td width="33%"><img src="https://raw.githubusercontent.com/dmtrvoid/twinfork/main/docs/media/round-2.png" alt="A question about a change, “Why this way?”, and the agent's answer in the same card"></td>
 </tr>
 <tr>
-<td>A number that changed, traced to the line of code</td>
+<td>A number that changed, and the lines of code that changed it</td>
 <td>The page is the same, the API answer is not</td>
-<td>The agent's next round: its answer and what to check</td>
+<td>Ask why: the agent answers in the same place</td>
 </tr>
 </table>
 
