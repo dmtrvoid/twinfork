@@ -3,11 +3,14 @@
 // the page drawn says nothing of the dialog. Read from the parsed text, never guessed: what the file alone does not tell is
 // told by no component. Nor does a component say all of itself: its code under a condition ran where an element of that code is
 // drawn (`Runs.by`). The keeper's side only (it parses).
+import type { DrawnBy } from "../compare/one-change.js";
+import { allBeside } from "./beside.js";
 import {
   draws,
   elementsIn,
   holderOf,
   isDrawn,
+  namesIn,
   type Proof,
   shownBy,
   usesAsDrawn,
@@ -49,6 +52,8 @@ export interface DrawnPiece {
 
 export interface Components {
   ids: readonly string[];
+  /** The names it takes from other modules. */
+  imports: ReadonlyArray<{ module: string; name: string }>;
   /** The lines of a component, or of a piece of the text. */
   linesOf(of: string | Proof): [number, number] | null;
   /** Which of them it is: by the line, else by a name only one of them has; null — not told. */
@@ -63,6 +68,16 @@ export interface Components {
   drawing(from: number, to: number, was?: readonly string[]): DrawnPiece[];
   /** The lines write a piece of an element: its tag, its text, how it looks — not what a press of it does. */
   writesElement(from: number, to: number, was?: readonly string[]): boolean;
+  /**
+   * What an edit changes in the file makes nothing of the element the component `drawn` has on the page `by` its markup: proved or
+   * not, beside.ts; null — it changes nothing here. `leads` — whether an import, by its module, brings another file of the edit.
+   */
+  beside(
+    drawn: Named,
+    by: DrawnBy,
+    lines: ReadonlyArray<{ from: number; to: number; was?: readonly string[] }>,
+    leads?: (module: string) => boolean,
+  ): boolean | null;
 }
 
 /** A changed file's components in each version. */
@@ -132,29 +147,34 @@ export function componentsOf(path: string, text: string): Components | null {
       ...(removedLines ? { removedLines } : {}),
     });
   };
+  const find = ({ name, line }: Named): Component | null => {
+    const at =
+      line === undefined
+        ? []
+        : all.filter((c) => lineAt(c.node.start) <= line && line <= lineAt(c.node.end - 1));
+    // Several begin on one line: the one it is called by, else the innermost.
+    const here = at.filter((c) => c.name === name).at(-1) ?? at.at(-1);
+    if (here) return here;
+    const named = all.filter((c) => c.name === name);
+    return named.length === 1 ? (named[0] ?? null) : null;
+  };
+  const elementAt = (line: number, column?: number): number | null => {
+    const here = elementsIn(file).filter((e) => lineAt(e.start) === line);
+    const at = here.find((e) => e.start - (file.starts[line - 1] ?? 0) === column);
+    // A build that tells the column otherwise: the line's only element is the one.
+    return (at ?? (here.length === 1 ? here[0] : undefined))?.start ?? null;
+  };
   return {
     ids: all.map((c) => c.id),
+    imports: namesIn(file).bindings.flatMap((b) =>
+      b.from ? [{ module: b.from.module, name: b.name }] : [],
+    ),
     linesOf(of) {
       const at = typeof of === "string" ? all.find((c) => c.id === of)?.node : of;
       return at ? [lineAt(at.start), lineAt(at.end - 1)] : null;
     },
-    find({ name, line }) {
-      const at =
-        line === undefined
-          ? []
-          : all.filter((c) => lineAt(c.node.start) <= line && line <= lineAt(c.node.end - 1));
-      // Several begin on one line: the one it is called by, else the innermost.
-      const here = at.filter((c) => c.name === name).at(-1) ?? at.at(-1);
-      if (here) return here.id;
-      const named = all.filter((c) => c.name === name);
-      return named.length === 1 ? (named[0]?.id ?? null) : null;
-    },
-    element(line, column) {
-      const here = elementsIn(file).filter((e) => lineAt(e.start) === line);
-      const at = here.find((e) => e.start - (file.starts[line - 1] ?? 0) === column);
-      // A build that tells the column otherwise: the line's only element is the one.
-      return (at ?? (here.length === 1 ? here[0] : undefined))?.start ?? null;
-    },
+    find: (drawn) => find(drawn)?.id ?? null,
+    element: elementAt,
     drawing(from, to, was) {
       const key = JSON.stringify([from, to, was]);
       const known = asked.get(key);
@@ -180,6 +200,15 @@ export function componentsOf(path: string, text: string): Components | null {
     },
     writesElement: (from, to, was) =>
       rangesOf(from, to, was).some((r) => nodesIn(file, r).some((n) => isDrawn(file, n))),
+    beside(drawn, by, lines, leads = () => false) {
+      const changed = lines.flatMap(({ from, to, was }) =>
+        rangesOf(from, to, was).flatMap((r) => nodesIn(file, r)),
+      );
+      const imported = namesIn(file).bindings.filter((b) => !!b.from && leads(b.from.module));
+      if (!changed.length && !imported.length) return null;
+      const body = find(drawn)?.node;
+      return !!body && allBeside(file, body, { by, elementAt }, changed, imported);
+    },
   };
 }
 

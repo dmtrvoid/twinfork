@@ -1,9 +1,37 @@
 # Changelog
 
 All notable changes to Twinfork are listed here. Pre-release versions are named exactly
-(`npx twinfork@0.1.0-beta.4`); a range such as `^0.1.0` does not pick them.
+(`npx twinfork@0.1.0-beta.5`); a range such as `^0.1.0` does not pick them.
 
 ## Unreleased
+
+## 0.1.0-beta.5 — 2026-12-26
+
+### Changed
+
+- **If the project names only half of its database address (`DB_HOST=localhost` with no port) and the config has `database: null`,
+  the review now stops: add what it says to `.twinfork/config.yml`.** Before, `migrate` and `seed` could run in your own database.
+- **`.twinfork/` is local to your main folder and out of git now. To share the config with a team, commit it yourself:
+  `git add -f .twinfork/config.yml`.**
+- **A branch its agent explained is one list of changes, and Twinfork shows where each one is**: only its place stays sharp in both
+  versions, “Show the way” goes there step by step, and a change you cannot see is not counted as shown. The two versions stand
+  side by side unless a page is new or removed.
+
+### Added
+
+- **Talk to the agent about a change.** Comment on it or on lines of its code (“Take it out”, “Why this way?”) and read the answer in
+  the same place. The review shows how far the agent is, and says when it stopped without answering.
+- A change opens from the page (click its number, or ⌘/Ctrl + click its outline), and D shows its code under the site.
+- `twinfork reset` removes Twinfork from a repository. It lists what goes and asks first.
+
+### Fixed
+
+- **Merging.** Work you accepted before it was committed can be committed from the merge dialog; “Merge into main” no longer needs
+  main checked out (git 2.38 or newer), and the agent is told about it. A decision in your name is no longer taken from the file
+  the agent writes.
+- **Starting a project.** Both databases start as one, a review can make its own user for the sign-in (`login.create`), and first
+  run copes better with `Procfile.dev`, the project's pnpm and committed `.env` files. When the project itself does not start, the
+  review says so and gives your agent a prompt.
 
 ## 0.1.0-beta.4 — 2026-12-21
 

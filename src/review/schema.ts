@@ -5,7 +5,7 @@
 import { z } from "zod";
 import { isElementKind } from "../compare/one-change.js";
 import { fromV1, type ReviewFileV1 } from "./migrate.js";
-import { REVIEW_VERSION, type ReviewFile, type Subject } from "./types.js";
+import { REVIEW_VERSION, type ReviewFile, type Unreadable } from "./types.js";
 
 const str = z.string({ error: "a string required" });
 const num = z.number({ error: "a number required" });
@@ -159,7 +159,31 @@ const ItemSchema = z.looseObject({
   thread: z.array(MessageSchema),
 });
 
-/** A comment on the whole branch — a person's remark with its round (`ReviewFile.branchNotes`). */
+/** The lines a comment is about (`NoteLines`). */
+const NoteLinesSchema = z.looseObject({
+  file: str,
+  side: z.enum(["base", "branch"], { error: "side must be base or branch" }),
+  from: num.int(),
+  to: num.int(),
+  first: str,
+  digest: str,
+});
+
+/** The change a comment is on (`NoteChange`). */
+const NoteChangeSchema = z.looseObject({
+  n: num.int(),
+  name: str,
+  part: str.optional(),
+  code: z.array(str),
+  lines: NoteLinesSchema.optional(),
+  decision: z.looseObject({ what: str, code: z.array(str) }).optional(),
+  others: num.int(),
+  also: z.array(str).optional(),
+});
+
+const taken = z.looseObject({ at: str, sent: z.boolean() });
+
+/** A comment of no item — a person's remark with its round and the agent's answers (`ReviewFile.branchNotes`). */
 const BranchNoteSchema = z.looseObject({
   ...base,
   from: z.literal("person"),
@@ -168,7 +192,32 @@ const BranchNoteSchema = z.looseObject({
   question: z.literal(true).optional(),
   fix: z.literal(true).optional(),
   group: RemarkGroupSchema.optional(),
-  withdrawn: z.looseObject({ at: str, sent: z.boolean() }).optional(),
+  reason: str.optional(),
+  change: NoteChangeSchema.optional(),
+  take: z.literal(true).optional(),
+  sentIn: z.number().optional(),
+  // A word of a kind this version does not know is kept and passed by (notes.ts `answerOf`), as in an item's thread.
+  answers: z
+    .array(
+      z.looseObject({
+        ...base,
+        from: z.literal("agent"),
+        type: str,
+        re: str,
+        text: str.optional(),
+      }),
+    )
+    .optional(),
+  withdrawn: taken.optional(),
+  accepted: taken.optional(),
+});
+
+/** The person's last word on a change of the branch (`ChangeWord`). */
+const ChangeWordSchema = z.looseObject({
+  key: str,
+  type: z.enum(["accept", "unaccept"], { error: "type must be accept or unaccept" }),
+  at: str,
+  unseen: z.literal(true).optional(),
 });
 
 const fields = {
@@ -179,6 +228,7 @@ const fields = {
   filledAt: z.number().optional(),
   startedOverAt: str.optional(),
   branchNotes: z.array(BranchNoteSchema).optional(),
+  changes: z.array(ChangeWordSchema).optional(),
 };
 
 const ReviewSchema = z.looseObject({
@@ -226,7 +276,9 @@ function explain(issue: z.core.$ZodIssue): string {
   return `${where}: ${issue.message}`;
 }
 
-export type ParsedReview = { ok: true; review: ReviewFile } | { ok: false; error: string };
+export type ParsedReview =
+  | { ok: true; review: ReviewFile }
+  | { ok: false; error: string; why: Unreadable };
 
 /** The text of a state file, or an already parsed value. The error names the first bad path. */
 export function parseReview(json: unknown): ParsedReview {
@@ -235,7 +287,11 @@ export function parseReview(json: unknown): ParsedReview {
     try {
       value = JSON.parse(json);
     } catch (e) {
-      return { ok: false, error: `Review file is not JSON: ${(e as Error).message}` };
+      return {
+        ok: false,
+        why: "not-json",
+        error: `Review file is not JSON: ${(e as Error).message}`,
+      };
     }
   }
   const version =
@@ -245,6 +301,7 @@ export function parseReview(json: unknown): ParsedReview {
   if (version === 1) {
     const wrong = (why: string): ParsedReview => ({
       ok: false,
+      why: "shape",
       error: `Review file of version 1 has the wrong shape, it cannot be read as version ${REVIEW_VERSION} — ${why}`,
     });
     const old = ReviewSchemaV1.safeParse(value, { reportInput: true });
@@ -264,6 +321,7 @@ export function parseReview(json: unknown): ParsedReview {
   else if (typeof version === "number" && version !== REVIEW_VERSION) {
     return {
       ok: false,
+      why: "shape",
       error: `Review file is of version ${version}; this Twinfork reads versions 1 to ${REVIEW_VERSION}`,
     };
   }
@@ -273,12 +331,7 @@ export function parseReview(json: unknown): ParsedReview {
   const first = parsed.error.issues[0];
   return {
     ok: false,
+    why: "shape",
     error: `Review file has the wrong shape — ${first ? explain(first) : "unknown error"}`,
   };
 }
-
-/** The subject of an upsert from a request body. */
-export const parseSubject = (value: unknown): Subject | null => {
-  const parsed = SubjectSchema.safeParse(value);
-  return parsed.success ? (parsed.data as unknown as Subject) : null;
-};

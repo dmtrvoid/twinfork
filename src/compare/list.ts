@@ -35,6 +35,7 @@ import {
   upsertPage,
   withPages,
   withParts,
+  withWay,
 } from "./one-change.js";
 import { onlySide, type Snapshot } from "./protocol.js";
 import type { Screen } from "./screen.js";
@@ -738,7 +739,7 @@ export function mergeVisit(
           )
         : undefined;
     const on = pages && pages.length > 1 ? pages : undefined;
-    const known = code !== undefined ? code : before?.code;
+    const known = code ? withWay(code, before?.code, item) : code === null ? null : before?.code;
     // Shown on another of its pages, its item is that page's: the key of the page it names stays for its group.
     const namedKey =
       page === visit.page
@@ -1044,21 +1045,6 @@ export function listSections(entries: Entry[]): {
   };
 }
 
-/** Counter of the toolbar: repeats count each instance, like the diff counts. */
-export function entryCounts(
-  entries: Entry[],
-): Record<"changed" | "added" | "removed" | "other", number> {
-  const c = { changed: 0, added: 0, removed: 0, other: 0 };
-  for (const e of entries) {
-    const n = isElement(e) ? (e.item.repeat?.count ?? 1) : 1;
-    if (e.kind === "added") c.added += n;
-    else if (e.kind === "removed") c.removed += n;
-    else if (isElement(e)) c.changed += n;
-    else c.other += n;
-  }
-  return c;
-}
-
 // ---------- the list of a compare session ----------
 
 /**
@@ -1087,6 +1073,8 @@ export class EntryList {
    * large. The list keeps the element through joins, a data root and the page; a group gone is the session's to close.
    */
   lens: LensSubject | null = null;
+  /** The parts of the open change on screen (parts-here.ts): the lens may hold one, they are no items of the list. */
+  parts: readonly ElementEntry[] = [];
   /** Entries the review has a record of (a verdict, a remark): kept as gone, never dropped. */
   keep: ReadonlySet<string> = new Set();
   /**
@@ -1645,7 +1633,7 @@ export class EntryList {
 
   /** The diff item of a live entry: node indexes of the current snapshots. */
   liveItem(uid: string | null): DiffItem | undefined {
-    const e = this.get(uid);
+    const e = this.get(uid) ?? this.parts.find((p) => p.uid === uid);
     if (e?.kind === "data") return e.live ? e.focus : undefined;
     return e && isElement(e) && e.live ? e.item : undefined;
   }
@@ -1663,11 +1651,11 @@ export class EntryList {
 
   /**
    * Put an entry into the lens (only a live one goes in); it becomes the selection too. Wider than `hasLens`, which
-   * is what the screen offers.
+   * is what the screen offers. A part of the open change is no item: nothing is selected with it.
    */
   openLens(uid: string | null): boolean {
     this.lens = uid && this.liveItem(uid) ? { kind: "item", uid } : null;
-    if (uid) this.select(uid);
+    if (uid) this.select(this.parts.some((p) => p.uid === uid) ? null : uid);
     return this.lens !== null;
   }
 

@@ -18,9 +18,14 @@ import { QUIET, RECHECK, REFACTORING } from "../text/review-words.js";
 import { linesWord, UNSHOWN } from "../text/unshown-words.js";
 import { FEEDBACK_PATH, TASKS_PATH } from "../twinfork-files.js";
 import { CHECKED_NOTE, isBlind } from "./by-eye.js";
+import type { Told } from "./changes.js";
 import { acceptedWords } from "./commit-words.js";
 import { fileWaitOf, rootsOf } from "./counting.js";
+import { changeSection, noteCommands, takenBack, toldNow, workCommands } from "./feedback-notes.js";
+import { acceptedLines, openSection, toldCount } from "./feedback-told.js";
+import { historyLine } from "./history.js";
 import { code, indent } from "./markdown.js";
+import { isQuestion, owedNotes } from "./notes.js";
 import { LINE } from "./package.js";
 import { placeWords } from "./place-words.js";
 import { readiness } from "./readiness.js";
@@ -30,9 +35,7 @@ import {
   acceptOf,
   conversationOf,
   effectArg,
-  isQuestion,
   isTaskWords,
-  liveNotes,
   owed,
   partMarks,
   roundOf,
@@ -43,7 +46,6 @@ import {
 import type {
   EditSubject,
   FileSubject,
-  Message,
   ObjectionState,
   PersonRemark,
   RemarkGroup,
@@ -138,6 +140,8 @@ export interface FeedbackContext {
    * conflict in now (`conflicts`; missing — not known).
    */
   update?: { main: string; sha: string; count?: number; conflicts?: string[]; before?: true };
+  /** «Ask the agent to commit»: the files of the reviewed work the branch does not have, and nothing else is asked of them. */
+  commit?: readonly string[];
   /**
    * The person's saved review could not be read (a broken draft, or one of another branch): the
    * accepts in it are lost and the review started from the branch's file. The agent is told.
@@ -148,6 +152,12 @@ export interface FeedbackContext {
    * (`mainChangesOf`, main-changes.ts). A file missing from it, or the whole field — not told.
    */
   mainChanges?: Record<string, Array<{ sha: string; subject: string }>>;
+  /**
+   * What the branch is told as now (reasons/telling.ts): its changes are what the person decides then, and a comment
+   * written on an earlier commit names its lines where they are now. Missing or null — not told: such a comment says which
+   * commit its lines are of.
+   */
+  told?: Told | null;
 }
 
 /** The header line of `feedback.md` when the person's accepts were not read. */
@@ -162,28 +172,6 @@ const isGoneFile = (item: ReviewItem): boolean =>
   item.subject.kind === "file" && item.gone !== undefined;
 
 const short = (sha: string) => (/^[0-9a-f]{8,40}$/.test(sha) ? sha.slice(0, 7) : sha);
-
-function historyLine(m: Message): string {
-  const who = m.from === "person" ? "you" : "agent";
-  switch (m.type) {
-    case "remark":
-      return `round ${m.round}, ${who}: ${isQuestion(m) ? "question" : "comment"} — ${indent(m.text, "    ")}`;
-    case "accept":
-      return `round ${m.round}, ${who}: accepted${m.note ? ` (${m.note})` : ""}`;
-    case "unaccept":
-      return `round ${m.round}, ${who}: acceptance undone`;
-    case "taken":
-      return `round ${m.round}, ${who}: taken`;
-    case "done":
-      return `round ${m.round}, ${who}: done${m.text ? ` — ${indent(m.text, "    ")}` : ""}`;
-    case "answered":
-      return `round ${m.round}, ${who}: answer${m.text ? ` — ${indent(m.text, "    ")}` : ""}`;
-    case "objection":
-      return `round ${m.round}, ${who}: objection on “${m.effect.label}”${m.text ? ` — ${indent(m.text, "    ")}` : ""}`;
-    case "withdraw":
-      return `round ${m.round}, ${who}: objection withdrawn`;
-  }
-}
 
 /** «AGENT_DID» of a reply in the agent's words: what it did. */
 const DID = { taken: "taken", done: "done", answered: "answer" } as const;
@@ -206,11 +194,8 @@ function objectionLines(item: ReviewItem, o: ObjectionState, root: string): stri
       `  - Your answer (round ${answer.round}, ${DID[answer.type]}): ${said}the person did not withdraw the objection: the answer did not convince them`,
     );
   }
-  const reply = `${REPLY_COMMAND} ${shellQuote(item.id)}`;
-  const effect = `--effect ${shellQuote(effectArg(item, m))}`;
-  out.push(
-    `  - Commands: ${code(`${reply} taken ${effect}`)}, then ${code(`${reply} done "…" ${effect}`)}`,
-  );
+  const effect = ` --effect ${shellQuote(effectArg(item, m))}`;
+  out.push(`  - ${workCommands(item.id, "done", effect)}`);
   return out;
 }
 
@@ -285,16 +270,14 @@ function itemBlock(
   if (isGoneFile(item)) out.push(`- Note: ${FILE_GONE}`);
   const places = whereToLook(item, remark?.text, changed);
   if (places.length) out.push(`- Where to look: ${places.join(", ")}`);
-  // A remark the agent still owes: its commands, the id quoted for the shell (an apostrophe in an
-  // id would break a hand-made '<id>').
+  // A remark the agent still owes: its commands.
   if (remark) {
-    const reply = `${REPLY_COMMAND} ${shellQuote(item.id)}`;
     // The words of an imported task are its remark of round 0 — said as the task they are.
     const imported = isTaskWords(item, remark);
     const asked = isQuestion(remark);
     const said = asked ? "Question" : imported ? LINE.task : "Comment";
     out.push(
-      `- Commands: ${code(`${reply} taken`)}, then ${code(`${reply} ${asked ? "answer" : "done"} "…"`)}`,
+      `- ${workCommands(item.id, asked ? "answer" : "done")}`,
       `- ${said}${imported ? "" : ` (round ${remark.round})`}: ${indent(remark.text)}`,
     );
     if (remark.group)
@@ -463,8 +446,11 @@ export function renderFeedback(
   // A Root cause with an open objection goes back whatever its verdict: the objection is work.
   const redo = items.filter((i) => !asked(i) && (!!owed(i).remark || objected(i)));
   const questions = items.filter(asked);
-  // The comments on the whole branch made in the round that goes back; a question among them is a question.
-  const notes = spec.fromPerson ? liveNotes(review.branchNotes, round) : [];
+  // The comments on the whole branch the agent has not answered, those written on an earlier commit and not sent yet too; a question among them is a question.
+  const owedOf = spec.fromPerson ? owedNotes(review.branchNotes, review.rounds) : [];
+  // One on a change is told under the change; the rest — of the branch as a whole, or said before a comment knew its change.
+  const onChanges = owedOf.filter((n) => n.change);
+  const notes = owedOf.filter((n) => !n.change);
   // A note the agent has had and the person took back is said withdrawn.
   const withdrawn = spec.fromPerson ? withdrawalsToSay(review) : [];
   const branchQuestions = notes.filter(isQuestion);
@@ -474,14 +460,16 @@ export function renderFeedback(
   const out: string[] = [spec.title(review.branch, round), ""];
   if (ctx.intent?.trim()) out.push(`Intent (.twinfork/intent.md): ${indent(ctx.intent)}`, "");
   out.push(`Base: ${short(ctx.base)} (merge-base with main). Branch: ${short(ctx.branch)}.`, "");
+  const told = (spec.fromPerson && ctx.told) || null;
+  const standing = readiness(review, told);
   if (spec.fromPerson) {
     // The head says how its numbers tie — the decisions are the screen's, the items below are the work.
-    const { decisions } = readiness(review);
+    const { decisions } = standing;
     const { total } = decisions;
-    const work = redo.length + questions.length;
+    const work = redo.length + questions.length + onChanges.length;
     if (total || work) {
       out.push(
-        `Twinfork counts decisions: ${acceptedWords(decisions)}. Below: the ${counted(work, "item", "items")} that need${work === 1 ? "s" : ""} work.`,
+        `${told ? `Twinfork counts your changes: ${toldCount(standing)}` : `Twinfork counts decisions: ${acceptedWords(decisions)}`}. Below: the ${counted(work, "item", "items")} that need${work === 1 ? "s" : ""} work.`,
         "",
       );
     }
@@ -490,16 +478,23 @@ export function renderFeedback(
   if (branchNotes.length) {
     out.push(
       `## To the whole branch (${branchNotes.length})`,
-      ...branchNotes.map((n) => `- ${indent(n.text)}`),
+      ...branchNotes.flatMap((n) => [`- ${indent(n.text)}`, `  - ${noteCommands(n)}`]),
       "",
     );
   }
 
+  out.push(
+    ...changeSection(
+      onChanges.map((n) => toldNow(n, review.rounds, ctx.told ?? null)),
+      review.branchNotes ?? [],
+    ),
+  );
+
   if (withdrawn.length) {
     out.push(
       `## Withdrawn (${withdrawn.length})`,
-      "Comments to the whole branch the person took back: do nothing about them, and undo what was done only for them.",
-      ...withdrawn.map((n) => `- ${indent(n.text)}`),
+      "Comments the person took back: do nothing about them, and undo what was done only for them.",
+      ...withdrawn.map(takenBack),
       "",
     );
   }
@@ -547,6 +542,19 @@ export function renderFeedback(
     out.push("");
   }
 
+  const commit = ctx.commit;
+  if (commit?.length) {
+    out.push(
+      `## Commit the work (${counted(commit.length, "file", "files")})`,
+      "The person looked at this work before it was committed and wants to merge it. Commit it now, as it is, with a message",
+      "that says what the branch changes for a person:",
+      ...commit.map((f) => `- ${code(f)}`),
+      `Commit your ${code(".twinfork/")} files (${code("reasons.json")}, ${code("intent.md")}, scenarios) with it. Change no code: any change is a new round to look at.`,
+      "A file of the list that is not part of this work — leave it uncommitted and say so in your answer.",
+      "",
+    );
+  }
+
   out.push("## How to work", ...spec.howTo, ...(items.some(objected) ? OBJECTIONS_HOW_TO : []), "");
 
   const roots = rootsOf(review.items, roundOf(review));
@@ -582,6 +590,7 @@ export function renderFeedback(
       ...questions.flatMap((i) => itemBlock(i, ctx, changed, evidence)),
       ...branchQuestions.flatMap((n) => [
         `- (the whole branch) Question (round ${n.round}): ${indent(n.text)}`,
+        `- ${noteCommands(n)}`,
         "",
       ]),
     );
@@ -596,7 +605,8 @@ export function renderFeedback(
       "",
     );
   }
-  if (accepted.length) {
+  const changes = told ? acceptedLines(standing, told) : [];
+  if (accepted.length || changes.length) {
     // One the person has not looked at in this round is said so.
     const unchecked = (i: ReviewItem) =>
       uncheckedIn(i, round) ? ` — ${RECHECK.agent(round)}` : "";
@@ -606,13 +616,15 @@ export function renderFeedback(
     const unseen = (i: ReviewItem) =>
       i.subject.kind === "edit" && isBlind(i) ? ` — ${EDIT_WORDS.acceptedUnseen}` : "";
     out.push(
-      `## ${h.accepted} (${accepted.length})`,
+      `## ${h.accepted} (${changes.length + accepted.length})`,
+      ...changes,
       ...accepted.map(
         (i) => `${describeSubject(i.subject).accepted}${byPerson(i)}${unseen(i)}${unchecked(i)}`,
       ),
       "",
     );
   }
+  out.push(...openSection(standing));
 
   return `${out.join("\n").trimEnd()}\n`;
 }

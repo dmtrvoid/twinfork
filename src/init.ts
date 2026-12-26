@@ -35,7 +35,7 @@ Service env values may use {{<service>.port}}, {{<service>.url}}, {{db.url}}, {{
 const SECRET_KEYS = ["password", "pass", "sslpassword"];
 
 /**
- * The sample address of the database without its password: config.yml is committed, and the
+ * The sample address of the database without its password: config.yml is a plain file, and the
  * password of the person's own database must not go into the repository. The pair's database is a
  * server of its own on localhost with a password of its own (src/db/postgres.ts, `access`), which
  * the app of a pair gets in its address. The password is whatever sits between the user's colon and the last `@`
@@ -70,9 +70,9 @@ export function sampleAddress(url: string): { url: string; had: boolean } {
   return { url: plainScheme(bare.url), had: bare.had };
 }
 
-/** Said over the test user's block: the file is committed with the repository. */
+/** Said over the test user's block: the file is a plain one, and a team may share it in git. */
 const LOGIN_NOTE =
-  " test user: the file is committed with the repository — use a test password, not a real one";
+  " test user: the password stands here as plain text — use a test one, not a real one";
 
 /**
  * The file as `init` writes it. `todo`: what the draft still lacks (`describeIssues`); the file then says so at its
@@ -351,12 +351,12 @@ export async function init(cwd: string, flags: InitFlags): Promise<number> {
     console.log(`\n${text}`);
     if (droppedPassword) {
       console.log(
-        "The password from the DB URL was not written to config.yml: the file is committed with the repository, and the review database is its own server on localhost with a password of its own.",
+        "The password from the DB URL was not written to config.yml: the file is plain text, and the review database is its own server on localhost with a password of its own.",
       );
     }
     if (config.login) {
       console.log(
-        `Test user (${config.login.user}) is written to config.yml with its password and the file is committed: use a test password, not a real one.`,
+        `Test user (${config.login.user}) is written to config.yml with its password as plain text: use a test password, not a real one.`,
       );
     }
 

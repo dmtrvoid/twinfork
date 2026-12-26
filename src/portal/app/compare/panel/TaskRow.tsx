@@ -15,6 +15,7 @@ import { AcceptMark } from "../review/AcceptMark";
 import { CardComposer } from "../review/Composer";
 import { ACTS, ActionError, QuestionButton, RowActions, useSay } from "../review/ItemActions";
 import { AgentWord } from "../review/marks";
+import { lineOf } from "../review/refusal";
 import { type Mark, useReviewView } from "../review/state";
 import { Thread } from "../review/Thread";
 import { Card, CardHead, type CardMode, Line, opens, SUB, taskWords } from "./RowParts";
@@ -183,7 +184,7 @@ function Found({
  */
 function TaskActions({ uid, mark, nothing }: { uid: string; mark: Mark; nothing: boolean }) {
   const { actions } = useCompare();
-  const { say, error, busy } = useSay();
+  const { say, error, busy } = useSay(lineOf("item", uid));
   const accepted = mark.verdict === "accepted";
   return (
     <div data-testid={`actions:${uid}`}>

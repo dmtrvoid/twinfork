@@ -11,11 +11,13 @@ import {
 import { linesToTell } from "../compare/rework-words.js";
 import type { AnsweredBy, EditMark, EditName, Nowhere } from "../review/types.js";
 import { LOOK_COLOURS, LOOK_FONT } from "../text/rules.js";
+import { SIDES } from "../types.js";
 import type { DiffCode } from "./diff-code.js";
 import { type CodeFacts, type Difference, type EditLines, tiesOf } from "./edit-seen.js";
 import type { BranchEdit } from "./edits.js";
 import { codeOfEntry } from "./entry-code.js";
-import { matches } from "./templates.js";
+import type { RouteDef } from "./routes.js";
+import { matches, routeOf } from "./templates.js";
 import type { MapFile } from "./types.js";
 
 /** An edit, what it is called by and the items (uids) it is seen by. */
@@ -29,6 +31,8 @@ export interface MapEdit extends BranchEdit {
   shown?: string[];
   /** Differences that come from this edit or from another, and which is not known: they say nothing of it being shown. */
   maybe?: string[];
+  /** Of `shown`, those it is said to make because the branch has no other edit (`Tie.byDefault`). */
+  byDefault?: string[];
   /** Of either, those no page draws while its own lines draw an element: in neither list (`EditSubject.answered`). */
   answered?: AnsweredBy[];
   /** Of the reworked elements among them, by uid: the lines this edit made of it, and those it or another did. */
@@ -37,12 +41,54 @@ export interface MapEdit extends BranchEdit {
   nowhere?: Nowhere;
 }
 
+/** The files the app's router names for an address, of the app that showed it; [] — it names none. */
+export type PageFiles = (address: string, app?: string) => readonly string[];
+
+/**
+ * By the routes of the branch. Of the files a route is drawn by, those no other route is: `<Guard><Page/></Guard>` is the page's
+ * by `Page`. The page for any address (`/*`) is of none.
+ */
+export function pageFilesOf(
+  routes: readonly RouteDef[],
+  appOf: (path: string) => string | null,
+): PageFiles {
+  const pages = routes.filter((r) => !r.layout && !r.api && !/^\/?\*$/.test(r.template));
+  // A template drawn into the page's own is a part of it, as what a component imports is.
+  const filesOf = (r: RouteDef) => [
+    ...r.files,
+    ...(r.views ?? []).filter((v) => v.call !== "include").map((v) => v.file),
+  ];
+  return (address, app) => {
+    const own = pages.filter((r) => !app || appOf(r.definedIn) === app);
+    const serving = routeOf([...new Set(own.map((r) => r.template))], address);
+    if (!serving) return [];
+    const [here, others] = [new Set<string>(), new Set<string>()];
+    for (const r of own)
+      for (const f of filesOf(r))
+        (routeOf([r.template], address) === serving ? here : others).add(f);
+    const alone = [...here].filter((f) => !others.has(f));
+    return alone.length ? alone : [...here];
+  };
+}
+
 export function seenEdits(
   entries: readonly Entry[],
   edits: ReadonlyArray<BranchEdit & { name: EditName }>,
   code: DiffCode,
   mapped: readonly MapFile[],
+  pageFiles: PageFiles,
 ): { edits: MapEdit[]; loose: string[] } {
+  const places = placesOf(mapped);
+  /** Of a new page: its own files, and the rest that may be on it — a file of other pages alone was only loaded there. */
+  const ledTo = (e: Entry): Pick<Difference, "led"> => {
+    if (e.kind !== "new-page") return {};
+    const rest = mapped.filter(
+      (f) =>
+        places.onPage(f.path, e.page) &&
+        (f.everywhere || !f.routes.length || f.routes.some((r) => matches(r, e.page))),
+    );
+    return { led: { own: pageFiles(e.page, e.app), rest: rest.map((f) => f.path) } };
+  };
   const differences = entries.flatMap((e): Difference[] => {
     if ("checking" in e && e.checking) return [];
     // A step of the person's the other version did not do, a page not compared: no difference the branch made.
@@ -57,17 +103,19 @@ export function seenEdits(
         label: e.label,
         detail: e.detail,
         page: e.page,
-        ...(isElement(e) ? { texts: textsOf(e) } : {}),
+        ...(isElement(e) ? { texts: textsOf(e), ...classesOf(e) } : {}),
         ...(e.kind === "reworked" ? { lines: linesToTell(explainOf(e)) } : {}),
         ...(code && "of" in code ? { code } : isElement(e) ? { selector: e.item.key } : {}),
+        ...(isElement(e) && waits(e) ? { waits: true as const } : {}),
         ...(is ? { look: is } : {}),
         ...(isElement(e) && e.wears ? { wears: e.wears } : {}),
         ...(e.kind === "data" ? askedBy(e.root) : {}),
         ...("under" in e && e.under ? { under: e.under } : {}),
+        ...ledTo(e),
       },
     ];
   });
-  const ties = tiesOf(differences, edits, { ...code, ...placesOf(mapped) });
+  const ties = tiesOf(differences, edits, { ...code, ...places });
   const out = edits.map((e): MapEdit => ({ ...e }));
   const offScreen = new Set(entries.filter(isOffScreen).map((e) => e.uid));
   const drawing = new Map<MapEdit, boolean>();
@@ -83,13 +131,21 @@ export function seenEdits(
     else e[how] = [...(e[how] ?? []), uid];
   };
   for (const [uid, tie] of ties) {
-    for (const i of tie.edits) tell(out[i] as MapEdit, uid, "shown");
+    for (const i of tie.edits) {
+      const e = out[i] as MapEdit;
+      tell(e, uid, "shown");
+      if (tie.byDefault) e.byDefault = [...(e.byDefault ?? []), uid];
+    }
     for (const i of tie.maybe ?? []) tell(out[i] as MapEdit, uid, "maybe");
     for (const [i, lines] of tie.lines ?? [])
       (out[i] as MapEdit).lines = { ...out[i]?.lines, [uid]: lines };
   }
   return { edits: out, loose: differences.map((d) => d.uid).filter((u) => !ties.has(u)) };
 }
+
+/** Where it stands was asked of each version that has it, and one has not answered yet (`ElementCode.by`). */
+const waits = ({ code, item }: ElementEntry): boolean =>
+  !!code?.by && SIDES.some((s) => item[s] !== undefined && code.by?.[s] === undefined);
 
 /** What the server answers and what the database keeps: no page draws it as it is. */
 const isOffScreen = (e: Entry): boolean => isBackendEntry(e) || e.kind === "schema";
@@ -123,6 +179,15 @@ const textsOf = (e: ElementEntry): string[] =>
     e.item.key,
     ...e.item.changes.flatMap((c) => [c.before, c.after]),
   ].filter((t): t is string => typeof t === "string" && t !== "");
+
+/** The classes one version alone gives it. */
+const classesOf = ({ item }: ElementEntry): Pick<Difference, "classes"> => {
+  const own = item.changes.filter((c) => c.field === "class");
+  const classes = own
+    .flatMap((c) => `${c.before ?? ""} ${c.after ?? ""}`.split(" "))
+    .filter(Boolean);
+  return classes.length ? { classes } : {};
+};
 
 /** A file is of a page: above every page, loaded on it, or its routes lead there; of others alone — it is of some, not of this. */
 export function placesOf(mapped: readonly MapFile[]): Pick<CodeFacts, "onPage" | "elsewhere"> {

@@ -85,6 +85,13 @@ export const UNSHOWN = {
       : ` (the review: ${where}), or merge as it is: twinfork merge --force`),
   /** The rest of the open decisions under them, folded: «Also 9 decisions not made». */
   beyondRest: (n: number): string => `Also ${counted(n, "decision", "decisions")} not made`,
+  /**
+   * The merge dialog, open under them: a comment of the person's the agent has not answered. After the name of what it is on,
+   * in quotes, goes `noReply`.
+   */
+  noAnswer: "Your comment has no answer yet",
+  noReply: "the agent has not replied",
+  leftUnanswered: "Merging now leaves it unanswered.",
   /** The way to try it: the address with the parameter, in both versions; the person writes the value. */
   open: (address: string): string => `Open ${address} in both`,
   /** The merge dialog: over the lines of a file not yet decided. */

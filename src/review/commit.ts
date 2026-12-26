@@ -8,11 +8,12 @@ import { tmpdir } from "node:os";
 import { join, normalize } from "node:path";
 import { writeAtomic } from "../fs-atomic.js";
 import { busyOn } from "../git/busy.js";
-import { fileAt, git, runGit, worktrees } from "../git/index.js";
+import { fileAt, git, isAncestor, localName, mainRef, runGit, worktrees } from "../git/index.js";
 import { HttpError } from "../http-error.js";
 import { shellQuote } from "../shell.js";
+import { ignoreLocalFiles } from "../state.js";
 import { MERGE_REFUSAL } from "../text/review-words.js";
-import { isKeeperFile, isTwinforkOwn } from "../twinfork-files.js";
+import { IGNORE_PATH, isKeeperFile, isTwinforkOwn, OWN_FILES } from "../twinfork-files.js";
 
 /** `-c user.name/user.email` for a repo that has no identity configured; empty otherwise. */
 export async function identityArgs(cwd: string): Promise<string[]> {
@@ -47,9 +48,8 @@ const textOf = (
 export const COMMIT_ARGS = ["commit", "-q", "--no-verify"];
 
 /**
- * Twinfork puts only the review's own files into a branch — the table of twinfork-files.ts. The rest of `.twinfork/` is the
- * project's code (`config.yml` says what Twinfork runs) and the keeper's files are never committed, so a
- * caller that named one would write code past the review: refused here, whoever calls.
+ * Twinfork puts only the review's own files into a branch (twinfork-files.ts). The rest of `.twinfork/` — the config, the
+ * keeper's files — is the main folder's, and anything outside it is the project's: refused here, whoever calls.
  */
 const reviewsOwn = (path: string) => {
   const p = normalize(path);
@@ -59,6 +59,56 @@ const reviewsOwn = (path: string) => {
 export interface Committed {
   sha: string;
   via: "worktree" | "plumbing";
+}
+
+const UNTRACKED = "twinfork: local files of .twinfork/ out of git, kept in the folder";
+
+/**
+ * The branch has local files of `.twinfork/` in git — the config, committed by an agent's `git add -A` before the folder
+ * ignored it: git would take them out of the project's folder on the way to any branch without them, and the project would
+ * be set up no more. They leave the branch in a commit of their own; in the folder it is open in they stay, ignored.
+ *
+ * Not touched: a file main has too (a team shares it there); a branch main has already — it would not be merged any more;
+ * one in the middle of a merge or a rebase, left for the next time.
+ */
+export async function untrackLocalFiles(root: string, branch: string): Promise<void> {
+  const main = await mainRef(root).catch(() => undefined);
+  if (!main || localName(main) === branch) return;
+  const ref = `refs/heads/${branch}`;
+  const localIn = async (rev: string) =>
+    (
+      await git(root, [
+        "ls-tree",
+        "-r",
+        "-z",
+        "--name-only",
+        "--full-tree",
+        rev,
+        "--",
+        ...OWN_FILES,
+      ])
+    )
+      .split("\0")
+      .filter((p) => p && isKeeperFile(p));
+  const has = await localIn(ref);
+  if (!has.length) return;
+  const mains = await localIn(main);
+  const local = has.filter((p) => !mains.includes(p));
+  // Main's own ignore file cannot be told to ignore them: out of git they would come back with the next `git add -A`.
+  if (!local.length || mains.includes(IGNORE_PATH)) return;
+  if ((await isAncestor(root, ref, main)) || (await busyOn(root, branch))) return;
+  const dir = (await worktrees(root)).find((w) => w.branch === branch)?.path;
+  if (dir) {
+    ignoreLocalFiles(dir);
+    const input = `${local.join("\0")}\0`;
+    await runGit(dir, ["update-index", "--force-remove", "-z", "--stdin"], { input });
+  }
+  await commitWithPlumbing(
+    root,
+    branch,
+    Object.fromEntries(local.map((p) => [p, null])),
+    UNTRACKED,
+  );
 }
 
 export async function commitToBranch(
@@ -85,6 +135,7 @@ export async function commitToBranch(
       "agent-busy",
     );
   }
+  await untrackLocalFiles(root, branch);
   const checkout = (await worktrees(root)).find((w) => w.branch === branch);
   return checkout
     ? commitInWorktree(checkout.path, files, message)

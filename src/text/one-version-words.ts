@@ -60,6 +60,11 @@ export const ONE_VERSION = {
    */
   reached: (step: string, option: boolean): string =>
     `${step} — base has no such ${option ? "option to choose" : "element"}: the branch's change`,
+  /** A reason's scenario that went on in the branch alone after the change: the rest is the branch's only. */
+  beyond: (reached: string, rest: number): string =>
+    rest > 0
+      ? `${reached}; ${rest} more ${rest === 1 ? "step" : "steps"} in the branch alone`
+      : reached,
   /** The title of a scenario that reached the branch's change: «Reached the change at step 2 of 3». */
   reachedTitle: (at: number, of: number): string => `Reached the change at step ${at} of ${of}`,
   /** The likely cause of an element that is there but hidden when a scenario reaches it: the frame's narrow layout. */

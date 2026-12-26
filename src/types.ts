@@ -31,8 +31,11 @@ export interface Step {
   tail: string[];
   /** One-line cause when failed, taken from the real output. */
   error?: string;
-  /** What a long wait says while it goes on (the answer a service gives for 30 s): the terminal prints it, the tail keeps it. */
-  note?: string;
+  /**
+   * What this run of the step said to the person (what a long wait is about, an edit of theirs no version gets), oldest
+   * first: the terminal prints each once, also after the step has ended; the tail keeps them too.
+   */
+  notes?: string[];
   /**
    * While its command runs: the command's process group and when its leader started (`processStart`). It outlives a
    * keeper killed hard; the next keeper ends it by these, only while it is still that command.
@@ -69,6 +72,12 @@ export interface SideState {
    */
   html?: Record<string, boolean>;
   /**
+   * Service name → the path of the sign-in page its «/» led to (`firstPage`, src/web-service.ts), heard by the same look
+   * as `html`. A service not here showed no sign-in form there, or its page was not read. `review` and the notice of an
+   * agent's hook say it when both versions are on one and the config names no user (`atSignIn`).
+   */
+  signIn?: Record<string, string>;
+  /**
    * Service name → what its health path still answered when the `health` step of this start stopped waiting: an HTTP 5xx
    * (`status`) — the server runs, its page fails: the health path, or the first of the config's `routes` (404 or 5xx) —
    * the line of its log that names why (`cause`, "" — none) and the log's last lines (`tail`). The
@@ -78,6 +87,15 @@ export interface SideState {
   steps: Step[];
   /** Seed ran on this database; a reused pair keeps its data and skips it. */
   seeded: boolean;
+  /** The database was made and is not whole yet: the user of `login.create` and the «after seeds» point are to come. */
+  filling?: boolean;
+  /** What the user of `login.create` was made by when the database was filled (`userStamp`); absent — no user was made. */
+  loginUser?: string;
+  /**
+   * The config this version was last brought up under (`configStamp`, src/config/load.ts): another one is a new
+   * environment, and a reuse brings both versions up again. Missing in state saved before it — taken as unchanged.
+   */
+  config?: string;
   /**
    * When this version's database last got its data anew — made and seeded, seeded again, reset to a
    * point (ms). What the person's clicks did before it is gone.
@@ -109,8 +127,8 @@ export type Liveness = "active" | "worktree-gone" | "merged" | "reset" | "branch
  * The branch commit the review stands on: a snapshot's own commit is no commit of the branch, the one it was taken on
  * is.
  */
-export const reviewedCommit = (p: Pick<Pair, "snapshot" | "sides">): string =>
-  p.snapshot?.tip ?? p.sides.branch.sha;
+export const reviewedCommit = (p: Pick<Pair, "snapshot" | "committed" | "sides">): string =>
+  p.snapshot?.tip ?? p.committed ?? p.sides.branch.sha;
 
 /** Work not committed in the branch's folder that the review does not show (`Pair.uncommitted`). */
 export interface Uncommitted {
@@ -120,7 +138,21 @@ export interface Uncommitted {
   count: number;
   /** When the work last changed (ms). */
   at: number;
+  /** The work is in the middle of an edit, by the last look at its code: «Always show latest» does not take it. */
+  broken?: BrokenWork;
 }
+
+/** What work not committed broke (src/pairs/whole.ts): a file that does not parse, an import of what is not there. */
+export type BrokenWork = {
+  /** The file that does not parse, or that imports. */
+  file: string;
+} & (
+  | { why: "syntax"; said: string }
+  /** `from` — the specifier of a file that is not there. */
+  | { why: "file"; from: string }
+  /** `from` — the file that does not export `name`. */
+  | { why: "name"; name: string; from: string }
+);
 
 export type PairStatus = "starting" | "ready" | "failed" | "stopped";
 
@@ -190,7 +222,14 @@ export interface Pair {
     files: number;
     /** The folder's work when it was taken (`FolderWork.sig`): the same — nothing newer to show. */
     sig?: string;
+    /** The agent's own files as the folder had them, when it has not committed them (a tree, `agentTreeOf`). */
+    agent?: string;
   };
+  /**
+   * The snapshot the branch's version runs was committed since as this commit, the same code to the line: the review
+   * stands on it, nothing was built again and no round opened. Missing — the version runs the branch's own commit.
+   */
+  committed?: string;
   /**
    * Work in the branch's folder the review does not show — not committed, and not the snapshot the branch's version
    * is: the line «Not committed: … changed · N s ago». Missing — the review shows the folder.
@@ -374,6 +413,30 @@ export interface BranchInfo {
  * it; `none` — nobody listens and nothing can be started.
  */
 export type WakeState = "waiting" | "start" | "none";
+
+/** A turn of an agent running on a branch now (src/portal/turns.ts); times in ms. */
+export interface AgentTurn {
+  since: number;
+  /** `review` — it works through what the person sent from the review; `chat` — the person asked in the agent's chat. */
+  asked: "review" | "chat";
+  /** When it is no longer said to be running, if nothing more is heard of it (`AGENT_TURN_QUIET_MS`). */
+  until: number;
+}
+
+/**
+ * The branch's last turn, known to be over, while none runs (src/portal/turns.ts); times in ms. Said at once: the screen lets
+ * `AGENT_STOPPED_AFTER_MS` pass before it says the agent stopped — the next turn may be on its way.
+ */
+export interface AgentStopped {
+  /** `at` — when it ended, or something was last heard of its agent. */
+  at: number;
+  since: number;
+  asked: AgentTurn["asked"];
+  /** The adapter's name of its agent. */
+  agent: string;
+  /** Its session has ended and Twinfork can continue it (`WakeState` `start`). */
+  start: boolean;
+}
 
 /** What «Send back to agent» did about starting the agent (only when its session had ended). */
 export type AgentStart = { state: "started" } | { state: "failed"; reason: string };

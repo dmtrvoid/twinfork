@@ -25,6 +25,8 @@ export type ManagerPort = Pick<
   | "retry"
   | "setAutoFollow"
   | "setFollowEdits"
+  | "lookAtTip"
+  | "lookAtMain"
   | "savePoint"
   | "resetTo"
   | "putRows"

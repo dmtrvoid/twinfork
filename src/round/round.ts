@@ -28,6 +28,8 @@ export interface RoundMemory {
   at?: string;
   /** Portal: the branch commit the pair was last up on; up on another is the next round. */
   up?: string;
+  /** Portal: the agent's files the pair was last seen with, not committed yet (`Pair.snapshot.agent`). */
+  agent?: string;
   /** Proxies: the pair went down since its proxies were up; up again brings them back. */
   down?: boolean;
 }
@@ -80,13 +82,16 @@ export type KeeperCommand =
   | { type: "clear-note" };
 
 export type PortalEvent =
-  /** The branch tip moved; `code` — since the pair's commit, `scenarios` — in `.twinfork/scenarios/` since `from`. */
-  | { type: "tip"; from: string; to: string; code: boolean; scenarios: boolean }
+  /**
+   * The branch tip moved; `code` — since the commit the review stands on (`reviewedCommit`), `scenarios` — in
+   * `.twinfork/scenarios/` since `from`, `reasons` — in `.twinfork/reasons.json` since `from`.
+   */
+  | { type: "tip"; from: string; to: string; code: boolean; scenarios: boolean; reasons: boolean }
   /**
    * The keeper says the pair changed: its branch commit and status now; `older` — on an older commit the person chose:
-   * no round of its own, the review is not touched.
+   * no round of its own, the review is not touched; `agent` — the agent's own files, not committed, it is read with.
    */
-  | { type: "pair"; sha: string; status: PairStatus; older?: boolean };
+  | { type: "pair"; sha: string; status: PairStatus; older?: boolean; agent?: string };
 
 export type PortalCommand =
   /** The review of the pair goes to a round of its commit (a review nobody opened has none). */
@@ -98,6 +103,8 @@ export type PortalCommand =
   | { type: "mark-up" }
   /** The agent's copy of the review (`.twinfork/state.json`) joins it. */
   | { type: "absorb" }
+  /** The open pages read the branch's reasons again: a commit of only them moves no pair, so none would. */
+  | { type: "reread-reasons" }
   /** The open pages list the scenarios again. */
   | { type: "reread-scenarios" }
   /** Every scenario plays in the open compare screens. */
@@ -196,6 +203,7 @@ function follow(memory: RoundMemory, event: KeeperEvent): Decision<KeeperCommand
 function review(memory: RoundMemory, event: PortalEvent): Decision<PortalCommand> {
   if (event.type === "tip") {
     const commands: PortalCommand[] = [{ type: "absorb" }];
+    if (event.reasons) commands.push({ type: "reread-reasons" });
     if (event.scenarios) {
       commands.push({ type: "reread-scenarios" });
       // New code the pair is not on yet: its round plays them once it is up.
@@ -211,6 +219,11 @@ function review(memory: RoundMemory, event: PortalEvent): Decision<PortalCommand
   if (sha !== memory.at) {
     m = { ...m, at: sha };
     commands.push({ type: "start-round" });
+  }
+  // Told anew over the same code (or committed since): no round says it to the open pages.
+  if (event.agent !== memory.agent) {
+    m = { ...m, agent: event.agent };
+    commands.push({ type: "reread-reasons" }, { type: "reread-scenarios" });
   }
   if (status !== "ready") return { memory: m, commands };
   commands.push({ type: "mark-up" });

@@ -2,8 +2,8 @@
 // one reading for the card in «Decide», the head's «N lines to look at» and the merge dialog. What waits is the one table
 // (./counting.ts `fileWaitOf`); this only collects what it says about `unshown`. A leaf of the review: types and the table.
 import { fileWaitOf, rootsOf } from "./counting.js";
-import { verdictOf } from "./thread.js";
-import type { ReviewItem, Unshown } from "./types.js";
+import { objectionsByEdit, openObjections, verdictOf } from "./thread.js";
+import type { ReviewItem, UnprovenFile, Unshown } from "./types.js";
 
 /** A file of the review with lines no item shows. */
 export interface UnshownFile {
@@ -93,6 +93,26 @@ export function openBeyond(files: readonly UnshownFile[]): UnshownFile[] {
   return files.flatMap((f) => {
     const rows = f.accepted ? [] : f.rows.filter((r) => r.beyond);
     return rows.length ? [{ ...f, rows, lines: unshownLines(rows) }] : [];
+  });
+}
+
+/**
+ * Of the places the screen cannot prove (`Readiness.unproven`), those «I checked these N myself» accepts: not the ones with
+ * the person's open comment or objection — it is their last word there, and a tick over a list does not take it back. The
+ * dialog counts and names these; the keeper accepts these.
+ */
+export function checkedByTick(
+  unproven: readonly UnprovenFile[],
+  items: readonly ReviewItem[],
+  round: number,
+): UnprovenFile[] {
+  const byId = new Map(items.map((i) => [i.id, i]));
+  const objected = objectionsByEdit(items, rootsOf(items, round).ids);
+  return unproven.filter(({ id }) => {
+    const item = byId.get(id);
+    return (
+      !!item && verdictOf(item) !== "remark" && !openObjections(item).length && !objected.has(id)
+    );
   });
 }
 

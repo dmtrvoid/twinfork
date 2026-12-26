@@ -9,6 +9,7 @@ import { Note } from "@/components/work";
 import { cn } from "@/lib/utils";
 import { NOT_ALONE } from "../../../compare/alone.js";
 import { SILENT_MS, silentReason, type Unavailable } from "../../../compare/answering.js";
+import { shellQuote } from "../../../shell.js";
 import { DIVERGED } from "../../../text/diverged-words.js";
 import { plural } from "../../../text/labels.js";
 import {
@@ -17,7 +18,8 @@ import {
   notDrawnTitle,
   notDrawnYet,
 } from "../../../text/not-drawn-words.js";
-import { DECISION, LOAD_ERROR, NOT_LOGGED_IN } from "../../../text/review-words.js";
+import { AGENT_FILE, DECISION, LOAD_ERROR, NOT_LOGGED_IN } from "../../../text/review-words.js";
+import { restoreCommand } from "../../../text/shell-words.js";
 import {
   DISCARDED_BODY,
   downBody,
@@ -44,10 +46,14 @@ import { SIDES, type Side } from "../../../types.js";
 import { keeper } from "../../keeper";
 import { SIDE_NAMES, STEP_NAMES } from "../pairs/format";
 import { Link, navigate, setLoginInAddress } from "../router";
+import { stripTop, useStageSize } from "./geometry";
 import { ItemTile } from "./ItemTile";
 import { SIDE_BG } from "./kinds";
 import { type CompareState, type LoadPart, useCompare } from "./model";
+import { useKeptPage } from "./page-keep";
+import { opensNow } from "./ShowGlass";
 import { guestsOf, listSays } from "./screenSays";
+import { stripUp } from "./view-zoom";
 
 /** A name from the page or the code inside a sentence of a note. */
 const Code = ({ children }: { children: ReactNode }) => (
@@ -69,13 +75,17 @@ const NOT_LOADED: Record<LoadPart, string> = {
 export function Banners() {
   const { state } = useCompare();
   // The review is gone — what the other banners say of its versions is moot.
-  if (state.removed) return <RemovedBanner discarded={state.discarded} />;
+  if (state.removed) {
+    const branch = state.view ? shellQuote(state.view.branch) : "<branch>";
+    return <RemovedBanner discarded={state.discarded} branch={branch} />;
+  }
   return (
     <>
       <DivergedBanner />
       <UnavailableBanner />
       <LoadFailed />
       <ReviewLoadError />
+      <AgentFileUnreadable />
       <PageBanner />
       <PartialBanner />
       <LoginHintBanner />
@@ -86,77 +96,35 @@ export function Banners() {
 }
 
 /**
- * The versions diverged: a mirrored click did
- * something in one version only, or the page opened with another choice made — the two show different states, what
- * differs since is held back. The way out: the person's next click in the idle version, not repeated; after a click,
- * both versions anew as well.
+ * «Different start»: the page opened with another choice made — the two versions show different states before any step,
+ * and what differs since is held back. A click that only one version followed is not said here: it is a card on the frame
+ * that did not follow (DivergedFrame), and while the person points the frame says it too.
  */
 function DivergedBanner() {
   const { state, actions } = useCompare();
   const diverged = state.diverged;
   // A parting that is a field's check — its item says it, no line over the site.
   if (!diverged || diverged.check) return null;
-  // A dead end is a card on the frame that did not follow (DivergedFrame); the line stays for «Different start» only,
-  // and while the person points the frame says it.
   if (diverged.cause !== "start" || diverged.aligning) return null;
-  const acted = SIDE_NAMES[diverged.acted];
   const idle = SIDE_NAMES[diverged.idle];
-  const start = diverged.cause === "start";
-  // A click on what only one version has: expected to part them, not an alarm.
-  const missing = diverged.missing === true;
   const chosen = diverged.inputs.map((x) => DIVERGED.input(x.label, x.base, x.branch)).join("; ");
-  const title = diverged.aligning
-    ? DIVERGED.aligningTitle(idle)
-    : start
-      ? DIVERGED.startTitle
-      : missing
-        ? DIVERGED.newTitle(diverged.step, acted)
-        : DIVERGED.title(diverged.step);
-  const text = diverged.aligning
-    ? DIVERGED.aligningBody(idle, acted)
-    : start
-      ? DIVERGED.startBody(chosen, diverged.hidden)
-      : DIVERGED.body(acted, idle, diverged.hidden, missing, diverged.unrepeated);
   return (
-    <div
-      data-diverged={diverged.aligning ? "aligning" : diverged.cause}
-      data-testid="diverged-banner"
-    >
+    <div data-diverged="start" data-testid="diverged-banner">
       <Note
-        className={
-          start ? "bg-kind-reworked-soft" : missing ? "bg-kind-added-soft" : "bg-kind-changed-soft"
-        }
-        icon={
-          start ? (
-            <ItemTile kind="reworked" glyph="◇" />
-          ) : missing ? (
-            <ItemTile kind="added" />
-          ) : (
-            <ItemTile kind="changed" glyph="!" />
-          )
-        }
-        title={title}
-        text={text}
+        className="bg-kind-reworked-soft"
+        icon={<ItemTile kind="reworked" glyph="◇" />}
+        title={DIVERGED.startTitle}
+        text={DIVERGED.startBody(chosen, diverged.hidden)}
         actions={
           <>
-            {diverged.aligning ? (
-              <NoteButton onClick={() => actions.alignDiverged(false)}>
-                {DIVERGED.cancel}
-              </NoteButton>
-            ) : (
-              <NoteButton onClick={() => actions.alignDiverged(true)}>
-                {start ? DIVERGED.sameStart(idle) : DIVERGED.align(idle)}
-              </NoteButton>
-            )}
+            <NoteButton onClick={() => actions.alignDiverged(true)}>
+              {DIVERGED.sameStart(idle)}
+            </NoteButton>
             {/* What was found since is the step's tree — its card in the list. */}
             {diverged.item && (
               <NoteButton onClick={() => diverged.item && actions.select(diverged.item)}>
                 {DIVERGED.toStep}
               </NoteButton>
-            )}
-            {/* Both anew open the page as it opens: the same other start again. */}
-            {!start && (
-              <NoteButton onClick={() => actions.reloadFrames()}>{DIVERGED.reload}</NoteButton>
             )}
           </>
         }
@@ -165,13 +133,13 @@ function DivergedBanner() {
   );
 }
 
-/** The keeper removed the review while its screen was open; the frames are let go. */
-function RemovedBanner({ discarded }: { discarded: boolean }) {
+/** The keeper removed the review while its screen was open; the frames are let go. `branch` — as a shell takes it. */
+function RemovedBanner({ discarded, branch }: { discarded: boolean; branch: string }) {
   return (
     <div data-removed>
       <Note
         title={discarded ? DECISION.discarded : REMOVED_TITLE}
-        text={discarded ? DISCARDED_BODY : REMOVED_BODY}
+        text={discarded ? DISCARDED_BODY : <Said pieces={REMOVED_BODY(restoreCommand(branch))} />}
       />
     </div>
   );
@@ -348,23 +316,56 @@ function ReviewLoadError() {
   );
 }
 
+/** The agent committed a copy of the review that does not read. Nothing to press: the agent writes it again. */
+function AgentFileUnreadable() {
+  const { state } = useCompare();
+  const file = state.review?.agentFileUnreadable;
+  if (state.status !== "ready" || !file) return null;
+  return (
+    <Note
+      data-agent-file-unreadable
+      tone="warning"
+      title={AGENT_FILE.title}
+      text={AGENT_FILE.text(file)}
+    />
+  );
+}
+
+/**
+ * The pages are being captured: a line at the foot of the sites, over them. It comes and goes with every page — in the flow
+ * above the sites it moved them down and up again, and made each page lay itself out anew.
+ */
+export function Capturing() {
+  const { state } = useCompare();
+  const size = useStageSize();
+  const kept = useKeptPage();
+  const { diff, status } = state;
+  if (state.removed || listSays(state).stopped === "paused" || opensNow(state) || kept) return null;
+  if (status !== "loading" && !(status === "ready" && diff.state === "loading")) return null;
+  return (
+    <div
+      data-capturing
+      style={stripUp(state) ? { bottom: size.h - stripTop(size) + 12 } : undefined}
+      className="pointer-events-none absolute bottom-15 left-1/2 z-20 flex max-w-[calc(100%-24px)] -translate-x-1/2 items-center gap-2 rounded-[10px] border border-border bg-pane px-3 py-1.5 text-meta text-muted-foreground shadow-lift"
+    >
+      <Loader2 className="size-3.25 shrink-0 animate-spin" />
+      <span>
+        Capturing pages…{" "}
+        {diff.notDrawn && <span data-not-drawn-yet>{notDrawnYet(diff.notDrawn)}</span>}
+      </span>
+    </div>
+  );
+}
+
 /** What stands in for the list on a page that cannot be compared element by element. */
 function PageBanner() {
   const { state, actions } = useCompare();
-  const { diff, login, status } = state;
+  const { diff, login, loginSent, status } = state;
   const { stopped } = listSays(state);
   // On pause the list waits for both versions, not for a snapshot — the banner above says why.
   if (stopped === "paused") return null;
-  if (status === "loading" || (status === "ready" && diff.state === "loading")) {
-    return (
-      <div className="flex items-center gap-2 px-2.5 py-1.5 text-meta text-muted-foreground">
-        <Loader2 className="size-3.25 animate-spin" />
-        Capturing pages…
-        {diff.notDrawn && <span data-not-drawn-yet>{notDrawnYet(diff.notDrawn)}</span>}
-      </div>
-    );
-  }
-  if (status !== "ready") return null;
+  // While the pages are being captured, `Capturing` says so over the sites.
+  if (status !== "ready" || diff.state === "loading") return null;
   // held — a version has not caught up, so a page state read off snapshots that did
   // not meet (new, rewritten) is not told either; the row «Comparing…» over the items says it waits.
   const settled = stopped === null;
@@ -380,6 +381,29 @@ function PageBanner() {
     );
   }
 
+  // The same address, and still no page of base's rewritten: the branch came here through what it added.
+  if (settled && diff.state === "rewritten" && state.lone === "branch") {
+    return (
+      <Note
+        icon={<ItemTile kind="added" />}
+        title="New screen"
+        text="base has no way to it. Nothing to compare with — review the branch's screen as a whole."
+        actions={<NoteButton onClick={() => actions.setTop("base")}>Show base</NoteButton>}
+      />
+    );
+  }
+
+  if (settled && diff.gone) {
+    return (
+      <Note
+        icon={<ItemTile kind="removed" />}
+        title="Page removed"
+        text="the branch has no such page. Nothing to compare with — this is the page as base has it."
+        actions={<NoteButton onClick={() => actions.setTop("branch")}>Show branch</NoteButton>}
+      />
+    );
+  }
+
   // What the branch shows past something it added is framed on the page: base is not there to compare with.
   if (settled && diff.state === "rewritten" && !state.showAll && state.alone === NOT_ALONE) {
     const n = diff.counts.changed + diff.counts.added + diff.counts.removed;
@@ -389,8 +413,15 @@ function PageBanner() {
         title="Page rewritten"
         text={
           <>
-            {Math.round(diff.matchRate * 100)}% of elements matched (threshold 30%) — an element
-            list would be noise. Switch with <Kbd variant="quiet">`</Kbd> and compare by eye.
+            {Math.round(diff.matchRate * 100)}% of elements matched — an element list would be
+            noise.{" "}
+            {state.mode === "split" ? (
+              "Compare the two versions by eye."
+            ) : (
+              <>
+                Switch with <Kbd variant="quiet">`</Kbd> and compare by eye.
+              </>
+            )}
           </>
         }
         actions={
@@ -432,12 +463,22 @@ function PageBanner() {
 
   if (diff.state === "login-failed") {
     const sides = (["base", "branch"] as const).filter((s) => login[s] === "failed");
-    const form = state.signIn || !state.view?.login?.path;
+    // The form went, and the site asks for something more; or there was none to send.
+    const asked = sides.filter((s) => loginSent[s]);
+    const formless = sides.filter((s) => !loginSent[s]);
+    const path = state.view?.login?.path;
+    const form = state.signIn || (!asked.length && !path);
     const trying = login.base === "trying" || login.branch === "trying";
     return (
       <Note
         icon={<Lock aria-hidden className="size-3.25" strokeWidth={1.8} />}
-        title={form ? "Page behind login; auto-login failed" : NOT_LOGGED_IN.noFormTitle}
+        title={
+          form
+            ? "Page behind login; auto-login failed"
+            : asked.length
+              ? NOT_LOGGED_IN.asksTitle
+              : NOT_LOGGED_IN.noFormTitle
+        }
         text={
           form ? (
             <>
@@ -445,7 +486,10 @@ function PageBanner() {
               submitting. No list is built so as not to show an empty diff.
             </>
           ) : (
-            NOT_LOGGED_IN.noForm(sides, state.view?.login?.path ?? "")
+            <>
+              {asked.length > 0 && <p>{NOT_LOGGED_IN.asks(asked)}</p>}
+              {formless.length > 0 && <p>{NOT_LOGGED_IN.noForm(formless, path ?? "")}</p>}
+            </>
           )
         }
         actions={

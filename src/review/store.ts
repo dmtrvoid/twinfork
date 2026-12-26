@@ -10,20 +10,26 @@ import {
   draftLost,
   draftPath,
   noteDraft,
+  unreadCopyPath,
 } from "../branch-state.js";
 import { portable } from "../compare/list.js";
 import { writeAtomic } from "../fs-atomic.js";
 import { ensureTwinforkDir } from "../state.js";
+import { dropAcceptsFile, readAcceptsFile } from "./accepts-file.js";
 import { readBranchReview } from "./branch-review.js";
+import { acceptChanges, type Told } from "./changes.js";
 import { fromBranch } from "./checked.js";
 import { isLeft } from "./counting.js";
 import { joinInto, lift, mergeReviews } from "./join.js";
+import { notesFromBranch } from "./notes.js";
+import { agentsPart } from "./persons-word.js";
 import { sayTo } from "./say.js";
 import { carried, settled } from "./settle.js";
 import { resultsHold, signatureOf, valuesOf } from "./signature.js";
 import { startedOver, startedOverNow } from "./start-over.js";
 import { isEdit, isEntry, isSessionAction, isTask } from "./subject.js";
 import {
+  type AgentFileUnreadable,
   type Message,
   type ObjectionInput,
   REVIEW_VERSION,
@@ -33,6 +39,7 @@ import {
   type SayInput,
   type SeenUpdate,
   type Subject,
+  type Unreadable,
 } from "./types.js";
 
 export type { ObjectionInput, SayInput, SeenUpdate };
@@ -84,7 +91,7 @@ function pagesSeen(
 }
 
 export class ReviewStore {
-  /** Why the draft or the branch file was not used; the review started from what was readable. */
+  /** Why the draft was not used; the review started from the branch's file. */
   loadError: string | undefined;
   /**
    * The draft was there and not usable (broken, or of another branch): the person's accepts in it
@@ -97,6 +104,11 @@ export class ReviewStore {
    * the person's first word, as `draftUnreadable` does.
    */
   lost = false;
+  /**
+   * The agent's copy of the review in the branch does not read: its answers are not taken. As the keeper last found it
+   * (`noteAgentFile`); the screen says so. Undefined — it reads, or there is none.
+   */
+  agentFileUnreadable: AgentFileUnreadable | undefined;
   /**
    * The draft is known to be on disk: read at `load`, or written. False from the branch's end (`archive`) until the
    * next write — a draft that went to the archive on purpose is never written back (`restoreIfGone`).
@@ -147,13 +159,37 @@ export class ReviewStore {
         const read = readBranchReview(text, this.opts.branch);
         // What the branch's file says of a checked round is not this keeper's word (checked.ts).
         if (read.kind === "mine")
-          this.review = { ...read.review, rounds: read.review.rounds.map(fromBranch) };
-        else if (read.kind === "broken") errors.push(`branch file: ${read.error}`);
+          this.review = {
+            ...read.review,
+            rounds: read.review.rounds.map(fromBranch),
+            ...(read.review.branchNotes
+              ? { branchNotes: notesFromBranch(read.review.branchNotes) }
+              : {}),
+          };
       }
     }
     if (errors.length) this.loadError = errors.join("; ");
+    this.takeAcceptsFile();
     this.checkpoint = this.review;
     return this.review;
+  }
+
+  /**
+   * The accepts of the branch's changes that an earlier version kept in a file of their own come into the review, as one more
+   * copy of it: a word said later, or «Start over», is not undone by them. The file goes once the draft with them is on disk —
+   * at the load, as the draft of an earlier name moves then (`adoptLegacyDraft`); not written — it is read again next time.
+   */
+  private takeAcceptsFile(): void {
+    const { root, branch } = this.opts;
+    const changes = readAcceptsFile(root, branch);
+    if (!changes.length) return;
+    this.review = mergeReviews(this.review, { ...emptyReview(branch), changes });
+    try {
+      this.save();
+      dropAcceptsFile(root, branch);
+    } catch {
+      // A full disk: they are in memory, and in their file.
+    }
   }
 
   private readDraft(errors: string[]): ReviewFile | undefined {
@@ -181,7 +217,7 @@ export class ReviewStore {
     archiveDraft(this.opts.root, this.opts.branch, tip);
     const before = JSON.stringify(this.review);
     await this.load();
-    if (JSON.stringify(this.review) !== before) for (const fn of [...this.listeners]) fn();
+    if (JSON.stringify(this.review) !== before) this.tell();
   }
 
   get(): ReviewFile {
@@ -370,22 +406,29 @@ export class ReviewStore {
     return this.now().toISOString();
   }
 
-  say(itemId: string, input: SayInput): Message {
+  /** `told` — what the branch is told as now: a comment on a change of it is read by it; null — it is not told. */
+  say(itemId: string, input: SayInput, told: Told | null = null): Message {
     const round = this.round();
     const stamp = {
       id: `p-${round}-${randomBytes(4).toString("hex")}`,
       at: this.now().toISOString(),
     };
-    const said = sayTo(this.review, itemId, input, stamp, round);
+    const said = sayTo(this.review, itemId, input, stamp, round, told);
     this.review = said.review;
-    // The person's first word into the draft: the draft is theirs again, the banner about the old
-    // one is done with. Not the keeper's own writes (opening a round, the screen's list): those
-    // come at once after the load and would take the banner away before anyone saw it.
+    this.personSaid();
+    return said.message;
+  }
+
+  /**
+   * The person's first word into the draft: the draft is theirs again, the banner about the old one is done with. Not the
+   * keeper's own writes (opening a round, the screen's list): those come at once after the load and would take the banner away
+   * before anyone saw it.
+   */
+  private personSaid(): void {
     this.loadError = undefined;
     this.draftUnreadable = false;
     this.lost = false;
     this.commit();
-    return said.message;
   }
 
   /**
@@ -398,19 +441,68 @@ export class ReviewStore {
    */
   startOver(): void {
     this.review = startedOver(this.review, this.now().toISOString());
-    this.loadError = undefined;
-    this.draftUnreadable = false;
-    this.lost = false;
-    this.commit();
+    this.personSaid();
   }
 
-  /** Join the branch's file (the agent's replies, an earlier return) into this review. */
-  absorb(theirs: ReviewFile): void {
+  /**
+   * The person accepted changes of the branch, or parts of them, by their keys, or took that back: the comments on them go with
+   * it (`acceptChanges`). `told` — what the branch is told as now; `unseen` — accepted without seeing.
+   */
+  acceptChanges(keys: readonly string[], on: boolean, told: Told | null, unseen = false): void {
+    const next = acceptChanges(this.review, keys, on, this.clock(), told, unseen);
+    if (next === this.review) return;
+    this.review = next;
+    this.personSaid();
+  }
+
+  /**
+   * This review with the branch's copies of it (the file at the tip, the one in the agent's checkout) read in. A keeper that
+   * has the review — its draft is on disk — takes the agent's answers from them, never a word of the person's
+   * (persons-word.ts); one that has none takes them whole. Asked once for all the copies: the first must not make the second
+   * the agent's. Nothing is saved here.
+   */
+  withCopies(copies: readonly ReviewFile[]): ReviewFile {
+    const own = this.onDisk;
+    return copies.reduce(
+      (review, copy) => mergeReviews(review, own ? agentsPart(review, copy) : copy),
+      this.review,
+    );
+  }
+
+  /** Join the branch's copies (the agent's replies, an earlier return) into this review. */
+  absorb(...copies: ReviewFile[]): void {
     // An answer of the agent's to a comment it knows on a difference: the comment is the edit's now.
-    const merged = settled(mergeReviews(this.review, theirs));
+    const merged = settled(this.withCopies(copies));
     if (JSON.stringify(merged) === JSON.stringify(this.review)) return;
     this.review = merged;
     this.commit();
+  }
+
+  /**
+   * Why the agent's copy in the branch does not read, as the keeper finds it now (undefined — it reads); the pages are told
+   * when that changes. Whether the keeper had the review is asked as the file is first found so: a draft written since does
+   * not bring what the file carried.
+   */
+  noteAgentFile(why: Unreadable | undefined): void {
+    const was = this.agentFileUnreadable;
+    if (was?.why === why) return;
+    const kept = was ? was.kept : this.onDisk || this.review.items.length > 0;
+    this.agentFileUnreadable = why && { why, kept };
+    this.tell();
+  }
+
+  /**
+   * The branch's file as it is before the keeper writes over it, when it does not read (conflict markers, half a file): the
+   * agent's answers in it are kept as a copy beside the draft, as an unreadable draft is. A copy that cannot be written throws,
+   * and the file is not written over.
+   */
+  keepUnread(text: string): void {
+    const { root, branch } = this.opts;
+    let n = 1;
+    let kept = unreadCopyPath(root, branch, n);
+    while (existsSync(kept) && readFileSync(kept, "utf8") !== text)
+      kept = unreadCopyPath(root, branch, ++n);
+    if (!existsSync(kept)) writeAtomic(kept, text);
   }
 
   /**
@@ -452,6 +544,10 @@ export class ReviewStore {
       }
     }
     this.checkpoint = this.review;
+    this.tell();
+  }
+
+  private tell(): void {
     for (const fn of [...this.listeners]) fn();
   }
 

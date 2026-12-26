@@ -13,9 +13,11 @@ import { decides } from "../fresh-press";
 import { headline } from "../headline";
 import { useCompare } from "../model";
 import { useSay } from "../review/ItemActions";
+import { lineOf } from "../review/refusal";
 import { useUnseen } from "../review/unseen";
 import { EditTitle } from "./EditCard";
 import { type Taken, takeBack } from "./just-accepted";
+import { useReasonsOn } from "./reason-mode";
 
 export function JustAccepted({
   rows,
@@ -24,24 +26,37 @@ export function JustAccepted({
   rows: readonly Taken[];
   entries: readonly Entry[];
 }) {
+  // In a branch told as reasons U is its changes' (reason-mode.ts), not this list's.
+  const keyed = !useReasonsOn();
   if (!rows.length) return null;
   return (
     <section data-testid="just-accepted" className="flex flex-col gap-1.25 px-1 pt-2.5">
       <div className="flex justify-between text-meta text-muted-foreground">
         <span>{JUST.head}</span>
-        <span>{JUST.topKey(capOf("undo-accept"))}</span>
+        {keyed && <span>{JUST.topKey(capOf("undo-accept"))}</span>}
       </div>
       {rows.map((r, i) => (
-        <TakenLine key={r.key} row={r} entries={entries} top={i === 0} />
+        <TakenLine key={r.key} row={r} entries={entries} top={i === 0} keyed={keyed} />
       ))}
     </section>
   );
 }
 
 /** One accept of the block: «✓ name · accepted · ↶ Undo», the top one with its key. A group's undo takes every member back. */
-function TakenLine({ row, entries, top }: { row: Taken; entries: readonly Entry[]; top: boolean }) {
+function TakenLine({
+  row,
+  entries,
+  top,
+  keyed,
+}: {
+  row: Taken;
+  entries: readonly Entry[];
+  top: boolean;
+  keyed: boolean;
+}) {
   const { actions } = useCompare();
-  const { say, busy, error, can } = useSay();
+  // A refused U is said here, not in the item's card.
+  const { say, busy, error, can } = useSay(lineOf("taken", row.key));
   const unseen = useUnseen(row.kind === "edit" ? row.edit.uid : "") !== null;
   if (!can) return null;
   const group = row.kind === "group";
@@ -83,11 +98,11 @@ function TakenLine({ row, entries, top }: { row: Taken; entries: readonly Entry[
         disabled={busy}
         {...decides(group ? `group-undo:${row.group.key}:${n}` : `item-undo:${uid}`)}
         title={group ? GROUP.undoName(n, name) : JUST.undoName(name)}
-        aria-keyshortcuts={top ? capOf("undo-accept") : undefined}
+        aria-keyshortcuts={top && keyed ? capOf("undo-accept") : undefined}
         onClick={() => void takeBack(row, { say, select: actions.select })}
       >
         {GROUP.undoShort}
-        {top && (
+        {top && keyed && (
           <Kbd variant="quiet" aria-hidden>
             {capOf("undo-accept")}
           </Kbd>

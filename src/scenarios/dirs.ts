@@ -5,6 +5,7 @@
 //   a scenario the agent added there is the branch's now;
 // - the person's recordings are `.twinfork/state/scenarios/<branch>/` in the main checkout
 // git-ignored, they survive `clean`; they are carried into the branch.
+import { type AgentFilesOf, agentRev } from "../agent-files.js";
 import { branchStatePath } from "../branch-state.js";
 import { runGitSync } from "../git/index.js";
 import { AGENT_SCENARIOS } from "../twinfork-files.js";
@@ -23,11 +24,11 @@ export interface ScenarioDirs {
 }
 
 /**
- * `.twinfork/scenarios/*.json` at the tip of `branch` (git only: no checkout is read), all read at
+ * `.twinfork/scenarios/*.json` of the branch (`agentRev`; git only: no checkout is read), all read at
  * the first ask with two git calls — one listing, one batch of blobs — and kept for the object's life
  * (one request of the portal, one return to the agent).
  */
-export function branchScenarios(root: string, branch: string): BranchScenarios {
+export function branchScenarios(root: string, pair: AgentFilesOf): BranchScenarios {
   let files: Map<string, string> | undefined;
   const read = (): Map<string, string> => {
     if (files) return files;
@@ -40,7 +41,9 @@ export function branchScenarios(root: string, branch: string): BranchScenarios {
       }
     };
     // «<mode> blob <sha>\t<path>» per file, NUL-separated.
-    const listed = (git(["ls-tree", "-z", `refs/heads/${branch}`, `${AGENT_SCENARIOS}/`]) ?? "")
+    const listed = (
+      git(["ls-tree", "-z", agentRev(root, pair, AGENT_SCENARIOS), `${AGENT_SCENARIOS}/`]) ?? ""
+    )
       .toString()
       .split("\0")
       .flatMap((line) => {
@@ -70,7 +73,7 @@ export function branchScenarios(root: string, branch: string): BranchScenarios {
 }
 
 /** The two sources of a pair's scenarios; `root` is the main checkout of the reviewed repo. */
-export const scenarioDirs = (pair: { branch: string }, root: string): ScenarioDirs => ({
+export const scenarioDirs = (pair: AgentFilesOf, root: string): ScenarioDirs => ({
   person: branchStatePath(root, "scenarios", pair.branch),
-  agent: branchScenarios(root, pair.branch),
+  agent: branchScenarios(root, pair),
 });

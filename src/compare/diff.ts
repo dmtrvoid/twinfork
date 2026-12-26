@@ -1018,11 +1018,10 @@ export function diffSnapshots(
   const matchRate = Math.max(mA, mB) ? Math.min(1, both / Math.max(mA, mB)) : 1;
   const pairs = [...m.b2r].sort((p, q) => p[0] - q[0]);
 
-  const newPage =
-    (base.status === 404 ||
-      (base.notFound && !branch.notFound) ||
-      drawsHome(base, branch, home, matchRate)) &&
-    branch.status < 400;
+  const newPage = lacksPage(base, branch, home, matchRate);
+  const gone =
+    !newPage &&
+    lacksPage(branch, base, home && { base: home.branch, branch: home.base }, matchRate);
 
   const drafts: Draft[] = [];
   const counter = new Map<string, number>();
@@ -1309,9 +1308,20 @@ export function diffSnapshots(
     ...(approx ? { approx: true as const } : {}),
     ...(uncompared ? { uncompared } : {}),
     ...(testOnly.length ? { testOnly } : {}),
+    ...(gone ? { gone: true as const } : {}),
     ...despite,
   };
 }
+
+/** The first version has no page at the address where the second has one. `home` — the looks of the first as `base`. */
+const lacksPage = (
+  one: Snapshot,
+  two: Snapshot,
+  home: HomeLooks | undefined,
+  matchRate: number,
+): boolean =>
+  (one.status === 404 || (one.notFound && !two.notFound) || drawsHome(one, two, home, matchRate)) &&
+  two.status < 400;
 
 /**
  * Base has no page here and its router draws its home instead (an SPA's fallback route): base
@@ -1517,15 +1527,16 @@ function foldReworked(drafts: Draft[], A: Tree, B: Tree, m: Matching): Draft[] {
 function foldLines(list: readonly Draft[], count: number): ExplainLine[] | null {
   if (list.some((d) => !d.explain?.length)) return null;
   return groupLines(list.map((d) => d.explain ?? [])).map(
-    ({ sign, text, shape, of, about, split, pair }) => ({
+    ({ sign, text, shape, of, at, about, split, pair }) => ({
       sign,
       text: of < list.length ? `${text}${EXPLAIN.inOf(of, count)}` : text,
       shape,
       of,
+      // Where it stands in every row that says it.
+      ...(at ? { at } : {}),
       ...(about ? { about } : {}),
-      // The elements past the first are not on the line: their indexes say nothing here.
-      ...(split ? { split: split.map(({ at: _, ...s }) => s) } : {}),
-      ...(pair ? { pair: pair.map(({ at: _, ...s }) => s) } : {}),
+      ...(split ? { split } : {}),
+      ...(pair ? { pair } : {}),
     }),
   );
 }

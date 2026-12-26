@@ -33,10 +33,13 @@ import { isHeld } from "../review/merge-standing";
 import {
   type Count,
   type ItemFilter,
+  isToldCount,
   useCount,
+  useNotTaken,
   useReviewView,
   useUnviewedRoutes,
 } from "../review/state";
+import { ToldProgress, toldSegments } from "../review/ToldDecision";
 import { useUnshownOpen } from "../review/unshown-view";
 import { useWalking } from "../scenarios/useAgentAutoplay";
 import { TestsNote } from "./BaseTests";
@@ -71,11 +74,30 @@ const HATCH =
   "bg-[repeating-linear-gradient(135deg,var(--muted-foreground)_0_2.5px,transparent_2.5px_5px)]";
 const EMPTY = "bg-sunk ring-1 ring-border ring-inset";
 
-/** One segment per item of the review: filled — accepted, hatched — accepted, to recheck. Past 40 a plain bar. */
+/**
+ * One segment per item of the review: filled — accepted, hatched — accepted, to recheck. Past 40 a plain bar. Of a branch told as
+ * changes one per change, in their order: hatched — commented, it waits for the agent.
+ */
 export function Segments({ className }: { className?: string }) {
   const view = useReviewView();
-  const { accepted, total, recheck, earlier } = useCount();
+  const { accepted, total, recheck, earlier, told } = useCount();
   if (!view) return null;
+  if (told && total <= 40)
+    return (
+      <div className={cn("flex gap-0.75", className)} data-segments={total} aria-hidden>
+        {toldSegments(told).map((is, k) => (
+          <i
+            // biome-ignore lint/suspicious/noArrayIndexKey: the changes in the order of the list
+            key={k}
+            data-seg={is}
+            className={cn(
+              SEG,
+              is === "done" ? "bg-state-done" : is === "commented" ? HATCH : EMPTY,
+            )}
+          />
+        ))}
+      </div>
+    );
   const checked = accepted - recheck;
   // Nothing to accept, or only what was left under «Earlier states» (V6, its frame): no bar to fill.
   if (total === earlier) return null;
@@ -119,9 +141,9 @@ export const countData = (r: { accepted: number; total: number } | undefined) =>
 });
 
 /** What the head says in place of «ready to merge» once everything is accepted; undefined — nothing holds it. */
-function standingWord({ standing, blind }: Pick<Count, "standing" | "blind">): string | undefined {
+function standingWord({ standing, held }: Pick<Count, "standing" | "held">): string | undefined {
   if (standing === "conflict") return DECISION.conflictWithMain;
-  return isHeld(standing) ? HOLD_WORDS[standing].head(blind.length) : undefined;
+  return isHeld(standing) ? HOLD_WORDS[standing].head(held.length) : undefined;
 }
 
 /**
@@ -141,6 +163,8 @@ export function Progress({
   const count = useCount();
   const { actions } = useCompare();
   const unshown = useUnshownOpen();
+  // The comments went out and the agent has not taken them — the row opens the ways to bring it.
+  const notTaken = useNotTaken();
   // Pages of the config's `routes` nobody opened: pages to look at, as a page compared in part is — they hold no
   // merge, and are said in place of «ready to merge», as files accepted unseen are.
   const unviewed = useUnviewedRoutes().length;
@@ -152,8 +176,19 @@ export function Progress({
       </span>
     );
   }
+  if (isToldCount(count))
+    return (
+      <ToldProgress
+        count={count}
+        short={short}
+        className={cn(cut && "min-w-0 truncate", className)}
+        data={countData(count)}
+      >
+        {!short && <TestsNote />}
+      </ToldProgress>
+    );
   // «4 of 5 accepted · 2 to recheck · 1 left».
-  const { accepted, total, left, objections, recheck, earlier, notes } = count;
+  const { accepted, total, left, objections, recheck, earlier, notes, onChanges } = count;
   // Everything is accepted: what is said after the count — «ready to merge» only as the count says it (`Count.standing`),
   // else the one thing that holds the merge.
   const done = count.decided || count.standing === "conflict";
@@ -182,8 +217,8 @@ export function Progress({
       </b>
     </>
   );
-  // This round's comments on the whole branch hold it — said in place of «ready».
-  const held = notes > 0 && BRANCH_NOTES.held(notes);
+  // This round's comments on the whole branch and on its changes hold it — said in place of «ready».
+  const held = notes > 0 && BRANCH_NOTES.held(notes, onChanges);
   // What holds the merge from under the list.
   // A file with lines no item shows is said by its lines — «2 lines to look
   // at» — in place of one of the «left».
@@ -211,8 +246,6 @@ export function Progress({
     </span>
   );
   const data = countData(count);
-  // The comments went out and the agent has not taken them — the row opens the ways to bring it.
-  const notTaken = view.notTaken === true;
   // Nothing but files in the count (or nothing at all) — no item to accept; what is left is
   // the files the screen has not shown: «Nothing to accept · 12 files not checked», then «· ready to merge».
   const { files } = count;

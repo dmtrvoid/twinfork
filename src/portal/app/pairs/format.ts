@@ -1,7 +1,14 @@
 // Labels and small formatters of the pair screens (the texts of the old status page).
 import { clock } from "../../../text/clock.js";
 import { END } from "../../../text/review-words.js";
-import type { Liveness, Pair, Side, Step, StepId } from "../../../types.js";
+import {
+  type Liveness,
+  type Pair,
+  SIDES,
+  type Side,
+  type Step,
+  type StepId,
+} from "../../../types.js";
 import { pathLabel } from "../branches/format";
 
 export const STEP_NAMES: Record<StepId, string> = {
@@ -41,7 +48,20 @@ export function startedLabel(p: Pair): string {
     : d.toLocaleDateString("en-GB", { day: "numeric", month: "short" });
 }
 
-export function currentStep(p: Pair): Step | null {
+/** When the first step of the start began; null — none has. */
+export function startedAt(p: Pick<Pair, "sides">): number | null {
+  const starts = SIDES.flatMap((s) => p.sides[s].steps[0]?.startedAt || []);
+  return starts.length ? Math.min(...starts) : null;
+}
+
+/** How long both versions took to come up, in ms; null — not known. */
+export function upIn(p: Pick<Pair, "sides">): number | null {
+  const start = startedAt(p);
+  const ends = SIDES.flatMap((s) => p.sides[s].steps.at(-1)?.finishedAt || []);
+  return start !== null && ends.length ? Math.max(...ends) - start : null;
+}
+
+export function currentStep(p: Pick<Pair, "sides">): Step | null {
   for (const side of ["branch", "base"] as const) {
     const s = p.sides[side].steps.find((x) => x.state === "running");
     if (s) return s;

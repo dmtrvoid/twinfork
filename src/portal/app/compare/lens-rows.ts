@@ -19,6 +19,7 @@ import type { SayInput } from "../../../review/types.js";
 import { LENS_WORDS } from "../../../text/lens-words.js";
 import { lensView } from "./lens-view";
 import type { CompareActions, CompareState, ComposerRow } from "./model";
+import { attempt, lineOf } from "./review/refusal";
 import { markIn, partsIn, type ReviewView } from "./review/state";
 
 export interface LensRow {
@@ -96,8 +97,12 @@ export function groupMembersStep(view: GroupLensView, by: 1 | -1): string | null
  * The entry in the lens while the lens holds: a live element (not `hasLens` — that is the button's and Z's; an
  * element that goes on waiting for its data item keeps its open lens). Otherwise none: the lens closes by itself.
  */
-export function lensEntry(state: Pick<CompareState, "lens" | "entries">): ElementEntry | undefined {
-  const e = state.lens ? state.entries.find((x) => x.uid === state.lens) : undefined;
+export function lensEntry(
+  state: Pick<CompareState, "lens" | "entries"> & Partial<Pick<CompareState, "parts">>,
+): ElementEntry | undefined {
+  const of = (all: readonly Entry[] | undefined) => all?.find((x) => x.uid === state.lens);
+  // A part of the open change is no item of the list, and the lens holds it as one.
+  const e = state.lens ? (of(state.entries) ?? of(state.parts?.entries)) : undefined;
   return e && isElement(e) && e.live ? e : undefined;
 }
 
@@ -174,7 +179,7 @@ export const commentAtRow = (
 
 /**
  * Say `undo` (take the accept back) or accept at a row, unless it already stands so. A refusal is not swallowed: the
- * row is picked again and says it (`LensView.refusal`).
+ * row is picked again and says it (review/refusal.ts).
  */
 async function tell(
   acts: RowActs,
@@ -182,15 +187,12 @@ async function tell(
   actions: Pick<CompareActions, "say">,
   undo: boolean,
 ) {
-  lensView.set({ refusal: null });
-  if (rowAccepted(view, acts.entry, acts.row) !== undo) return;
-  const said = rowSay(acts.entry, acts.row, undo);
-  if (!said) return;
-  try {
-    await actions.say(said.item, said.input);
-  } catch (e) {
-    lensView.set({ row: acts.row.id, refusal: { row: acts.row.id, text: (e as Error).message } });
-  }
+  const { entry, row } = acts;
+  const said = rowAccepted(view, entry, row) === undo ? rowSay(entry, row, undo) : null;
+  const taken = await attempt(lineOf("row", row.id), async () => {
+    if (said) await actions.say(said.item, said.input);
+  });
+  if (!taken) lensView.set({ row: row.id });
 }
 
 /** A row's «⋯»: accept only that change or take its accept back; the row J / K stand on stays. */

@@ -1,6 +1,8 @@
 // The live site in the canvas with the scenario player around it (the scenarios package's zone).
 import { cn } from "@/lib/utils";
+import { Capturing } from "./Banners";
 import { useCompare } from "./model";
+import { Opening } from "./ShowGlass";
 import { Player } from "./scenarios/Player";
 import { Stage } from "./stage";
 
@@ -22,6 +24,8 @@ export function Site() {
         )}
       >
         <Stage />
+        <Opening />
+        <Capturing />
       </div>
       <Player at="bottom" />
     </div>

@@ -64,6 +64,33 @@ export class ImportGraph {
     return [...(this.back.get(path) ?? [])].sort();
   }
 
+  private leading = new Map<string, ReadonlySet<string>>();
+
+  /** The file itself and every file that imports it, through however many others. */
+  leadingTo(path: string): ReadonlySet<string> {
+    const known = this.leading.get(path);
+    if (known) return known;
+    const out = new Set([path]);
+    for (const p of out) for (const by of this.back.get(p) ?? []) out.add(by);
+    this.leading.set(path, out);
+    return out;
+  }
+
+  /** Every way from the file up to a page goes by `path`, which takes it by a name; what tests it is no way. */
+  onlyBy(path: string, file: string): boolean {
+    const ways = new Set([file]);
+    for (const p of ways) {
+      const by = [...(this.back.get(p) ?? [])].filter(
+        (f) => !/\.(?:test|spec|stories)\.\w+$/.test(f),
+      );
+      if (!by.length) return false;
+      for (const f of by) if (f !== path) ways.add(f);
+    }
+    return (this.nodes.get(path)?.imports ?? []).every(
+      (e) => !ways.has(e.to) || (!e.dynamic && e.names.length > 0),
+    );
+  }
+
   /** The file a local name of `path` was imported from. */
   bindingOf(path: string, name: string): string | undefined {
     return this.nodes.get(path)?.imports.find((e) => e.names.includes(name))?.to;

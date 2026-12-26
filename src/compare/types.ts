@@ -182,6 +182,8 @@ export interface PageDiff {
    * has drawn nothing yet. Absent otherwise.
    */
   notDrawn?: Partial<Record<Side, Broken>>;
+  /** The mirror of `new-page`: base has the page, the branch does not. What it had is listed as removed all the same. */
+  gone?: true;
   /** Matched meaningful elements / meaningful elements of the larger side. */
   matchRate: number;
   items: DiffItem[];

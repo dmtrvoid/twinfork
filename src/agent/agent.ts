@@ -8,7 +8,9 @@ import {
   type AgentConfig,
   DATA_FRAME,
   LOOK_FRAME,
+  type PictureLook,
   PLACE_FRAME,
+  type PortalMessage,
   PRESS_FRAME,
   VAULT_FRAME,
 } from "../compare/protocol.js";
@@ -34,7 +36,10 @@ import { Navigation } from "./navigation.js";
 import { Overlay } from "./overlay.js";
 import { setOwn } from "./own.js";
 import { Page } from "./page.js";
+import { watchPicks } from "./pick.js";
+import { PictureScroll } from "./picture-scroll.js";
 import { startPlaceLook } from "./place-look.js";
+import { Pointing, seenOf } from "./pointing.js";
 import { startPressLook } from "./press-look.js";
 import { installSameRandom } from "./random.js";
 import { ReactFacts } from "./react.js";
@@ -83,6 +88,8 @@ function start(cfg: AgentConfig) {
   const channel = openChannel(cfg);
   const { post } = channel;
   const overlay = new Overlay();
+  // Before every other listener here: what opens a change is no press of the page.
+  watchPicks(overlay, (i) => post({ type: "pick", seq: page.seq, i }));
   const preview = new StatePreview(overlay.root);
   const modules = new LoadedModules();
   const drawn = new DrawnModules();
@@ -117,10 +124,12 @@ function start(cfg: AgentConfig) {
         state,
         ...(at === undefined ? {} : { at, path: here() }),
         ...(visit ? { visit: true as const } : {}),
+        ...(login.sent ? { sent: true as const } : {}),
       });
       page.schedule();
     },
     pageEnv((path) => navigation.go(path)),
+    (on) => post({ type: "signs-in", on }),
   );
   /** When every request of the page had its answer last (Date.now). */
   let answered = 0;
@@ -185,6 +194,7 @@ function start(cfg: AgentConfig) {
     restyled: () => hovering.changed(performance.now()),
   });
   const viewport = new Viewport(page, overlay, post);
+  const picture = new PictureScroll();
 
   // The components behind the published snapshot, read while the tree is what it shows;
   // one reading at a time, and after a slow one only the newest snapshot is read.
@@ -247,6 +257,7 @@ function start(cfg: AgentConfig) {
       answered = Date.now();
       page.answered();
     },
+    onScripted: () => page.answered(),
   });
   ahead = () => mirror.ahead;
   unanswered = () => mirror.unanswered;
@@ -275,6 +286,31 @@ function start(cfg: AgentConfig) {
     () => mirror.leaving(),
   );
 
+  // What a show of a change points at (pointing.ts): the element its step would be done on.
+  const pointing = new Pointing({
+    post,
+    find: (step, timeoutMs) => mirror.aimOf(step, timeoutMs),
+    bring: (el, centre, at) => viewport.bring(el, centre, at),
+  });
+
+  /** The place asked to be kept in sight under the portal's strip of code; a later ask answers instead of it. */
+  let uncovering = 0;
+  const uncover = async (m: Extract<PortalMessage, { type: "uncover" }>) => {
+    uncovering = m.n;
+    await viewport.uncover(null, m.room);
+    const found = m.step && (await mirror.aimOf(m.step, m.timeoutMs));
+    if (uncovering !== m.n) return;
+    const el = found ? seenOf(found) : null;
+    if (el) await viewport.uncover(el, m.room);
+    if (uncovering !== m.n) return;
+    const r = el?.getBoundingClientRect();
+    post({
+      type: "uncovered",
+      n: m.n,
+      rect: r ? { x: r.x, y: r.y, w: r.width, h: r.height } : null,
+    });
+  };
+
   /** The portal's view is zoomed past its cell: space held is its grab (view-keys.ts). */
   let pannable = false;
   channel.listen({
@@ -285,12 +321,14 @@ function start(cfg: AgentConfig) {
     scrollTo: (m) => viewport.follow(m),
     highlight: (m) => viewport.setHighlight(m),
     focus: (m) => {
+      picture.reset();
       viewport.focus(m);
       const el = m.state ? page.element(m.seq, m.i) : null;
       if (el && m.state) preview.show(el, m.state);
       else preview.clear();
     },
     blur: () => {
+      picture.reset();
       viewport.blur();
       preview.clear();
     },
@@ -304,8 +342,15 @@ function start(cfg: AgentConfig) {
     },
     resnapshot: () => page.capture(true),
     snap: (m) => {
-      void drawWindow(m.scale).then((url) =>
-        post({ type: "snapped", seq: m.seq, url, w: innerWidth, h: innerHeight }),
+      if (m.by) picture.by(m.by.dy, m.by.x, m.by.y);
+      let look: PictureLook = { moved: 0, over: 0, left: null };
+      void drawWindow(m.scale, (copy) => {
+        viewport.muteScroll();
+        const taken = picture.during(copy, () => viewport.standsAt());
+        look = taken.look;
+        return taken.out;
+      }).then((url) =>
+        post({ type: "snapped", seq: m.seq, url, w: innerWidth, h: innerHeight, look }),
       );
     },
     "login-retry": () => login.retry(),
@@ -326,6 +371,14 @@ function start(cfg: AgentConfig) {
     "storage-in": () => {},
     // Nor this: it is said to the page pressed out of sight (press-look.ts).
     press: () => {},
+    point: (m) => void pointing.point(m),
+    "point-off": () => pointing.off(),
+    sight: (m) => void pointing.sight(m),
+    uncover: (m) => void uncover(m),
+    "uncover-off": () => {
+      uncovering = 0;
+      viewport.uncovered();
+    },
     mode: (m) => cursor.setMode(m.split),
     "click-tag": (m) => cursor.setClickTag(m.on),
     "cursor-map": (m) => cursor.setMap(m),
@@ -356,6 +409,7 @@ function start(cfg: AgentConfig) {
     ...(cfg.posted ? { posted: true } : {}),
     // Back or Forward loaded this document.
     ...(load?.type === "back_forward" ? { traversed: true } : {}),
+    ...(login.signsIn ? { signsIn: true } : {}),
   });
   if (cfg.login) setInterval(() => login.check(answered), 1000);
   const go = () => {

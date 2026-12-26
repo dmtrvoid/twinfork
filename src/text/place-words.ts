@@ -121,6 +121,13 @@ export const LADDER_WORDS = {
     `Nothing of “${label}” is visible on the pages Twinfork opened. Add a scenario to .twinfork/scenarios/ that shows it: the steps to it, a \`data\` step for the rows it needs, an \`answer\` step for a server's answer. If it is a refactoring, add a test that reaches the changed code and passes on the base version too.`,
   askFixNote: (label: string, name: string): string =>
     `The scenario “${name}” was played in both versions, and the code of “${label}” did not run in it. Fix the scenario so that it reaches this change: the steps, the rows of data it needs (a \`data\` step), the server's answer (an \`answer\` step).`,
+  /** The same rung on a reason of the branch: its own steps are missing, or stop on the way. */
+  askShow: "Ask the agent to show it",
+  askedShow: "Asked the agent to show it: it plays by itself with the agent's next commit.",
+  askShowNote:
+    "It has no steps to reach it, so the person cannot see it. Add a `scenario` to this reason in .twinfork/reasons.json: the steps to it from the app's first screen, a `data` step for the rows it needs, and `look` — the element to look at. If nothing of it can be seen, add a test that reaches the changed code and passes on the base version too.",
+  askShowFixNote: (why: string): string =>
+    `Its steps were played and did not reach it: ${why}. Fix the \`scenario\` of this reason in .twinfork/reasons.json, then check it with \`npx --no-install twinfork replay --reasons\`.`,
   /** Rung 3: no agent. */
   noAgent:
     "No agent works on this branch. Show the way yourself, or connect the agent — it adds a scenario for every change you cannot see.",

@@ -21,6 +21,50 @@ const REQUIRE = /\brequire\s*\(\s*(["'])([^"'`$]+)\1\s*\)/g;
 export const requiresOf = (source: string): string[] =>
   [...source.matchAll(REQUIRE)].map((m) => m[2] as string);
 
+const posix = (p: string) => p.split(sep).join("/");
+
+/** The files of the tree a file asks for, by paths from its root: outside it and `node_modules` are not followed. */
+function wantedBy(
+  worktree: string,
+  path: string,
+  source: string,
+  resolver: ReturnType<typeof makeResolver>,
+): Set<string> {
+  const abs = join(worktree, path);
+  const to = new Set<string>();
+  for (const spec of [...importsOf(path, source).map((i) => i.spec), ...requiresOf(source)]) {
+    const r = resolver.resolveFileSync(abs, spec);
+    if (!r.path || !existsSync(r.path)) continue;
+    const rel = posix(relative(worktree, r.path));
+    if (rel.startsWith("..") || rel.split("/").includes("node_modules")) continue;
+    to.add(rel);
+  }
+  return to;
+}
+
+/**
+ * The files `entries` run, directly or through others, with their text: read from them on, so a big repository costs what
+ * they reach and not all of its files.
+ */
+export function reachedFrom(dir: string, entries: readonly string[]): Map<string, string> {
+  const worktree = realpathSync(dir);
+  const resolver = makeResolver();
+  const reached = new Map<string, string>();
+  const wave = [...entries];
+  for (let path = wave.pop(); path !== undefined; path = wave.pop()) {
+    if (reached.has(path)) continue;
+    let source: string;
+    try {
+      source = readFileSync(join(worktree, path), "utf8");
+    } catch {
+      continue;
+    }
+    reached.set(path, source);
+    if (isSource(path)) wave.push(...wantedBy(worktree, path, source, resolver));
+  }
+  return reached;
+}
+
 export function testsGraph(dir: string): TestsGraph {
   const worktree = realpathSync(dir);
   const resolver = makeResolver();
@@ -29,24 +73,14 @@ export function testsGraph(dir: string): TestsGraph {
   const files = walked.filter(isSource);
   const forward = new Map<string, string[]>();
   const back = new Map<string, Set<string>>();
-  const posix = (p: string) => p.split(sep).join("/");
   for (const path of files) {
-    const abs = join(worktree, path);
     let source: string;
     try {
-      source = readFileSync(abs, "utf8");
+      source = readFileSync(join(worktree, path), "utf8");
     } catch {
       continue;
     }
-    const specs = [...importsOf(path, source).map((i) => i.spec), ...requiresOf(source)];
-    const to = new Set<string>();
-    for (const spec of specs) {
-      const r = resolver.resolveFileSync(abs, spec);
-      if (!r.path || !existsSync(r.path)) continue;
-      const rel = posix(relative(worktree, r.path));
-      if (rel.startsWith("..") || rel.split("/").includes("node_modules")) continue;
-      to.add(rel);
-    }
+    const to = wantedBy(worktree, path, source, resolver);
     forward.set(path, [...to]);
     for (const t of to) {
       const s = back.get(t) ?? new Set<string>();

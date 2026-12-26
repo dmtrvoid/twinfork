@@ -1,9 +1,12 @@
 // What the pair's screen offers to give the agent when a version did not come up, or came up with a broken page: the facts
 // Twinfork knows, as one message. It goes out two ways — copied by the person, or as a comment to the whole branch with
 // «Send back to agent» — and that one is committed into the branch, so the lines are cleared of the person's home folder and
-// of what looks like a password. Pure: imports only types.
+// of what looks like a password. Pure.
+import { shellQuote } from "../../../shell.js";
+import { type StartFault, startFault } from "../../../text/start-fault.js";
+import { endedService, START_WORDS } from "../../../text/start-words.js";
 import type { Pair, Side, Step, StepId } from "../../../types.js";
-import { failedStep, short } from "./format.js";
+import { short } from "./format.js";
 
 const SIDES: readonly Side[] = ["branch", "base"];
 const LINES = 15;
@@ -29,14 +32,36 @@ const block = (lines: string[]) =>
     .map((l) => `  ${cleared(l)}`)
     .join("\n");
 
+const peerOf = (pair: Pair, step: Step) =>
+  pair.sides[other(step.side)].steps.find((s) => s.id === step.id);
+
+/** The failure is how Twinfork starts the project, not the branch's code; null — it is not, or nobody knows yet. */
+export function setupFailure(pair: Pair): StartFault<Step> | null {
+  if (pair.older || pair.status !== "failed") return null; // an older commit's screen asks for nothing
+  const fault = startFault(pair.sides);
+  return fault?.whose === "setup" ? fault : null;
+}
+
+function ofSetup(pair: Pair, { step, both }: StartFault<Step>, name: string): string[] {
+  const service = endedService(step.error);
+  // The health check runs nothing of its own: what failed is what the step before it started.
+  const { steps } = pair.sides[step.side];
+  const command = service ? steps.find((s) => s.id === "start")?.command : step.command;
+  const log = `${pair.sides[step.side].logs}/${service ? `service-${service}` : step.id}.log`;
+  return [
+    `Twinfork could not start this project, so there is no review of ${pair.branch} yet.`,
+    `What failed: ${service ? `“${service}” does not start` : `the step “${name}”`}, ${both ? "in both versions the same way" : "in the base version"}.`,
+    ...(command ? [`  command: ${cleared(command)}`] : []),
+    `  error:   ${cleared(step.error ?? step.tail.at(-1) ?? "no output")}`,
+    `  log:     ${cleared(log)}`,
+  ];
+}
+
+const checkCommand = (pair: Pair) => `npx --no-install twinfork review ${shellQuote(pair.branch)}`;
+
 function ofStep(pair: Pair, step: Step, name: string): string[] {
-  const peer = pair.sides[other(step.side)].steps.find((s) => s.id === step.id);
-  const compare =
-    peer?.state === "done"
-      ? `In ${other(step.side)} the same step passes.`
-      : peer?.state === "failed"
-        ? `${other(step.side)} fails the same step — likely the project's setup, not the branch.`
-        : "";
+  const peer = peerOf(pair, step);
+  const compare = peer?.state === "done" ? `In ${other(step.side)} the same step passes.` : "";
   const command = step.command ? ` — command \`${cleared(step.command)}\`` : "";
   const code =
     step.exitCode === undefined || step.exitCode === null ? "" : `, exit code ${step.exitCode}`;
@@ -77,9 +102,18 @@ function ofPage(pair: Pair): string[] | null {
 /** The message, or null — nothing failed that the agent could be told about. */
 export function agentMessage(pair: Pair, stepName: (id: StepId) => string): string | null {
   if (pair.status !== "failed" && pair.status !== "ready") return null;
-  const step = pair.status === "failed" ? failedStep(pair) : null;
+  const fault = pair.status === "failed" ? startFault(pair.sides) : null;
   // A step the keeper's own end cut short is not the project's failure, nor is a pair failed without a step.
-  if (pair.status === "failed" && (!step || step.error?.startsWith("interrupted:"))) return null;
+  if (pair.status === "failed" && (!fault || fault.whose === "cut")) return null;
+  const step = fault?.step;
+  const setup = setupFailure(pair);
+  if (setup) {
+    return [
+      ...ofSetup(pair, setup, stepName(setup.step.id)),
+      "",
+      ...START_WORDS.task(checkCommand(pair)),
+    ].join("\n");
+  }
   const what = step ? ofStep(pair, step, stepName(step.id)) : ofPage(pair);
   if (!what) return null;
   return [
@@ -90,7 +124,14 @@ export function agentMessage(pair: Pair, stepName: (id: StepId) => string): stri
     "",
     ...what,
     "",
-    "Find the cause, fix it on this branch and commit. If the cause is not in the branch's code",
-    "(a missing service, an environment variable), say so and change nothing.",
+    // A page that fails in the base too is not the branch's: only how the project is started can mend it.
+    ...(!step && pair.sides.base.failing
+      ? START_WORDS.task(checkCommand(pair))
+      : fault?.whose === "unknown"
+        ? START_WORDS.unknown
+        : [
+            "Find the cause, fix it on this branch and commit. If the branch only needs to be started differently",
+            "(a new service, an environment variable), that is .twinfork/config.yml in the main checkout.",
+          ]),
   ].join("\n");
 }

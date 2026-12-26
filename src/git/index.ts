@@ -3,11 +3,12 @@
 // unreferenced objects of `git merge-tree --write-tree`.
 
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
-import { basename, dirname, join, relative, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { Serial } from "../serial.js";
+import { NO_COMMITS, NOT_IN_A_REPOSITORY } from "../text/entry-words.js";
 import { CODE_PATHSPEC } from "../twinfork-files.js";
 import type { BranchCommit, CodeSize } from "../types.js";
-import { GitError, type RunOptions, runGit } from "./runner.js";
+import { GitError, type RunOptions, runGit, runGitSync } from "./runner.js";
 
 export type { GitResult, RunOptions } from "./runner.js";
 export { GitError, runGit, runGitSync } from "./runner.js";
@@ -39,8 +40,11 @@ export interface RepoInfo {
   name: string;
 }
 
+/** The repository of the folder `cwd`; outside one — the same sentence for every command (`NOT_IN_A_REPOSITORY`). */
 export async function repoInfo(cwd: string): Promise<RepoInfo> {
-  const currentRoot = await git(cwd, ["rev-parse", "--show-toplevel"]);
+  const currentRoot = await git(cwd, ["rev-parse", "--show-toplevel"]).catch((e: Error) => {
+    throw /not a git repository/i.test(e.message) ? new Error(NOT_IN_A_REPOSITORY) : e;
+  });
   const commonDir = await git(cwd, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
   if (basename(commonDir) !== ".git")
     throw new Error(`bare repositories are not supported: ${commonDir}`);
@@ -50,6 +54,10 @@ export async function repoInfo(cwd: string): Promise<RepoInfo> {
   const currentBranch = head?.replace(/^refs\/heads\//, "") || undefined;
   return { mainRoot, currentRoot, currentBranch, name: basename(mainRoot) };
 }
+
+/** Is there any commit in the repository, on whatever branch? */
+export const hasCommits = async (root: string): Promise<boolean> =>
+  !!(await tryGit(root, ["rev-list", "-n", "1", "--all"]));
 
 const MAIN_NAMES = ["main", "master", "develop", "trunk"];
 
@@ -69,6 +77,7 @@ export async function mainRef(root: string): Promise<string> {
       return `origin/${n}`;
     }
   }
+  if (!(await hasCommits(root))) throw new Error(NO_COMMITS);
   throw new Error("main branch not found (looked for origin/HEAD, main, master, develop, trunk)");
 }
 
@@ -116,9 +125,8 @@ export const fileAtTip = (root: string, branch: string, path: string): Promise<s
   fileAt(root, `refs/heads/${branch}`, path);
 
 /**
- * The project's own code: everything but Twinfork's own files (src/twinfork-files.ts). A commit that touches only them
- * (the agent's replies, the review's return) is not new code — no new round, nothing to recheck. `.twinfork/config.yml`
- * and any other file there is the project's.
+ * The project's own code: everything but Twinfork's folder (src/twinfork-files.ts). A commit that touches only it (the
+ * agent's replies, the review's return, a config) is not new code — no new round, nothing to recheck.
  */
 const CODE = ["--", ...CODE_PATHSPEC];
 
@@ -159,6 +167,14 @@ export async function changedPaths(
 /** Paths of the project's code that differ between two commits. */
 export const codeChanges = (root: string, from: string, to: string): Promise<string[]> =>
   changedPaths(root, from, to, CODE.slice(1));
+
+/**
+ * «Has the code moved», the one question of whether a new commit is anything to the versions: the keeper's reuse of a
+ * pair and the agent's Stop hook ask it here. A commit of only `.twinfork/` (the agent's reasons, scenarios, answers, a
+ * config: the versions run by the main folder's) has not.
+ */
+export const codeMoved = async (root: string, from: string, to: string): Promise<boolean> =>
+  from !== to && (await codeChanges(root, from, to)).length > 0;
 
 /** The newest commit in `from..to` that changed code, as «abc1234 «subject»»; else `to` itself. */
 export async function newestCodeCommit(root: string, from: string, to: string): Promise<string> {
@@ -278,23 +294,30 @@ export async function gitAtLeast(major: number, minor: number): Promise<boolean>
 }
 
 /**
- * The files a merge of `theirs` into `ours` would conflict in, worked out by `git merge-tree
- * --write-tree` (git 2.38+) without a checkout: no folder is touched, only unreferenced objects
- * land in the object store (git's gc takes them). [] — the merge would be clean.
+ * A merge of `theirs` into `ours` worked out by `git merge-tree --write-tree` (git 2.38+) without a checkout: no folder is
+ * touched, only unreferenced objects land in the object store (git's gc takes them). `tree` — the result (a conflicted file
+ * in it holds git's marks), `conflicts` — the files it conflicts in; [] — the merge is clean.
  */
-export async function mergeConflicts(
+export async function mergeTree(
   root: string,
   ours: string,
   theirs: string,
-): Promise<string[]> {
+): Promise<{ tree: string; conflicts: string[] }> {
   const args = ["merge-tree", "--write-tree", "--name-only", "--no-messages", ours, theirs];
   // Exit 1 is git's «conflicts»: the tree, then the conflicted files (one line per stage).
   const { code, stdout, stderr } = await runGit(root, args, { okCodes: [1] });
-  if (code === 0) return [];
+  if (code === 0) return { tree: stdout.trim(), conflicts: [] };
   if (!stdout) throw new GitError(args, { code, signal: null, stderr, message: "no output" });
-  const [, ...files] = stdout.split("\n\n")[0]?.split("\n") ?? [];
-  return [...new Set(files.filter(Boolean))];
+  const [tree = "", ...files] = stdout.split("\n\n")[0]?.split("\n") ?? [];
+  return { tree, conflicts: [...new Set(files.filter(Boolean))] };
 }
+
+/** The files a merge of `theirs` into `ours` would conflict in; [] — the merge would be clean. */
+export const mergeConflicts = async (
+  root: string,
+  ours: string,
+  theirs: string,
+): Promise<string[]> => (await mergeTree(root, ours, theirs)).conflicts;
 
 /**
  * The tip of the local branch `branch` (`refs/heads/<branch>`); undefined — there is no such local
@@ -331,7 +354,7 @@ export async function branchKnown(root: string, branch: string): Promise<boolean
  */
 export async function notLocalBranch(root: string, name: string): Promise<string> {
   if (!(await tryGit(root, ["rev-parse", "--verify", "-q", `${name}^{commit}`])))
-    return `branch not found: ${name}`;
+    return (await hasCommits(root)) ? `branch not found: ${name}` : NO_COMMITS;
   const full = (await tryGit(root, ["rev-parse", "--symbolic-full-name", name])) ?? "";
   const local = /^refs\/heads\/(.+)$/.exec(full)?.[1];
   const remote = /^refs\/remotes\/[^/]+\/(.+)$/.exec(full)?.[1];
@@ -487,7 +510,13 @@ export async function dirtyCount(dir: string): Promise<number> {
   return out ? out.split("\n").length : 0;
 }
 
-export function relativeTo(root: string, path: string): string {
-  const r = relative(root, path);
-  return r.startsWith("..") ? path : r || ".";
+/**
+ * Which of `paths` (relative to the checkout `dir`, slashes forward) git tracks there. Nothing to ask
+ * about, or no folder yet: none, and git is not started. A path outside the checkout is not tracked in it.
+ */
+export function trackedIn(dir: string, paths: string[]): Set<string> {
+  const inside = paths.filter((p) => !p.startsWith("../"));
+  if (!inside.length || !existsSync(dir)) return new Set();
+  const { stdout } = runGitSync(dir, ["--literal-pathspecs", "ls-files", "-z", "--", ...inside]);
+  return new Set(stdout.split("\0").filter(Boolean));
 }

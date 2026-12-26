@@ -1,6 +1,7 @@
 // Which edit of the branch (edits.ts) a difference of the list comes from, and by what it is known. An edit is shown when a
 // difference is tied to it alone; one tied to several says of none of them that it was seen. A pure leaf: who asks brings
 // what the code says (`CodeFacts`).
+import type { ElementCode } from "../compare/one-change.js";
 import { escapeRe, wholeWordRe } from "../text/regex.js";
 import { keepsSchema } from "./edit-schema.js";
 import type { BranchEdit } from "./edits.js";
@@ -44,6 +45,8 @@ export interface Difference {
   }>;
   /** The page it stands on. */
   page: string;
+  /** Of a new page: the files its address leads to — `own`, those its route names; `rest`, those that may be on it beside them. */
+  led?: { own: readonly string[]; rest: readonly string[] };
   /** The component an element is drawn by, or the lines of a data item's root; absent — none is known. */
   code?: {
     of: "element" | "data";
@@ -53,7 +56,13 @@ export interface Difference {
     line: number;
     endLine?: number;
     name?: string;
+    /** Of an element: by what of the component's markup it is on the page, in each version that has it; null — not told there. */
+    by?: ElementCode["by"];
   };
+  /** Of an element: the classes one version alone gives it. */
+  classes?: readonly string[];
+  /** Of an element: a version that has it has not told yet where it stands there. */
+  waits?: true;
   /** The data item its numbers grow from. */
   under?: string;
 }
@@ -77,6 +86,8 @@ export interface CodeFacts {
   classes(parts: BranchEdit["parts"]): readonly string[];
   /** The selectors the lines of a style stand under, in a stylesheet or in a page. */
   selectors(parts: BranchEdit["parts"]): readonly string[];
+  /** The edit draws what stands beside the element in its component, and is proved to make nothing of it. */
+  beside(parts: BranchEdit["parts"], code: NonNullable<Difference["code"]>): boolean;
   /** A changed line's text. */
   line(file: string, side: Side, n: number): string;
   /** The file is of that page, as far as the imports tell. */
@@ -103,6 +114,8 @@ export interface Tie {
   edits: number[];
   /** Any of these, and which is not known: none of them is shown by it. */
   maybe?: number[];
+  /** Its edit is said because the branch has no other: nothing in the code of it speaks of the difference, which may be a noise. */
+  byDefault?: true;
   /**
    * Of a reworked element, what each edit made of it: by its index, the lines (keys) that are its own and those that are its or
    * another's. A line no edit is told by is in none: it follows from several (a width, a place).
@@ -378,6 +391,21 @@ function tieOf(
     );
   const ofPage = (i: number) => !!edits[i]?.parts.some((p) => facts.onPage(p.file, d.page));
 
+  /** A new page is there by the file its address leads to: that file's edit is shown, and what else is on the page may be. */
+  const byAddress = (): Tie | null => {
+    const { own = [], rest = [] } = d.led ?? {};
+    const tie = among(
+      "page",
+      inFiles((f) => own.includes(f)).filter((i) => items.includes(i)),
+    );
+    if (!tie) return null;
+    const beside = inFiles((f) => rest.includes(f)).filter((i) => items.includes(i));
+    const maybe = [...new Set([...(tie.maybe ?? []), ...beside])]
+      .filter((i) => !tie.edits.includes(i))
+      .sort((a, b) => a - b);
+    return { by: "page", edits: tie.edits, ...(maybe.length ? { maybe } : {}) };
+  };
+
   const byCode = (): Tie | null => {
     const c = d.code;
     if (!c?.file) return null;
@@ -392,7 +420,12 @@ function tieOf(
     // What it lost stands in the other version of its component; a new element has none.
     const other = c.side === "base" ? "branch" : "base";
     if (d.kind !== "added") for (const b of bodies(other)) held.push(...holding(file, other, b));
-    return among("code", held);
+    const tie = among("code", held);
+    if (!tie) return tie;
+    const near = tie.edits.filter((i) => d.waits || facts.beside(edits[i]?.parts ?? [], c));
+    // The one edit of the branch: what else would it be.
+    if (items.length === 1) return near.length ? { ...tie, byDefault: true } : tie;
+    return unsureOf(tie, near);
   };
   const byRequest = (): Tie | null => {
     const m = /\b(GET|POST|PUT|PATCH|DELETE)\s+(\/\S+)/.exec(d.label);
@@ -485,22 +518,60 @@ function tieOf(
     return above.length ? { by: "style", edits: [], maybe: above } : null;
   };
 
+  /** What of the code speaks of it: the address, the words, the look. */
+  const told = () => byAddress() ?? byText() ?? bySelector() ?? byWorn();
+  /** Its lines write a class the element has in one version alone. */
+  const byClass = (i: number) =>
+    d.classes?.some((c) =>
+      new RegExp(`(?<![^\\s"'\`])${escapeRe(c)}(?![^\\s"'\`])`).test(texts[i] ?? ""),
+    );
+  /** The element says what its lines write for the screen, in whatever case: a style may draw «Discard» as «DISCARD». */
+  const bySound = (i: number) => {
+    const says = [...quoted(d.label), ...(d.texts ?? [])].join("\n").toLowerCase();
+    const words = [...(edits[i]?.words.now ?? []), ...(edits[i]?.words.was ?? [])];
+    return words.some((w) => w.length >= 3 && wholeWordRe(w.toLowerCase()).test(says));
+  };
+  /** One edit in the whole branch: what else would it be. */
+  const byBeingOne = (): Tie => ({
+    by: "only",
+    edits: [...items],
+    ...(told()?.edits.length || items.some((i) => byClass(i) || bySound(i))
+      ? {}
+      : { byDefault: true as const }),
+  });
+
   return (
     (d.kind === "test" ? among("test", inFiles(TEST_FILE)) : null) ??
     (d.kind === "schema" ? among("schema", inFiles(keepsSchema)) : null) ??
     byCode() ??
     (BACKEND.has(d.kind) ? byRequest() : null) ??
-    // One edit in the whole branch: what else would it be. Not a value whose way was followed and led to no line of the
-    // branch — a clock, a random number: it changes by itself.
-    (items.length === 1 && d.kind !== "data" ? { by: "only", edits: [...items] } : null) ??
-    byText() ??
-    bySelector() ??
-    byWorn() ??
+    // Not a value whose way was followed and led to no line of the branch — a clock, a random number: it changes by itself.
+    (items.length === 1 && d.kind !== "data" ? byBeingOne() : null) ??
+    told() ??
     (PAGE.has(d.kind) ? among("page", items.filter(ofPage)) : null) ??
     (d.code?.of === "element" ? among("style", inFiles(STYLE_FILE)) : null) ??
     // Nothing it says leads to one: it may be from any edit of the page it is on.
     (d.selector ? ofPageAtMost(items.filter(ofPage)) : null)
   );
+}
+
+/** The same tie, sure of these edits no more: they draw the element's neighbours, and may only have moved it. */
+function unsureOf(tie: Tie, these: readonly number[]): Tie {
+  if (!these.length) return tie;
+  const lines =
+    tie.lines &&
+    new Map(
+      [...tie.lines].map(([i, l]): [number, EditLines] => [
+        i,
+        these.includes(i) ? { ...l, own: [], maybe: [...l.own, ...l.maybe] } : l,
+      ]),
+    );
+  return {
+    ...tie,
+    edits: tie.edits.filter((i) => !these.includes(i)),
+    maybe: [...new Set([...(tie.maybe ?? []), ...these])].sort((a, b) => a - b),
+    ...(lines ? { lines } : {}),
+  };
 }
 
 /** An edit of a stylesheet, as `byWorn` reads it: where its rules apply, and what look they can make. */
@@ -583,8 +654,10 @@ function writes(text: string, name: string): boolean {
 
 /** What a difference says of the edit: first the words of what changed in it, then those of its subject. */
 function saidBy(d: Difference): string[][] {
-  const changed = (d.detail ?? "").split(d.label).join(" ");
   const own = (d.texts ?? []).map((t) => t.trim()).filter((t) => t.length >= 3);
+  // What a page item is called and what is noted of it is Twinfork's («New page», «12% of elements matched»), not the page's.
+  if (PAGE.has(d.kind)) return [[...own, ...own.flatMap(words)]];
+  const changed = (d.detail ?? "").split(d.label).join(" ");
   const first = [
     ...new Set([
       ...quoted(`${d.label} ${changed}`),

@@ -12,7 +12,10 @@ import {
   branchStatePath,
   draftPath,
 } from "../branch-state.js";
+import { shellQuote } from "../shell.js";
 import { stateDir } from "../state.js";
+import { restoreCommand } from "../text/shell-words.js";
+import type { Told } from "./changes.js";
 import { readiness } from "./readiness.js";
 import type { ReviewFile } from "./types.js";
 
@@ -54,7 +57,13 @@ const filesIn = (dir: string): number => {
  * Move the review of `branch` into the archive under `tip`'s label; null — there was nothing of it. The counts are read
  * from the draft before it moves.
  */
-export function archiveReview(root: string, branch: string, tip: string): ArchivedReview | null {
+export function archiveReview(
+  root: string,
+  branch: string,
+  tip: string,
+  /** What the branch was told as: its decisions are the changes then. */
+  told: Told | null = null,
+): ArchivedReview | null {
   const draft = readDraft(draftPath(root, branch));
   const scenarios = filesIn(branchStatePath(root, "scenarios", branch));
   const paths = archiveBranchState(root, branch, tip);
@@ -64,7 +73,7 @@ export function archiveReview(root: string, branch: string, tip: string): Archiv
   return {
     items: items.length,
     // Decisions as every «accepted» counts them (`readiness`, a group is one) — what the portal said of this review.
-    decisions: draft ? readiness(draft).decisions.accepted : 0,
+    decisions: draft ? readiness(draft, told).decisions.accepted : 0,
     comments: items.reduce(
       (n, i) => n + i.thread.filter((m) => m.type === "remark" || m.type === "objection").length,
       0,
@@ -93,7 +102,7 @@ export function archivedLines(branch: string, a: ArchivedReview): string[] {
     "Archived — the review itself, so the next one starts clean:",
     `  ${parts.join(" · ")}`,
     ...(where ? [`  → ${where}`] : []),
-    `  Bring it back: npx twinfork review ${branch} --restore`,
+    `  Bring it back: ${restoreCommand(shellQuote(branch))}`,
   ];
 }
 

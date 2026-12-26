@@ -9,6 +9,9 @@ import { type CSSProperties, useEffect, useRef, useState } from "react";
 import { DATA_FRAME, LOOK_FRAME, markLook } from "../../../compare/protocol.js";
 import { branchWord } from "../../../text/older-words.js";
 import { SIDES, type Side } from "../../../types.js";
+import { usePageChange } from "./auto-lens";
+import { CHANGE_BAR, ChangeBar } from "./ChangeBar";
+import { CodeStrip } from "./CodeStrip";
 import {
   dataFrameLoaded,
   registerDataFrame,
@@ -27,19 +30,30 @@ import {
   type DeviceBox,
   drawnRects,
   LABEL,
+  lensLayout,
   lensPlace,
   setStageSize,
   visibleBox,
 } from "./geometry";
 import { useIsWide } from "./hooks";
+import { KeptPage } from "./KeptPage";
 import { LensBand, LensFramesBand, useLensShape } from "./Lens";
 import { lensTarget } from "./lens-slots";
+import { useSnapHold } from "./lens-snap";
 import { MobileHint, useAutoPhone } from "./MobileHint";
 import { useCompare } from "./model";
 import { NothingChangedTag } from "./NothingChanged";
+import { ChangeCard } from "./panel/ChangeCard";
 import { FixTurnTag } from "./panel/FixTurn";
 import { useSplitAxis } from "./split-axis";
-import { followSelection, GLIDE_MS, useViewLayout, useViewZoom } from "./view-zoom";
+import {
+  followSelection,
+  GLIDE_MS,
+  stripUp,
+  useFullLayout,
+  useViewLayout,
+  useViewZoom,
+} from "./view-zoom";
 import { WindowEnd, ZoomGestures, ZoomMap } from "./ZoomParts";
 
 // The «Side by side» labels carry the version colour: filled on the leading side, ringed on the other.
@@ -79,6 +93,10 @@ export function Stage() {
   if (key && created.current.key !== key) created.current = { key, start: state.path };
   const start = created.current.start;
   const lensOn = shape !== null;
+  // The band waits for the pictures of the pages: they stay in the view until those can take their place.
+  const snapHold = useSnapHold();
+  const hold = shape === "band" && snapHold;
+  const onPage = usePageChange() !== null;
   const split = state.mode === "split";
   // Side by side across the canvas, or stacked: the person's choice (split-axis.ts).
   const axis = useSplitAxis();
@@ -95,6 +113,7 @@ export function Stage() {
   const device = useDeviceScreen();
   // The site's window (a device, a desktop size, the canvas — the same in Overlay and split) at the view's zoom.
   const geo = useViewLayout();
+  const full = useFullLayout();
   // The size each iframe has: the window the site sees, whatever the view and the zoom; the lens keeps it.
   const viewport = { w: geo.width, h: geo.height };
   // The branch's probe frame, when one is out (src/portal/app/compare/data-probe.ts).
@@ -102,19 +121,22 @@ export function Stage() {
   // The selection moved to an element: the view zoomed past its cell glides to it, an element too large gets a scale it fits
   // at (view-zoom.ts, `followSelection`). The lens has its own place for it.
   const followed = split ? state.leader : state.top;
-  const selRect = state.selRects[followed];
+  // A place being shown is followed as the selection is: it must be in the cell to be seen.
+  const selRect =
+    state.showing?.rects[followed] ?? state.uncovered?.[followed] ?? state.selRects[followed];
   const { glide, refollow } = useViewZoom();
   // Not the scale: the person zooming in on the element is not undone — only a scale the follow set itself is followed again.
   const selKey = selRect ? `${followed}:${JSON.stringify(selRect)}:${refollow ?? 0}` : "";
   // biome-ignore lint/correctness/useExhaustiveDependencies: the key stands for the rect, the side and the scale
   useEffect(() => {
     if (!selRect || lensOn || geo.cells[0].w <= 1) return;
-    followSelection(geo, split ? cellOf(SIDES.indexOf(followed)) : 0, selRect);
+    // By the whole cell: over the strip of code the place is brought out by the layout itself, at the scale it has.
+    followSelection(full, split ? cellOf(SIDES.indexOf(followed)) : 0, selRect);
   }, [selKey, lensOn]);
   const gliding = (glide ?? 0) > 0;
   // The rAF loop reads the latest rects and sizes without restarting on every update.
-  const now = useRef({ rects: state.lensRects, viewport });
-  now.current = { rects: drawnRects(state.lensRects).rects, viewport };
+  const now = useRef({ rects: state.lensRects, viewport, hold });
+  now.current = { rects: drawnRects(state.lensRects).rects, viewport, hold };
 
   // The frames resized while the lens is open (the view, its zoom, the sidebar, the window): the element's rects are of
   // the old size — the agents measure it again once the frames stood still for two frames; the crops keep the old
@@ -139,14 +161,14 @@ export function Stage() {
     let raf = 0;
     let last = "";
     const tick = () => {
-      const { rects, viewport } = now.current;
+      const { rects, viewport, hold } = now.current;
       const next: Placed = { base: null, branch: null };
       for (const side of SIDES) {
         const t = lensTarget(side);
         const r = rects[side];
         if (!t || !r) continue;
         const p = lensPlace(t, r);
-        setFrameZoom(side, p.k);
+        if (!hold) setFrameZoom(side, p.k);
         next[side] = {
           position: "fixed",
           left: p.left,
@@ -186,7 +208,7 @@ export function Stage() {
   const styleOf = (side: Side, n: number): CSSProperties => {
     // Hidden while the lens waits for the rects, a frame keeps the size it is placed at: the agents measure the page laid
     // out as the crop shows it (the whole canvas instead, the page reflowed after — the crop held a stale rect, 2026-11-12).
-    if (lensOn)
+    if (lensOn && !hold)
       return placed[side] ?? { visibility: "hidden", width: viewport.w, height: viewport.h };
     // The view's place: its cell (Overlay — the one cell, the version on top reachable), at the view's scale, cut to the cell.
     const own = cellOf(split ? n : 0);
@@ -205,12 +227,13 @@ export function Stage() {
       boxShadow: split && !device?.frame ? "0 0 0 1px var(--border)" : undefined,
       borderRadius: device ? screenCorners(device) : undefined,
       zIndex: split ? 1 : state.top === side ? 2 : 1,
-      pointerEvents: split || state.top === side ? "auto" : "none",
+      pointerEvents: !hold && (split || state.top === side) ? "auto" : "none",
     };
   };
   /** Split: each version its cell; Overlay: the one. */
   const shown = split ? SIDES : SIDES.slice(0, 1);
-  const visible = (n: number) => visibleBox(geo, cellOf(split ? n : 0));
+  const shownAt = shape === "band" ? lensLayout(geo) : geo;
+  const visible = (n: number) => visibleBox(shownAt, cellOf(split ? n : 0));
 
   return (
     <div
@@ -358,10 +381,17 @@ export function Stage() {
       {app && !lensOn && state.diverged && (
         <DivergedFrame cell={split ? visible(SIDES.indexOf(state.diverged.idle)) : undefined} />
       )}
-      {app && !lensOn && !state.removed && <MobileHint />}
-      {app && !lensOn && <ZoomMap layout={geo} count={shown.length} />}
+      {/* Over the top of the sites: with the strip of code over their foot it would cover the place that is kept in sight. */}
+      {app && !lensOn && !state.removed && !stripUp(state) && <MobileHint />}
+      {app && !lensOn && (
+        <ZoomMap layout={geo} count={shown.length} lift={onPage ? CHANGE_BAR : 0} />
+      )}
+      {app && !lensOn && !state.removed && <ChangeBar />}
+      {app && !state.removed && <ChangeCard layout={geo} />}
       {app && <ZoomGestures layout={geo} lensOn={lensOn} />}
+      {app && !state.removed && <KeptPage layout={geo} />}
       {shape === "band" && <LensBand />}
+      {app && !state.removed && <CodeStrip />}
       {/* A group's frames — no live version in the lens, the iframes stay where the view puts them. */}
       {wide && <LensFramesBand />}
     </div>

@@ -20,14 +20,15 @@ export const PANEL_COLUMN_QUERY = `(min-width: ${PANEL_COLUMN_MIN_PX}px)`;
 export const ROOMY_LINE_QUERY = "(min-width: 1000px)";
 
 /**
- * «Narrow» is the agent's own window (`/review/<branch>`, whatever its width) or any window under
- * `WIDE_WINDOW_MIN_PX`: one line on top, no sidebar, no split view.
+ * «Narrow» is a window under `WIDE_WINDOW_MIN_PX`: one line on top, no sidebar, no split view. The agent's own window
+ * (`/review/<branch>`) is told by its width like any other; it only never draws the sidebar — its frame's own word
+ * (`Workspace`'s `sidebar`).
  */
-export const isNarrow = (agent: boolean, wide: boolean): boolean => agent || !wide;
+export const isNarrow = (wide: boolean): boolean => !wide;
 
 /** What the workspace's frame (Workspace.tsx) tells the screens inside it. */
 export interface WorkspaceInfo {
-  /** The agent's window or a window under the threshold: `isNarrow`. */
+  /** A window under the threshold: `isNarrow`. */
   narrow: boolean;
   /**
    * The window itself is at least `WIDE_WINDOW_MIN_PX`, the agent's window or not (it is not `!narrow`: the agent's

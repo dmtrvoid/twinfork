@@ -6,7 +6,9 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { writeAtomic } from "./fs-atomic.js";
+import { runGitSync } from "./git/runner.js";
 import { type KeeperRecord, keeperFile, readKeeper } from "./keeper-identity.js";
+import { IGNORE_PATH, LOCAL_IGNORE } from "./twinfork-files.js";
 import { type Pair, SIDES, type Side } from "./types.js";
 
 const sha1 = (s: string) => createHash("sha1").update(s).digest("hex");
@@ -27,6 +29,7 @@ export const STATE_AREAS = {
   scenarios: { kept: "recorded scenarios" },
   branchmap: { kept: "branch ↔ pages map" },
   adapters: { kept: "agent adapters' state" },
+  reasons: { kept: "the branches told as reasons" },
   // The repository's own settings of the review — never the project's code,
   // never `.twinfork/config.yml` of a branch.
   settings: { kept: "repository settings" },
@@ -43,22 +46,60 @@ export const stateFile = (mainRoot: string, name: string): string => join(stateD
 /** The line of a .gitignore that ignores the folder `state` (either spelling). */
 const IGNORES_STATE = /^\/?state\/?$/;
 
+/** `text` of a .gitignore with `state/` ignored by its last word: the portal's token is in there (state/daemon.json). */
+const withState = (text: string): string =>
+  text.split(/\r?\n/).some((line) => IGNORES_STATE.test(line.trim()))
+    ? text
+    : `${text}${text === "" || text.endsWith("\n") ? "" : "\n"}state/\n`;
+
+const ignoreFile = (folder: string) => join(folder, IGNORE_PATH);
+const ignoreText = (folder: string): string | null => {
+  try {
+    return readFileSync(ignoreFile(folder), "utf8");
+  } catch {
+    return null;
+  }
+};
+
 /**
- * .twinfork/.gitignore keeps runtime state out of the user's commits — the portal's token among
- * it (state/daemon.json). A file that was there already gets the line added if it lacks it.
+ * `.twinfork/` of `folder` (a checkout) is local, but for the review's files: its .gitignore says so. Lines that were there
+ * stay, after ours — the person's word holds over it.
+ */
+export function ignoreLocalFiles(folder: string): void {
+  const text = ignoreText(folder) ?? "";
+  if (text.includes(LOCAL_IGNORE)) return;
+  // The file of an older build held this one line: ours, and said by `/*` now.
+  const own = text.trim() === "" || IGNORES_STATE.test(text.trim());
+  mkdirSync(twinforkDir(folder), { recursive: true });
+  writeFileSync(ignoreFile(folder), own ? LOCAL_IGNORE : `${LOCAL_IGNORE}${withState(text)}`);
+}
+
+/** Folders whose ignore file is in git: asked once, the state is written often. */
+const shared = new Set<string>();
+function isShared(mainRoot: string): boolean {
+  if (shared.has(mainRoot)) return true;
+  try {
+    runGitSync(mainRoot, ["ls-files", "--error-unmatch", "--", IGNORE_PATH]);
+  } catch {
+    return false; // not in git, or no repository
+  }
+  shared.add(mainRoot);
+  return true;
+}
+
+/**
+ * `.twinfork/` with its .gitignore: of what is there only the review's files go into the person's and the agent's commits
+ * (`ignoreLocalFiles`). A file git tracks — a team shares it — gets no more than the `state/` it may lack: rewritten, it
+ * would leave main with a change nobody made.
  */
 export function ensureTwinforkDir(mainRoot: string): boolean {
   // Never the repository's own folder: one moved or deleted while its keeper lives is not made anew.
   if (!existsSync(mainRoot)) return false;
   mkdirSync(stateDir(mainRoot), { recursive: true });
-  const ignore = join(twinforkDir(mainRoot), ".gitignore");
-  if (!existsSync(ignore)) {
-    writeFileSync(ignore, "state/\n");
-    return true;
-  }
-  const text = readFileSync(ignore, "utf8");
-  if (text.split(/\r?\n/).some((line) => IGNORES_STATE.test(line.trim()))) return true;
-  writeFileSync(ignore, `${text}${text === "" || text.endsWith("\n") ? "" : "\n"}state/\n`);
+  const text = ignoreText(mainRoot);
+  if (text?.includes(LOCAL_IGNORE)) return true;
+  if (text === null || !isShared(mainRoot)) ignoreLocalFiles(mainRoot);
+  else if (withState(text) !== text) writeFileSync(ignoreFile(mainRoot), withState(text));
   return true;
 }
 

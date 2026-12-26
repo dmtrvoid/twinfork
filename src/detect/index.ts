@@ -173,10 +173,12 @@ export function draftConfig(findings: Finding[], answers: Answers = {}, project 
     }
   }
 
-  // Services: an explicit Procfile wins; otherwise package.json-style dev scripts; a Makefile
-  // target only when nothing else declares a server.
+  // Services: a Procfile wins over package.json-style dev scripts; Procfile.dev is the dev manifest (`foreman -f`
+  // runs that file alone), so Procfile beside it names no server. A Makefile target only when nothing else does.
   const serviceFindings = ofKind(findings, "service");
-  const fromProcfile = serviceFindings.filter((f) => f.source.startsWith("Procfile"));
+  const inFile = (file: string) => serviceFindings.filter((f) => f.source.startsWith(`${file}:`));
+  const procDev = inFile("Procfile.dev");
+  const fromProcfile = procDev.length ? procDev : inFile("Procfile");
   const fromMake = (f: Of<"service">) => /^(Makefile|justfile|Justfile)/.test(f.source);
   let chosen = fromProcfile.length ? fromProcfile : serviceFindings.filter((f) => !fromMake(f));
   if (!chosen.length) chosen = serviceFindings.filter(fromMake).slice(0, 1);
@@ -191,6 +193,11 @@ export function draftConfig(findings: Finding[], answers: Answers = {}, project 
     seen.add(key);
     return true;
   });
+
+  for (const f of ofKind(findings, "background")) {
+    const said = "a background process by its name, not a web server: not started in a review";
+    note("services", { ...f, source: `${f.source} (${said})` });
+  }
 
   const portEnvs = ofKind(findings, "port-env");
   const usedPortEnvs = new Set<Of<"port-env">>();

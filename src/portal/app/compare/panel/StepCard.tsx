@@ -19,6 +19,7 @@ import { AcceptMark } from "../review/AcceptMark";
 import { CardComposer } from "../review/Composer";
 import { ActionError, useSay } from "../review/ItemActions";
 import { StateMark } from "../review/marks";
+import { lineOf } from "../review/refusal";
 import { markIn, openIn, useMarkOf, useReviewView } from "../review/state";
 import { Thread } from "../review/Thread";
 import { acceptOpen } from "./decide";
@@ -40,12 +41,15 @@ export function StepCard({ entry, mode }: { entry: DivergedEntry; mode: CardMode
   // The form's text outlives the card (step-wrong.ts); it closes after the keeper took the
   // words, not before; a refusal is a line under it, the words stay.
   const { form, open: openForm, set: setForm, close: closeForm } = useStepForm(entry.uid);
-  const { say, error, busy, accepts, held } = useSay();
   const ready = STEP_WORDS.wrongText(describeStep(entry.step), entry.side);
   const n = numbers.get(entry.uid) ?? 0;
   const select = () => actions.select(entry.uid);
   const kept = state.consequences.find((c) => c.step === entry.uid);
   const after = stepTrees(state.entries).get(entry.uid) ?? [];
+  // A key's refusal of the step, or of «accept all» of what follows from it, is said with the buttons' own.
+  const { say, error, busy, accepts, held } = useSay(
+    ...[entry, ...after].map((e) => lineOf("item", e.uid)),
+  );
   const count = standing === "intended" ? after.length : (kept?.what.length ?? 0);
   const open = openIn(
     view,
@@ -205,7 +209,7 @@ export function StepCard({ entry, mode }: { entry: DivergedEntry; mode: CardMode
                 size="22"
                 disabled={!accepts}
                 title={held}
-                onClick={() => acceptOpen(actions, open)}
+                onClick={() => void acceptOpen(actions, open)}
               >
                 {STEP_WORDS.acceptAll(open.length)}
               </Button>

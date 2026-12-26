@@ -1,7 +1,8 @@
 // `twinfork reply <id> taken|done|answer [text] [--effect <effect>]`: the agent's side of the
 // conversation. Appends one message to `.twinfork/state.json` of the checkout it runs in, and
 // touches nothing else — the agent commits the file together with its work. `--effect` answers an
-// objection to an Effect of a Root cause instead of the item's remark.
+// objection to an Effect of a Root cause instead of the item's remark. `<id>` is an item's, or that of a comment on a change of
+// the branch or on the branch as a whole (`ReviewFile.branchNotes`).
 import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -12,7 +13,7 @@ import { REPLY_COMMAND } from "../text/reply-command.js";
 import { STATE_PATH } from "../twinfork-files.js";
 import { readBranchReview } from "./branch-review.js";
 import { lastRemark, liveId, objectionsOf, openObjectionStates } from "./thread.js";
-import type { AgentReply, ObjectionState, ReviewItem } from "./types.js";
+import type { AgentReply, BranchNote, ObjectionState, ReviewItem } from "./types.js";
 
 const USAGE = [
   "Usage:",
@@ -78,13 +79,19 @@ export async function replyCommand(
   // An id of an item joined into another (one change in the code; feedback.md of an earlier round) is that one.
   const live = liveId(review, id);
   const item = review.items.find((i) => i.id === live);
-  if (!item) {
+  // A comment on a change of the branch, or on the branch as a whole, is of no item: it is answered by its own id.
+  const note = item ? undefined : review.branchNotes?.find((n) => n.id === id);
+  if (!item && !note) {
     out(
-      `No item “${id}” in .twinfork/state.json: take the id from the item heading in feedback.md`,
+      `No item and no comment “${id}” in .twinfork/state.json: take the id from the “Commands” line in feedback.md`,
     );
     return 1;
   }
-  const target = effect === undefined ? toRemark(item) : toObjection(item, effect);
+  const target = note
+    ? toNote(note, effect)
+    : effect === undefined
+      ? toRemark(item as ReviewItem)
+      : toObjection(item as ReviewItem, effect);
   if ("error" in target) {
     out(target.error);
     return 1;
@@ -100,11 +107,12 @@ export async function replyCommand(
     re: target.re,
     ...(text ? { text } : {}),
   };
-  item.thread.push(message);
+  if (note) note.answers = [...(note.answers ?? []), message];
+  else item?.thread.push(message);
 
   writeAtomic(file, `${JSON.stringify(review, null, 2)}\n`);
   out(
-    `Recorded: ${kind} for ${target.what} of item “${item.subject.label}” (${message.id}). Commit .twinfork/state.json with your changes.`,
+    `Recorded: ${kind} for ${target.what}${item ? ` of item “${item.subject.label}”` : ""} (${message.id}). Commit .twinfork/state.json with your changes.`,
   );
   return 0;
 }
@@ -113,6 +121,23 @@ type Target = { re: string; what: string } | { error: string };
 
 const effectLine = (o: ObjectionState) =>
   `  --effect '${o.objection.id}'  “${o.objection.effect.label}” on ${o.objection.effect.page}`;
+
+/** The comment itself; one the person took back waits for nothing. */
+function toNote(note: BranchNote, effect: string | undefined): Target {
+  if (effect !== undefined)
+    return { error: `“${note.id}” is a comment, not a Root cause: it has no Effect to answer` };
+  if (note.withdrawn)
+    return { error: `The comment “${note.id}” was withdrawn by the person: nothing to answer` };
+  if (note.accepted)
+    return {
+      error: `The change of the comment “${note.id}” was accepted as it is: nothing to answer`,
+    };
+  const { change } = note;
+  const on = change
+    ? `the change “${change.name}”${change.part ? `, part “${change.part}”` : ""}`
+    : "the whole branch";
+  return { re: note.id, what: `the comment on ${on}` };
+}
 
 /** The item's last remark; a root with only objections asks for `--effect`. */
 function toRemark(item: ReviewItem): Target {

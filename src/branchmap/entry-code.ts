@@ -20,6 +20,7 @@ export function codeOfEntry(e: Entry, files: readonly MapFile[]): SelfCheckEntry
       file: servedFile(files, e.code.file)?.path ?? null,
       line: e.code.line,
       name: e.code.name,
+      ...(e.code.by ? { by: e.code.by } : {}),
     };
   }
   if (e.kind === "data") {

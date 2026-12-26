@@ -3,6 +3,7 @@
 // become one in review/join.ts (`mergeReviews`): joining a copy joins its items too.
 
 import { countsItem, seenOnPage } from "./counting.js";
+import { isAnswered, liveNotes, owedNotes, sentIn } from "./notes.js";
 import { acceptHolds, type Part, partsOf } from "./signature.js";
 import type {
   AgentReply,
@@ -418,8 +419,8 @@ const byTime = (a: Message, b: Message) =>
   a.at < b.at ? -1 : a.at > b.at ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
 
 /** Union of two threads by message id (`a` wins on a clash), oldest first. */
-export function mergeThreads(a: Message[], b: Message[]): Message[] {
-  const byId = new Map<string, Message>();
+export function mergeThreads<M extends Message>(a: readonly M[], b: readonly M[]): M[] {
+  const byId = new Map<string, M>();
   for (const m of [...a, ...b]) if (!byId.has(m.id)) byId.set(m.id, m);
   return [...byId.values()].sort(byTime);
 }
@@ -459,36 +460,12 @@ export function liveId(review: Pick<ReviewFile, "joined" | "items">, id: string)
 }
 
 /**
- * A remark is a question when the person marked it so, or when it ends with «?» — a
- * question written in the ordinary mode («is it meant that dates are shorter?») goes to «Questions», not «To fix» — unless
- * the person made it a fix (`fix`: «Make it a fix» under the box and in the «Send back» sheet). The
- * one rule for `feedback.md`, the «Send back» sheet and the panel's mark.
- */
-export const isQuestion = (r: { text: string; question?: true; fix?: true }): boolean =>
-  r.fix === true ? false : r.question === true || /\?\s*$/.test(r.text.trim());
-
-/**
- * The comments on the whole branch made in `round` — what goes back with that round (`feedback.md`) and what the
- * panel shows as now. One rule for both.
- */
-export const notesOfRound = <N extends { round: number }>(
-  notes: readonly N[] | undefined,
-  round: number,
-): N[] => (notes ?? []).filter((n) => n.round === round);
-
-/** Those of them the person did not take back: what holds the merge, goes back and is counted. */
-export const liveNotes = <N extends Pick<BranchNote, "round" | "withdrawn">>(
-  notes: readonly N[] | undefined,
-  round: number,
-): N[] => notesOfRound(notes, round).filter((n) => !n.withdrawn);
-
-/**
- * The comments on the whole branch the agent is owed — those of the going round the
+ * The comments on the whole branch and on its changes the agent is owed — those of the going round it has not answered and the
  * person did not take back, questions too. `twinfork status` and the status line add them to the comments of the items; the
  * «Send back» sheet counts the same notes (`notesOfBranch`, the portal).
  */
 export const branchCommentsOwed = (review: ReviewFile): number =>
-  liveNotes(review.branchNotes, roundOf(review)).length;
+  owedNotes(review.branchNotes, review.rounds).length;
 
 /**
  * Whether what was said at `at` is with the agent: the going round was last returned after it. One rule for a comment taken
@@ -499,12 +476,65 @@ export const isOut = (review: Pick<ReviewFile, "rounds">, at: string): boolean =
   return returned !== undefined && at <= returned;
 };
 
+/**
+ * Something of the person's went to the agent with the going round and waits for its answer («taken» is not one yet): a comment
+ * on an item or on the branch, an objection.
+ */
+export const sentAndOwed = (
+  review: Pick<ReviewFile, "rounds" | "items" | "branchNotes">,
+): boolean =>
+  owedNotes(review.branchNotes, review.rounds).some((n) => isOut(review, n.at)) ||
+  review.items.some((i) => {
+    const { remark, objections } = owed(i);
+    return (
+      (!!remark && isOut(review, remark.at)) ||
+      objections.some((o) => unfinished(o.agent) && isOut(review, o.objection.at))
+    );
+  });
+
+/**
+ * How many comments the agent has of the going round, and how many of them it has answered: the notes on the branch and its
+ * changes, and the items spoken on — one with a comment and an objection once, as «Send N comments» counts them. An answer of
+ * an earlier round is not of this one's.
+ */
+export function sentNow(review: Pick<ReviewFile, "rounds" | "items" | "branchNotes">): {
+  sent: number;
+  answered: number;
+} {
+  const now = review.rounds.at(-1)?.n;
+  const notes = liveNotes(review.branchNotes, review.rounds).filter(
+    (n) => sentIn(n, review.rounds) !== undefined,
+  );
+  /** On each item: is what went answered, message by message. */
+  const items = review.items
+    .map((item) => {
+      const verdict = verdictOf(item);
+      const remark = verdict === "remark" || verdict === "fixed" ? lastRemark(item) : undefined;
+      const said = [...(remark ? [remark] : []), ...openObjections(item)];
+      return said.flatMap((m) => {
+        if (!isOut(review, m.at)) return [];
+        const answer = lastAnswer(item, m.id);
+        const last = !unfinished(answer?.type ?? "waiting");
+        return last && answer?.round !== now ? [] : [last];
+      });
+    })
+    .filter((of) => of.length > 0);
+  return {
+    sent: notes.length + items.length,
+    answered: notes.filter(isAnswered).length + items.filter((of) => of.every(Boolean)).length,
+  };
+}
+
 /** The last return of these rounds; "" — none. */
 const lastReturn = (rounds: ReviewFile["rounds"]): string =>
   rounds.reduce((t, r) => (r.returnedAt !== undefined && r.returnedAt > t ? r.returnedAt : t), "");
 
+/** Taken back — by «Withdraw», or by an accept of the change it is on (`settleNotes`) — once the agent had it. */
 const withdrawnAfter = (review: Pick<ReviewFile, "branchNotes">, at: string): BranchNote[] =>
-  (review.branchNotes ?? []).filter((n) => n.withdrawn?.sent && n.withdrawn.at > at);
+  (review.branchNotes ?? []).filter((n) => {
+    const back = n.withdrawn ?? n.accepted;
+    return back?.sent && back.at > at;
+  });
 
 /** The notes the agent had and the person took back since the last return: the next one tells it. */
 export const withdrawalsToTell = (
@@ -529,7 +559,11 @@ export function notTaken(
 ): boolean {
   const returned = review.rounds.at(-1)?.returnedAt;
   if (returned === undefined || !allOut(review)) return false;
-  return !review.items.some((i) => i.thread.some((m) => m.from === "agent" && m.at > returned));
+  const heard = (words: readonly Message[] | undefined): boolean =>
+    !!words?.some((m) => m.from === "agent" && m.at > returned);
+  return (
+    !review.items.some((i) => heard(i.thread)) && !review.branchNotes?.some((n) => heard(n.answers))
+  );
 }
 
 /**
@@ -544,7 +578,7 @@ export function allOut(
   if (round?.returnedAt === undefined) return false;
   if (review.conflict && !isOut(review, review.conflict.at)) return false;
   if (withdrawalsToTell(review).length) return false;
-  const notes = liveNotes(review.branchNotes, round.n);
+  const notes = owedNotes(review.branchNotes, review.rounds);
   return (
     notes.every((n) => isOut(review, n.at)) &&
     review.items.every((i) => {

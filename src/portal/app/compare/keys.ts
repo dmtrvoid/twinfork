@@ -28,7 +28,9 @@ import { acceptChosen, acceptInRound, acceptOpen, decide, stepDecision } from ".
 import { lastTaken, takeBack } from "./panel/just-accepted";
 import { movePanel } from "./panel/layout";
 import { stepFile } from "./panel/off-page-files";
+import { type ChangeKey, isTold, openReasonLens, pressChangeKey } from "./panel/reason-mode";
 import { askStepWrong } from "./panel/step-wrong";
+import { attempt, lineOf } from "./review/refusal";
 import { isOpenMark, markIn, nextUnseen, viewOf } from "./review/state";
 import { unseenOf } from "./review/unseen";
 import { stepRows } from "./row-step";
@@ -50,6 +52,8 @@ function toggleLens(state: CompareState, actions: CompareActions) {
   if (state.dataBand) return actions.openData(null);
   // On a test item Z is card B (the whole failure and diff over the canvas), and closes it.
   if (state.testCard) return actions.openTestCard(null);
+  // A branch told as reasons: the open change's place, as its card's «Lens».
+  if (openReasonLens()) return;
   const picked = pickedEntry(state.selection);
   if (state.entries.some((e) => e.uid === picked && e.kind === "test")) {
     return actions.openTestCard(picked);
@@ -118,6 +122,30 @@ function goFile(state: CompareState, actions: CompareActions, by: 1 | -1): true 
   return true;
 }
 
+/** J / K: in what stands open by itself first, then on. Always taken. */
+function walk(state: CompareState, actions: CompareActions, by: 1 | -1): true {
+  // A file open in the strip — the next file of «Off the page» (stopping at its ends).
+  if (state.openFile !== null) return goFile(state, actions, by);
+  // The band «Data» open — its changes.
+  if (state.dataBand && stepCode(by)) return true;
+  // The selected data item's rows, then the list; a branch told as reasons is walked by its changes, not by the list's items.
+  if (!isTold(state.view?.hash) && stepRows(by)) return true;
+  return walkOn(state, actions, by);
+}
+
+/**
+ * On from where the person is: in the lens open by hand, else to the next change of a branch told as reasons, else to the next
+ * decision of «Decide» on screen (decide.ts: a group is one), else to the next item.
+ */
+function walkOn(state: CompareState, actions: CompareActions, by: 1 | -1, rows = false): true {
+  if (walkLens(state, actions, by, rows)) return true;
+  if (pressChangeKey(by > 0 ? "next" : "prev", state.view?.hash)) return true;
+  if (stepDecision(by, state, actions)) return true;
+  if (by > 0) actions.next();
+  else actions.prev();
+  return true;
+}
+
 /** The keys that only move around the screen; false — not one of them. */
 export function navigate(key: KeyId, state: CompareState, actions: CompareActions): boolean {
   switch (key) {
@@ -131,33 +159,22 @@ export function navigate(key: KeyId, state: CompareState, actions: CompareAction
     case "lens":
       toggleLens(state, actions);
       return true;
+    // The open change's own D is asked before (`pressKey`); with none open the strip is still closed by it.
+    case "code":
+      if (state.changeCode) actions.openCode(null);
+      return state.changeCode !== null;
     case "move-panel":
       movePanel();
       return true;
-    // J / K (and ↓ ↑) stay on the items whatever lens is open; Shift+↓ / ↑ walk its rows.
-    // «Decide» on screen (decide.ts): J / K walk its decisions — a group is one.
+    // J / K (and ↓ ↑) stay on the items whatever lens is open; Shift+↓ / ↑ walk its rows, and with no lens open — what J / K do.
     case "next":
-      // A file open in the strip — J / K go to the next file of «Off the page» (stopping at its ends).
-      if (state.openFile !== null) return goFile(state, actions, 1);
-      // The band «Data» open — J / K walk its changes.
-      if (state.dataBand && stepCode(1)) return true;
-      // The selected data item's rows first, then the list.
-      if (stepRows(1)) return true;
-      if (!walkLens(state, actions, 1) && !stepDecision(1, state, actions)) actions.next();
-      return true;
+      return walk(state, actions, 1);
     case "prev":
-      if (state.openFile !== null) return goFile(state, actions, -1);
-      if (state.dataBand && stepCode(-1)) return true;
-      if (stepRows(-1)) return true;
-      if (!walkLens(state, actions, -1) && !stepDecision(-1, state, actions)) actions.prev();
-      return true;
-    // With no lens open Shift+↓ / ↑ walk what J / K do, the tab on screen's list.
+      return walk(state, actions, -1);
     case "row-next":
-      if (!walkLens(state, actions, 1, true) && !stepDecision(1, state, actions)) actions.next();
-      return true;
+      return walkOn(state, actions, 1, true);
     case "row-prev":
-      if (!walkLens(state, actions, -1, true) && !stepDecision(-1, state, actions)) actions.prev();
-      return true;
+      return walkOn(state, actions, -1, true);
     default:
       return false;
   }
@@ -170,12 +187,15 @@ export function navigate(key: KeyId, state: CompareState, actions: CompareAction
 export function pressKey(key: KeyId, state: CompareState, actions: CompareActions): boolean {
   // A and C work on a selected task as on an entry.
   const item = state.selection?.uid ?? null;
+  // A branch told as reasons is decided by its open change: whose the key is, its block says (panel/reason-mode.ts).
+  const ofChange = (k: ChangeKey) => pressChangeKey(k, state.view?.hash);
   switch (key) {
     case "accept": {
       // On an older commit A decides nothing (`canDecide`).
       if (!canDecide(state)) return true;
       // Neither version answers — A accepts nothing (the controller's `say` refuses too).
       if (!canAccept(state)) return true;
+      if (ofChange("accept")) return true;
       // A group chosen under «Decide»: A accepts its open members (decide.ts).
       if (state.review && acceptChosen(state, actions)) return true;
       if (!state.review) return true;
@@ -189,7 +209,7 @@ export function pressKey(key: KeyId, state: CompareState, actions: CompareAction
       const whole = shown ? groupByKey(state.entries, shown.key) : undefined;
       if (whole) {
         // the open members, as the card's and the band's «✓ Accept N» take them (`tally`)
-        acceptOpen(actions, tally(whole, (uid) => markIn(view, uid).verdict).open);
+        void acceptOpen(actions, tally(whole, (uid) => markIn(view, uid).verdict).open);
         return true;
       }
       if (!item) return true;
@@ -209,12 +229,13 @@ export function pressKey(key: KeyId, state: CompareState, actions: CompareAction
       if (accepted && unseenOf(state, item) !== "seen-since") {
         const next = nextUnseen(state.entries, state.review, item, state);
         if (next) actions.select(next);
-      } else void actions.accept(item).catch(() => {});
+      } else void attempt(lineOf("item", item), () => actions.accept(item));
       return true;
     }
     case "undo-accept": {
       // U: the top row of «Just accepted» — the newest accept still standing (just-accepted.ts); none — nothing.
       if (!state.review || !canDecide(state)) return true;
+      if (ofChange("undo-accept")) return true;
       const groups = groupsOf(state.entries);
       const top = lastTaken(
         viewOf(state.review, state.branchmap?.round),
@@ -224,11 +245,12 @@ export function pressKey(key: KeyId, state: CompareState, actions: CompareAction
         editIndex(state.review.review.items, state.review.review.rounds.at(-1)?.n ?? 0) ??
           undefined,
       )[0];
-      if (top) void takeBack(top, actions).catch(() => {});
+      if (top) void attempt(lineOf("taken", top.key), () => takeBack(top, actions));
       return true;
     }
     case "remark": {
       if (!state.review || !canDecide(state)) return true;
+      if (ofChange("remark")) return true;
       // No item in hand — C is about the open file, else about the whole branch (the box always has a subject).
       if (!item) {
         actions.comment(state.openFile !== null ? fileUid(state.openFile) : BRANCH_UID);
@@ -244,6 +266,8 @@ export function pressKey(key: KeyId, state: CompareState, actions: CompareAction
       actions.comment(item);
       return true;
     }
+    case "code":
+      return ofChange("code") || navigate(key, state, actions);
     case "toggle-side":
       actions.toggleTop();
       return true;

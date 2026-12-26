@@ -3,10 +3,19 @@
 // committed. A temporary index, so the checkout's branch, index and files stay as they are; only
 // objects go into the repository, as `merge-tree --write-tree` does.
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, lstatSync, mkdtempSync, rmSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  lstatSync,
+  mkdtempSync,
+  rmSync,
+  statSync,
+  utimesSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { HttpError } from "../http-error.js";
+import { AGENT_FILES } from "../twinfork-files.js";
 import { git } from "./index.js";
 
 export interface Snapshot {
@@ -67,8 +76,12 @@ export async function snapshotOf(dir: string): Promise<Snapshot | undefined> {
   try {
     const env = { GIT_INDEX_FILE: join(tmp, "index") };
     // The checkout's own index carries its stat cache: unchanged files are not hashed again.
-    if (existsSync(own)) copyFileSync(own, env.GIT_INDEX_FILE);
-    else await git(dir, ["read-tree", tip], { env });
+    if (existsSync(own)) {
+      copyFileSync(own, env.GIT_INDEX_FILE);
+      // With its own time: git tells an edit made in the second of the last commit by the index being no newer than it.
+      const { atime, mtime } = statSync(own);
+      utimesSync(env.GIT_INDEX_FILE, atime, mtime);
+    } else await git(dir, ["read-tree", tip], { env });
     await git(dir, ["add", "-A", "--", ...WORK], { env });
     await git(dir, ["rm", "-r", "-q", "--cached", "--ignore-unmatch", "--", OWN], { env });
     const committed = await git(dir, ["ls-tree", "-r", "-z", tip, "--", OWN]);
@@ -100,6 +113,32 @@ export async function snapshotOf(dir: string): Promise<Snapshot | undefined> {
   }
 }
 
+/** The agent's own files git knows or would take in `dir`: not the ones the project ignores. */
+export async function agentPathsIn(dir: string): Promise<string[]> {
+  const listed = ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--"];
+  return [...new Set((await git(dir, [...listed, ...AGENT_FILES])).split("\0").filter(Boolean))];
+}
+
+/**
+ * What the agent says of its work in `dir` — `intent.md`, `reasons.json`, its scenarios — as a tree of their own, or
+ * undefined when the folder has them as its HEAD does. Not in the snapshot: they are no work to review, yet an agent that has
+ * not committed has told its work already, and the review of that work reads it (agent-files.ts).
+ */
+export async function agentTreeOf(dir: string): Promise<string | undefined> {
+  if (!(await git(dir, ["status", "--porcelain", "--untracked-files=all", "--", ...AGENT_FILES])))
+    return undefined;
+  const tmp = mkdtempSync(join(tmpdir(), "twinfork-agent-files-"));
+  try {
+    const env = { GIT_INDEX_FILE: join(tmp, "index") };
+    const there = (await agentPathsIn(dir)).filter((p) => existsSync(join(dir, p)));
+    if (there.length) await git(dir, ["add", "-A", "--", ...there], { env });
+    else await git(dir, ["read-tree", "--empty"], { env });
+    return await git(dir, ["write-tree"], { env });
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
 /**
  * The work not committed in a checkout, as one `git status` sees it — what the keeper looks at every few seconds to say
  * «Not committed: … changed» on a review that does not show it. Reads only: no index is written
@@ -113,6 +152,7 @@ export interface FolderWork {
   /**
    * Changes whenever the work does: each path's status, size and modification time. The same files edited again give
    * another one; a file saved with the same bytes does too (the snapshot of it is then the same commit — no new round).
+   * The commit under it is not in it: only what differs from it is the work.
    */
   sig: string;
   /** The newest modification time among the paths that are there (ms); missing — every one of them is deleted. */
@@ -154,7 +194,9 @@ export async function workOf(dir: string): Promise<FolderWork | undefined> {
     else if (entry.startsWith("? ")) files.push(entry.slice(2));
   }
   if (!files.length || !/^[0-9a-f]{40,64}$/.test(tip)) return undefined;
-  const hash = createHash("sha1").update(out);
+  const hash = createHash("sha1").update(
+    tokens.filter((t) => !t.startsWith("# branch.")).join("\0"),
+  );
   let newest: number | undefined;
   // A folder with thousands of untracked files (a build not ignored): the first ones are timed, the rest change the
   // signature through `git status` itself — the look stays cheap on the keeper's loop.

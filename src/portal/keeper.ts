@@ -4,7 +4,7 @@
 // and in the CLI (origin of the daemon); fetch and EventSource are injectable, so a fake
 // keeper — or a fake `fetch` under the real client — stands in for the daemon in tests.
 
-import type { AgentSession, WakeState } from "../adapters/types.js";
+import type { AgentSession, TurnState, WakeState } from "../adapters/types.js";
 import type {
   ActionFindings,
   ObservedAction,
@@ -18,6 +18,7 @@ import type { DecideLine } from "../compare/decide-log.js";
 import type { DeviceChoice } from "../compare/device-choice.js";
 import type { MobileReason } from "../compare/mobile-hint.js";
 import type { DrawnComponent, DrawnElement } from "../compare/protocol.js";
+import type { PlayItem } from "../compare/replay.js";
 import type { PairView, ProbeApp } from "../compare/view.js";
 import type { SwapVariant } from "../data/perturb.js";
 import type { NoisyField, NoisyFields, RequestFact } from "../data/types.js";
@@ -25,21 +26,30 @@ import { type PlacesClient, placesClient } from "../places/client.js";
 import type { PlacesReply } from "../places/types.js";
 import type { AnswerRule } from "../proxy/answers.js";
 import type { DocumentAnswer } from "../proxy/types.js";
+import type { ReasonsFile } from "../reasons/types.js";
 import type { ArchivedReview } from "../review/archive.js";
 import type { CodeFile } from "../review/code.js";
 import type {
+  AgentFileUnreadable,
   DiscardResult,
+  KeptFolder,
+  MergeAsk,
   MergeResult,
   Message,
   Readiness,
   ReviewFile,
   SayInput,
   SeenUpdate,
+  Switched,
+  UncommittedWork,
 } from "../review/types.js";
 import type { ScenarioFile, ScenarioInfo } from "../scenarios/format.js";
+import { bodyOf } from "../scenarios/items-wire.js";
 import type { ReplayResult, ReplayView } from "../scenarios/replay-types.js";
 import type { SummaryPreview } from "../summary/summary.js";
 import type {
+  AgentStopped,
+  AgentTurn,
   BranchCommits,
   BranchInfo,
   DbPoint,
@@ -49,6 +59,7 @@ import type {
   Side,
   StepId,
 } from "../types.js";
+import type { TellingBy } from "./awaited.js";
 import { metaOf, ROOT_META, TOKEN_HEADER, TOKEN_META } from "./token.js";
 
 /** The pair's view for the compare screen; «not-ready» while the pair is still starting. */
@@ -63,6 +74,19 @@ export type StartResult =
   | { state: "limit"; error: string; oldest: OldestPair; live: number };
 
 /** Server-sent events of the keeper, by name. */
+/** What `GET reasons` answers of a branch nobody told (portal/reasons-routes.ts). */
+export interface NoTelling {
+  reasons: null;
+  /** Why the agent's own file is not taken. */
+  error?: string;
+  /** The project's reasons mode is off. */
+  off?: true;
+  /** An agent's shell started the review then (ms): its telling is on the way. */
+  awaited?: number;
+  /** The agent it was awaited of has stopped, then (ms): nobody tells the branch now. Missing — not known to have. */
+  stopped?: number;
+}
+
 export interface KeeperEvents {
   /** The whole list, once, when the stream opens. */
   pairs(list: Pair[]): void;
@@ -77,6 +101,10 @@ export interface KeeperEvents {
   branchmap(e: { hash: string; map: BranchMap }): void;
   /** The branch's scenario files changed (a commit of the agent): lists read them again. */
   scenarios(e: { hash: string }): void;
+  /** The agent's `.twinfork/reasons.json` changed (a commit of only it moves no pair): the panel reads it again. */
+  reasons(e: { hash: string }): void;
+  /** An agent's session came to a branch or left it, its turn began or ended, or was heard of (`until` moved): the branches. */
+  sessions(e: { branches: string[] }): void;
   /** Where the pair's edits show, and what the search for their records found (src/places/), after each step of it. */
   places(e: PlacesReply & { hash: string }): void;
   /**
@@ -90,6 +118,10 @@ export interface KeeperEvents {
 export interface AgentHere {
   on: boolean;
   connect: string[];
+  /** Its turn running on the branch now; missing — none is known to run. Read anew on `sessions`. */
+  turn?: AgentTurn;
+  /** None runs, and the last one there is known to be over. */
+  stopped?: AgentStopped;
 }
 
 export interface ReviewState {
@@ -99,6 +131,8 @@ export interface ReviewState {
   loadError?: string;
   /** The decisions of this review were on disk and are gone (`.twinfork/state` removed): decide again. */
   lost?: true;
+  /** The agent's copy of the review in the branch does not read: its answers are not taken. */
+  agentFileUnreadable?: AgentFileUnreadable;
 }
 
 export type ReviewEvent = ReviewState & { hash: string };
@@ -207,6 +241,10 @@ export interface KeeperClient {
     commits(hash: string): Promise<BranchCommits>;
     /** The branch version goes to an older commit of the branch; null — back to its tip. */
     hold(hash: string, sha: string | null): Promise<StartResult>;
+    /** The review opened in the system's browser, on the keeper's machine; the address is the keeper's own. */
+    openReview(hash: string, now?: boolean): Promise<{ opened: true }>;
+    /** An agent's shell started this review: the explanation of the branch is on the way. `by` — whose shell, when it is known. */
+    awaitTelling(hash: string, by?: TellingBy): Promise<{ awaited: true }>;
     /** The whole log of a step (`base/install`) or a service (`branch/service-web`), as text. */
     log(hash: string, name: string): Promise<string>;
     /** Where that log can be opened in a browser tab. */
@@ -223,12 +261,14 @@ export interface KeeperClient {
     /** A run from the CLI that no screen has taken yet. */
     pending(hash: string): Promise<{ pending: { id: string } | null }>;
     /** «Run all»: the CLI starts a run, the open screens are told by SSE. */
-    start(hash: string): Promise<ReplayView>;
-    /** The screen takes the run; only the first one is accepted. */
-    ack(hash: string, id: string): Promise<{ accepted: boolean }>;
+    start(hash: string, items?: PlayItem[]): Promise<ReplayView>;
+    /** The screen takes the run; only the first one is accepted, and gets what the CLI brought to play (`items`). */
+    ack(hash: string, id: string): Promise<{ accepted: boolean; items?: PlayItem[] }>;
     result(hash: string, id: string, body: ReplayResult): Promise<{ ok: true }>;
     /** One long poll; null — nothing changed within `maxMs`. */
     wait(hash: string, id: string, maxMs: number): Promise<ReplayView | null>;
+    /** The command gives the run up while no screen has taken it. */
+    cancel(hash: string, id: string): Promise<{ cancelled: boolean }>;
   };
   sessions: {
     put(s: {
@@ -239,6 +279,15 @@ export interface KeeperClient {
       chat?: string;
     }): Promise<AgentSession>;
     get(id: string): Promise<AgentSession>;
+    /** Where the session's turn is; `at` — when that was so; `pid` — the session's process, null when not known. */
+    turn(
+      id: string,
+      state: TurnState,
+      at: number,
+      pid?: number | null,
+      /** It ended, and work of the agent's own goes on in the background and wakes it. */
+      waits?: boolean,
+    ): Promise<unknown>;
     /** The session ended: its branch no longer shows it. */
     end(id: string): Promise<unknown>;
   };
@@ -252,23 +301,29 @@ export interface KeeperClient {
     /** One line of the «Decide» journal (src/compare/decide-log.ts), appended next to the review's draft. */
     decideLog(hash: string, line: DecideLine): Promise<{ ok: true }>;
     /** «Send back to agent»: feedback.md, state.json and the person's scenarios committed. */
-    /** `updateFromMain` — «Ask the agent to update from main». */
-    returnWork(hash: string, opts?: { updateFromMain?: boolean }): Promise<Returned>;
+    /** `updateFromMain` — «Ask the agent to update from main», `commit` — «Ask the agent to commit». */
+    returnWork(
+      hash: string,
+      opts?: { updateFromMain?: boolean; commit?: boolean },
+    ): Promise<Returned>;
     /** Who would pick up the comments of «Send back to agent»: an agent session listening, or nobody. */
     wakeState(hash: string): Promise<{ state: WakeState; agent?: AgentHere }>;
+    /** The agent wrote an answer in its checkout (`twinfork reply`): the keeper reads it there now. */
+    answered(hash: string): Promise<{ ok: true }>;
     /** «↩ Chat»: a session of the branch has a chat to go back to. */
     chat(hash: string): Promise<{ chat: boolean }>;
     /** Open that chat in the agent's app, on the keeper's machine. */
     openChat(hash: string): Promise<{ opened: true }>;
     /** The edit of the files of the section «Refactoring», from git. */
     code(hash: string, paths: readonly string[]): Promise<{ files: CodeFile[] }>;
-    /** `seen` — the branch commit the dialog opened on; a newer one is refused as «new commit». */
-    merge(
-      hash: string,
-      force: boolean,
-      seen?: string,
-      checked?: readonly string[],
-    ): Promise<MergeResult>;
+    merge(hash: string, force: boolean, how: MergeAsk): Promise<MergeResult>;
+    /** The reviewed work that is not committed, or null; and that work committed by Twinfork. */
+    uncommitted(hash: string): Promise<{ work: UncommittedWork | null }>;
+    commitWork(hash: string, of: string, message: string): Promise<{ sha: string }>;
+    /** The project's folder a merge would leave on its branch (main open nowhere), or null. */
+    folderKept(hash: string): Promise<{ stays: KeptFolder | null }>;
+    /** That folder goes to main. */
+    switchToMain(hash: string): Promise<Switched>;
     discard(hash: string): Promise<DiscardResult>;
     /**
      * «Summary»: a few sentences about the branch from what the review saw. `shown` is the hash of
@@ -277,6 +332,15 @@ export interface KeeperClient {
     summary(hash: string, shown: string): Promise<{ text: string }>;
     /** What `summary` would send (the keeper's own text); asks nothing of the API. */
     summaryInput(hash: string): Promise<SummaryPreview>;
+    /** The branch told as reasons, or `{reasons: null}` when nobody explained it (src/reasons/); `off` — the project's mode is off. */
+    reasons(hash: string): Promise<ReasonsFile | NoTelling>;
+    /** Accept a change of the branch by its keys and its parts', or take that back: the review as it stands after. */
+    acceptReason(
+      hash: string,
+      keys: readonly string[],
+      on: boolean,
+      unseen?: boolean,
+    ): Promise<ReviewState>;
   };
   /** Where each edit shows and the search for its records (src/places/client.ts). */
   places: PlacesClient;
@@ -556,6 +620,8 @@ export function createKeeperClient(opts: KeeperClientOptions = {}): KeeperClient
       resetTo: (hash, id) => call("POST", `${pair(hash)}/points/reset`, { point: id }),
       commits: (hash) => call("GET", `${pair(hash)}/commits`),
       hold: (hash, sha) => start(`${pair(hash)}/hold`, { sha }),
+      openReview: (hash, now) => call("POST", `${pair(hash)}/open`, now ? { now: true } : {}),
+      awaitTelling: (hash, by) => call("POST", `${pair(hash)}/awaited`, by ?? {}),
       log: async (hash, name) => (await raw("GET", `${pair(hash)}/logs/${name}`)).text(),
       logUrl: (hash, name) => `${origin}${pair(hash)}/logs/${name}`,
     },
@@ -568,9 +634,10 @@ export function createKeeperClient(opts: KeeperClientOptions = {}): KeeperClient
     },
     replay: {
       pending: (hash) => call("GET", `${pair(hash)}/replay`),
-      start: (hash) => call("POST", `${pair(hash)}/replay`, {}),
+      start: (hash, items) => call("POST", `${pair(hash)}/replay`, items ? bodyOf(items) : {}),
       ack: (hash, id) => call("POST", `${run(hash, id)}/ack`, {}),
       result: (hash, id, body) => call("POST", `${run(hash, id)}/result`, body),
+      cancel: (hash, id) => call("DELETE", run(hash, id)),
       async wait(hash, id, maxMs) {
         try {
           const res = await raw(
@@ -593,6 +660,13 @@ export function createKeeperClient(opts: KeeperClientOptions = {}): KeeperClient
     sessions: {
       put: ({ id, ...rest }) => call("PUT", `/api/sessions/${encodeURIComponent(id)}`, rest),
       get: (id) => call("GET", `/api/sessions/${encodeURIComponent(id)}`),
+      turn: (id, state, at, pid, waits) =>
+        call("PUT", `/api/sessions/${encodeURIComponent(id)}/turn`, {
+          state,
+          at,
+          pid,
+          ...(waits ? { waits } : {}),
+        }),
       end: (id) => call("DELETE", `/api/sessions/${encodeURIComponent(id)}`),
     },
     review: {
@@ -602,6 +676,7 @@ export function createKeeperClient(opts: KeeperClientOptions = {}): KeeperClient
       startOver: (hash) => call("POST", `${pair(hash)}/review/start-over`, {}),
       decideLog: (hash, line) => call("POST", `${pair(hash)}/review/decide-log`, line),
       wakeState: (hash) => call("GET", `${pair(hash)}/review/wake`),
+      answered: (hash) => call("POST", `${pair(hash)}/review/answered`),
       chat: (hash) => call("GET", `${pair(hash)}/review/chat`),
       openChat: (hash) => call("POST", `${pair(hash)}/review/chat`, {}),
       code: (hash, paths) =>
@@ -610,15 +685,23 @@ export function createKeeperClient(opts: KeeperClientOptions = {}): KeeperClient
           `${pair(hash)}/review/code?${paths.map((p) => `path=${encodeURIComponent(p)}`).join("&")}`,
         ),
       returnWork: (hash, opts) => call("POST", `${pair(hash)}/review/return`, { ...opts }),
-      merge: (hash, force, seen, checked) =>
+      merge: (hash, force, { seen, checked, without }) =>
         call("POST", `${pair(hash)}/merge`, {
           force,
           ...(seen ? { seen } : {}),
           ...(checked?.length ? { checked } : {}),
+          ...(without?.length ? { without } : {}),
         }),
+      uncommitted: (hash) => call("GET", `${pair(hash)}/merge/work`),
+      commitWork: (hash, of, message) => call("POST", `${pair(hash)}/merge/work`, { of, message }),
+      folderKept: (hash) => call("GET", `${pair(hash)}/merge/folder`),
+      switchToMain: (hash) => call("POST", `${pair(hash)}/merge/folder`, {}),
       discard: (hash) => call("POST", `${pair(hash)}/discard`, {}),
       summary: (hash, shown) => call("POST", `${pair(hash)}/summary`, { hash: shown }),
       summaryInput: (hash) => call("GET", `${pair(hash)}/summary/input`),
+      reasons: (hash) => call("GET", `${pair(hash)}/reasons`),
+      acceptReason: (hash, keys, on, unseen) =>
+        call("POST", `${pair(hash)}/reasons/accept`, { keys, on, ...(unseen ? { unseen } : {}) }),
     },
     places: placesClient(call),
     branchmap: {
@@ -663,6 +746,8 @@ const NAMED = [
   "review",
   "branchmap",
   "scenarios",
+  "reasons",
+  "sessions",
   "places",
 ] as const;
 

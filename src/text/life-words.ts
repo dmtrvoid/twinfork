@@ -27,6 +27,41 @@ export const LIFE_WORDS = {
     more: number,
   ): string =>
     `${name} still answers HTTP ${status} after ${seconds} s of waiting: it runs, but its page fails.${cause ? ` Its log says: ${cause}.` : ""} Look in ${log}.${MISSING_TABLE.test(cause) ? " A missing table usually means `migrate` or `seed` is not in .twinfork/config.yml." : ""} If it still answers HTTP ${status} in ${more} s, the review opens with this page as it is.`,
+  /**
+   * What the `health` step's error says after «not ready after N s»: what the step knows of the service (is its process
+   * there, is its port taken, the line of its log that names a cause) and the next step.
+   */
+  healthTimedOut: (at: {
+    name: string;
+    port: number;
+    portEnv: string;
+    path: string;
+    alive: boolean;
+    listening: boolean;
+    cause: string;
+    command: string;
+    cwd: string;
+    log: string;
+  }): string => {
+    const config = ".twinfork/config.yml";
+    const [state, next] = !at.alive
+      ? [
+          `The process of ${at.name} is gone.`,
+          `Run \`${at.command}\` by hand in ${at.cwd} and read what it prints.`,
+        ]
+      : at.listening
+        ? [
+            `${at.name} is still running and something listens on :${at.port}, but GET ${at.path} got no usable answer.`,
+            `If the app answers on another path, set services.${at.name}.health in ${config} to it, then restart from the start step.`,
+          ]
+        : [
+            `${at.name} is still running, but nothing listens on :${at.port}.`,
+            `Check that its command takes its port from $${at.portEnv}; if ${at.name} is not a web server, take it out of services in ${config}; then restart from the start step. If it is only slow to start, restart this step to wait again.`,
+          ];
+    const cause = at.cause.replace(/\.+$/, "");
+    const said = cause ? `Its log says: ${cause}.` : "Its log is empty.";
+    return `${state} ${said} ${next} The log: ${at.log}.`;
+  },
   /** How a service's leader ended, for «<name> exited… before answering»: «» when nothing is known (the keeper did not start it). */
   exitedHow: (code: number | null, signal: string | null): string =>
     signal ? ` (ended by ${signal})` : code === null ? "" : ` with code ${code}`,

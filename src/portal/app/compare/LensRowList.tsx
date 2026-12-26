@@ -23,9 +23,9 @@ import { MarkSlot } from "./ChangeList";
 import { ItemTile } from "./ItemTile";
 import { LookText } from "./LookText";
 import { commentAtRow, type LensRow, markAtRow, rowAccepted, rowActs } from "./lens-rows";
-import { useLensView } from "./lens-view";
 import { useCanAccept, useCanDecide, useCompare } from "./model";
 import { ActionError } from "./review/ItemActions";
+import { isAbout, lineOf, useRefusalNow } from "./review/refusal";
 import { useReviewView } from "./review/state";
 
 export interface LensRowListProps {
@@ -78,7 +78,7 @@ export function useRowReview(entry: ElementEntry | undefined, rows: readonly Len
   const view = useReviewView();
   const can = useCanDecide();
   const accepts = useCanAccept();
-  const { refusal } = useLensView();
+  const refusal = useRefusalNow();
   // A difference of an edit is decided with the edit: its changes have no marks of their own.
   if (!entry || !view || view.edits?.of.has(entry.uid))
     return { mark: undefined, refusal: undefined };
@@ -148,7 +148,7 @@ export function useRowReview(entry: ElementEntry | undefined, rows: readonly Len
     );
   };
   const refused = (r: LensRow) =>
-    refusal?.row === r.id ? (
+    isAbout(refusal, lineOf("row", r.id)) ? (
       <div className="px-2 pb-1.5 pl-12">
         <ActionError error={refusal.text} />
       </div>

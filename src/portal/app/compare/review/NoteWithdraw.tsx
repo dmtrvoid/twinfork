@@ -1,4 +1,5 @@
-// «Withdraw» of a comment on the whole branch one button for the end card and for the block «To the whole branch».
+// «Withdraw» of a comment on the whole branch or on a change of it: one button for the end card, the block «To the whole
+// branch» and the card of the change.
 import { BRANCH_UID } from "../../../../review/uid.js";
 import { BRANCH_NOTES } from "../../../../text/review-words.js";
 import { decides } from "../fresh-press";
@@ -11,7 +12,7 @@ import type { BranchNote } from "./state";
 export const useReviewOver = (): boolean => isOver(useCompare().state.pair?.liveness);
 
 /** The button, or «withdrawn» of one taken back; nothing where no decision is taken (an older commit, a closed review). */
-export function NoteWithdraw({ note }: { note: BranchNote }) {
+export function NoteWithdraw({ note }: { note: Pick<BranchNote, "id" | "withdrawn"> }) {
   const { say, busy, error, can } = useSay();
   const over = useReviewOver();
   if (note.withdrawn)

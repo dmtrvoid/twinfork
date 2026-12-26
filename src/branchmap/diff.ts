@@ -1,7 +1,8 @@
 // What the branch changed, file by file: `git diff base branch` (base is already the merge-base
 // commit), without what a person does not review on screen — tests, docs, lockfiles, Twinfork's own files.
+import { namedBy, pinnedDiff } from "../git/diff-text.js";
 import { git } from "../git/index.js";
-import { isTwinforkOwn } from "../twinfork-files.js";
+import { CODE_PATHSPEC, isTwinforkOwn } from "../twinfork-files.js";
 import { MAX_TEXT } from "./edit-touches.js";
 import type { DiffFile } from "./types.js";
 
@@ -40,8 +41,8 @@ export function serviceDirs(services: Record<string, { cwd: string }>): string[]
 }
 
 /**
- * A file the person reviews on screen: not a test, a doc, a lockfile or Twinfork's own (the review's files, the keeper's
- * — src/twinfork-files.ts). `.twinfork/config.yml` and other files there are the project's: reviewed like any file.
+ * A file the person reviews on screen: not a test, a doc, a lockfile or Twinfork's own (all of `.twinfork/`, the config
+ * too — src/twinfork-files.ts).
  *
  * A folder named `docs` (or `test`, …) is not documentation when a service of the project runs in it —
  * a site that is wholly `docs/` has a service with `cwd: docs`. The folder names are read only below the service's
@@ -147,7 +148,9 @@ export async function readDiff(
   unshown: UnshownChange[];
   roots: string[];
 }> {
-  const numstat = await git(root, ["diff", "--numstat", "-z", "-M", base, branch]);
+  // Of the project's code alone: a file moved into Twinfork's folder is one the code no longer has, not a rename.
+  const of = [base, branch, "--", ...CODE_PATHSPEC];
+  const numstat = await git(root, pinnedDiff("--numstat", "-z", "-M", ...of));
   const all = parseNumstat(numstat);
   const roots = [...services, ...(await packageRoots(root, branch))];
   // Nothing but documentation changed: that is the branch's whole edit, and a site may draw it as its pages (e.g.
@@ -155,7 +158,7 @@ export async function readDiff(
   // nobody saw: these files hold the merge as any file not checked.
   const docsOnly = !all.some((f) => reviewable(f.path, roots));
   const kept = all.filter((f) => reviewable(f.path, roots, docsOnly));
-  const patch = await git(root, ["diff", "-U0", "--no-color", "--no-ext-diff", "-M", base, branch]);
+  const patch = await git(root, pinnedDiff("-U0", "-M", ...of));
   const hunks = parseHunks(patch);
   const unshown = all.flatMap((f) => {
     const kind = kept.includes(f) ? null : unshownKind(f.path, roots);
@@ -224,13 +227,13 @@ export function parseHunks(patch: string): Map<string, Parsed> {
       continue;
     }
     if (!cur) continue;
+    // Past the first `@@` a line is of the file, whatever it looks like: a removed `-- note` is written `--- note`.
+    const header = !cur.hunks.length;
     if (line.startsWith("new file mode")) cur.status = "added";
     else if (line.startsWith("deleted file mode")) cur.status = "deleted";
-    else if (line.startsWith("--- ")) oldPath = unquote(line.slice(4)).replace(/^a\//, "");
-    else if (line.startsWith("+++ ")) {
-      const p = unquote(line.slice(4));
-      out.set(p === "/dev/null" ? oldPath : p.replace(/^b\//, ""), cur);
-    } else if (line.startsWith("@@")) {
+    else if (header && line.startsWith("--- ")) oldPath = namedBy(line) ?? "";
+    else if (header && line.startsWith("+++ ")) out.set(namedBy(line) ?? oldPath, cur);
+    else if (line.startsWith("@@")) {
       const m = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/.exec(line);
       if (m) cur.hunks.push({ start: Number(m[1]), lines: m[2] === undefined ? 1 : Number(m[2]) });
       // `+8,0`: nothing added, and what went stood after line 8.
@@ -245,27 +248,4 @@ export function parseHunks(patch: string): Map<string, Parsed> {
     }
   }
   return out;
-}
-
-/** Git quotes paths with unusual characters: «"a\303\251.ts"». */
-function unquote(p: string): string {
-  if (!p.startsWith('"')) return p;
-  const bytes: number[] = [];
-  const body = p.slice(1, -1);
-  for (let i = 0; i < body.length; i++) {
-    const c = body[i] ?? "";
-    if (c !== "\\") {
-      bytes.push(...Buffer.from(c));
-      continue;
-    }
-    const next = body[++i] ?? "";
-    if (/[0-7]/.test(next)) {
-      bytes.push(Number.parseInt(body.slice(i, i + 3), 8));
-      i += 2;
-    } else
-      bytes.push(
-        ({ n: 10, t: 9, '"': 34, "\\": 92 } as Record<string, number>)[next] ?? next.charCodeAt(0),
-      );
-  }
-  return Buffer.from(bytes).toString("utf8");
 }

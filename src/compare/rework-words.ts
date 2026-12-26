@@ -356,6 +356,7 @@ export function pickLines(
       const had = same.get(says);
       if (had) {
         had.of += line.of ?? 1;
+        Object.assign(had.line, alsoAt(had.line, unit));
         continue;
       }
       const first = { ...unit };
@@ -400,6 +401,30 @@ function aboutChange(
   };
 }
 
+/** `line` standing where `more`, the same line of an alike element, stands as well: the nodes of both, block by block. */
+function alsoAt(line: ExplainLine, more: ExplainLine): ExplainLine {
+  const each = (own: ExplainLine[] | undefined, others: ExplainLine[] | undefined) =>
+    own?.map((l, k) => {
+      const same = others?.[k];
+      return same && lineKey(same) === lineKey(l) ? alsoAt(l, same) : l;
+    });
+  const split = each(line.split, more.split);
+  const pair = each(line.pair, more.pair);
+  return {
+    ...line,
+    ...(line.at && more.at
+      ? {
+          at: {
+            base: [...new Set([...line.at.base, ...more.at.base])],
+            branch: [...new Set([...line.at.branch, ...more.at.branch])],
+          },
+        }
+      : {}),
+    ...(split ? { split } : {}),
+    ...(pair ? { pair } : {}),
+  };
+}
+
 /** A line of a group's card: in how many of its members it is said. */
 export interface GroupLine extends ExplainLine {
   of: number;
@@ -419,6 +444,7 @@ export function groupLines(members: ReadonlyArray<readonly ExplainLine[]>): Grou
       const had = byShape.get(line.shape);
       if (had) {
         had.texts.add(line.text);
+        had.line = alsoAt(had.line, line);
         had.of++;
       } else byShape.set(line.shape, { line, texts: new Set([line.text]), of: 1, first: k });
     }
@@ -429,6 +455,7 @@ export function groupLines(members: ReadonlyArray<readonly ExplainLine[]>): Grou
       text: texts.size === 1 ? line.text : line.shape,
       shape: line.shape,
       of,
+      ...(line.at ? { at: line.at } : {}),
       ...(line.about ? { about: line.about } : {}),
       ...(line.split ? { split: line.split } : {}),
       ...(line.pair ? { pair: line.pair } : {}),

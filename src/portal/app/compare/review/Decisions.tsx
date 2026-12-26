@@ -3,26 +3,31 @@
 // folded), throw it away. No git commands and no review files on the surface; a refusal from the keeper is already a
 // sentence for the person and is shown as is — the only red of the dialog. After a merge or a discard — the way on.
 // The containers (a dialog in the middle, a sheet in the narrow window) are ReviewSheets.tsx.
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import type { WakeState } from "../../../../adapters/types.js";
 import { neitherAnswers } from "../../../../compare/answering.js";
 import { acceptedWords } from "../../../../review/commit-words.js";
+import { isQuestion } from "../../../../review/notes.js";
 import { CHANGED_WORD } from "../../../../review/signature.js";
 import { acceptedIn, commentsIn } from "../../../../review/start-over.js";
 import { isEntry } from "../../../../review/subject.js";
-import { isQuestion, owed, verdictOf } from "../../../../review/thread.js";
+import { owed, unanswered, verdictOf } from "../../../../review/thread.js";
 import {
   type DiscardResult,
+  type KeptFolder,
   type MergeResult,
   mergeRefusalOf,
   type ReviewItem,
+  type Switched,
+  type ToldStanding,
 } from "../../../../review/types.js";
 import { BRANCH_UID } from "../../../../review/uid.js";
-import { rowsIn, unshownFilesOf } from "../../../../review/unshown-rows.js";
+import { checkedByTick, rowsIn, unshownFilesOf } from "../../../../review/unshown-rows.js";
 import { shellQuote } from "../../../../shell.js";
 import { updateAsked } from "../../../../text/behind-words.js";
-import { HOLD_WORDS, unviewedList } from "../../../../text/hold-words.js";
+import { COMMENT_WORDS, noteAbout } from "../../../../text/comment-words.js";
+import { HOLD_WORDS, untoldPieces, unviewedList } from "../../../../text/hold-words.js";
 import { counted } from "../../../../text/labels.js";
 import {
   AGENT_WORD,
@@ -31,13 +36,16 @@ import {
   DECISION,
   DISCARD_WORD,
   FIXED_WORD,
+  FOLDER,
   MARK_WORD,
   MERGE_BLOCK,
   MERGE_LINE,
   OBJECTION,
   RECHECK,
   RETURN_LIST,
+  resultCommitted,
   START_OVER,
+  TOLD_COUNT,
   UNSAVED_SEND,
   WAKE,
 } from "../../../../text/review-words.js";
@@ -52,6 +60,7 @@ import { headline } from "../headline";
 import { ItemTile } from "../ItemTile";
 import { canDecide, useCompare } from "../model";
 import { pausedSubject } from "../panel/noteWords";
+import { useChangesAccepted } from "../panel/reason-mode";
 import { MergeUnshown } from "../panel/Unshown";
 import { useLayer } from "../scenarios/runs";
 import { BringBack } from "./BringBack";
@@ -59,12 +68,16 @@ import { commentOn } from "./comment-on";
 import { hereOf } from "./comment-subject";
 import { DecisionActions, DecisionTitle } from "./DecisionShell";
 import { isFix, remarkInput, unsavedOf, useDraft } from "./draft";
-import { CheckedTick, UnprovenPlaces } from "./MergeUnproven";
+import { MergeUncommitted } from "./MergeUncommitted";
+import { CheckedTick, NoAnswers, UnprovenPlaces } from "./MergeUnproven";
+import type { MergeBlock } from "./merge-block";
 import { type MergeLine, mergeLines } from "./merge-lines";
 import { isHeld } from "./merge-standing";
 import { mergeTitle, readyLine } from "./merge-words";
 import { PathList } from "./PathList";
 import {
+  type BranchNote,
+  commentsToSend,
   heldBy,
   notesOfBranch,
   returnScopeCounts,
@@ -73,8 +86,10 @@ import {
   useCount,
   useDecision,
   useMergeBlock,
+  useNotTaken,
   useReviewView,
 } from "./state";
+import { ToldOpen, ToldOutgoing } from "./ToldRows";
 
 const sha7 = (s: string) => s.slice(0, 7);
 const baseName = (path: string) => path.slice(path.lastIndexOf("/") + 1);
@@ -91,6 +106,26 @@ function ItemName({ item }: { item: ReviewItem }) {
   return <>{headline(s).main}</>;
 }
 
+/** `ItemName` in quotes; a name that quotes the screen's words («“Save” added») has its own. */
+const Quoted = ({ item }: { item: ReviewItem }) =>
+  item.subject.label.includes("“") ? (
+    <ItemName item={item} />
+  ) : (
+    <>
+      “<ItemName item={item} />”
+    </>
+  );
+
+const CountChip = ({ id, word, n }: { id: string; word: string; n: number }) => (
+  <span
+    className="inline-flex h-5.5 items-center gap-1.25 rounded-full bg-sunk px-2 text-ui"
+    data-count={id}
+    data-testid={`count:${id}`}
+  >
+    {word} <span className="text-muted-foreground tabular-nums">{n}</span>
+  </span>
+);
+
 /** «To fix 1 · Questions 1 · Objections 1 · Accepted 0 · Files without an item 1». */
 function Counts({
   redo,
@@ -99,6 +134,7 @@ function Counts({
   accepted,
   unseen,
   branch,
+  changes,
   withdrawn,
 }: {
   redo: number;
@@ -108,27 +144,50 @@ function Counts({
   unseen: number;
   /** The notes to the whole branch of this round. */
   branch: number;
+  /** Those on its changes. */
+  changes: number;
   /** Notes the agent has that the person took back. */
   withdrawn: number;
 }) {
-  const chip = (key: string, word: string, n: number) => (
-    <span
-      className="inline-flex h-5.5 items-center gap-1.25 rounded-full bg-sunk px-2 text-ui"
-      data-count={key}
-      data-testid={`count:${key}`}
-    >
-      {word} <span className="text-muted-foreground tabular-nums">{n}</span>
-    </span>
-  );
+  const chip = (key: string, word: string, n: number) => <CountChip id={key} word={word} n={n} />;
   return (
     <div className="flex flex-wrap gap-1.25">
       {chip("redo", "To fix", redo)}
       {chip("questions", "Questions", questions)}
       {objections > 0 && chip("objections", "Objections", objections)}
+      {changes > 0 && chip("changes", COMMENT_WORDS.onChanges, changes)}
       {branch > 0 && chip("branch", BRANCH_NOTES.title, branch)}
       {withdrawn > 0 && chip("withdrawn", BRANCH_NOTES.withdrawnCount, withdrawn)}
       {chip("accepted", "Accepted", accepted)}
       {unseen > 0 && chip("files", "Files without an item", unseen)}
+    </div>
+  );
+}
+
+/** «To fix 1 · Questions 1 · Accepted 7 · Not decided 1» — of a branch told as changes. */
+function ToldCounts({
+  comments,
+  questions,
+  objections,
+  told,
+  withdrawn,
+}: {
+  comments: number;
+  questions: number;
+  objections: number;
+  told: ToldStanding;
+  withdrawn: number;
+}) {
+  return (
+    <div className="flex flex-wrap gap-1.25">
+      <CountChip id="redo" word="To fix" n={comments} />
+      {questions > 0 && <CountChip id="questions" word="Questions" n={questions} />}
+      {objections > 0 && <CountChip id="objections" word="Objections" n={objections} />}
+      {withdrawn > 0 && (
+        <CountChip id="withdrawn" word={BRANCH_NOTES.withdrawnCount} n={withdrawn} />
+      )}
+      <CountChip id="accepted" word="Accepted" n={told.accepted.length} />
+      {told.open.length > 0 && <CountChip id="open" word="Not decided" n={told.open.length} />}
     </div>
   );
 }
@@ -278,6 +337,44 @@ function AskedLine({ on, remark }: { on: string; remark: { id: string; text: str
   );
 }
 
+/** The comments of no item that go back: on the changes of the branch, each by its change; on the branch as a whole. */
+function Notes({
+  id,
+  title,
+  notes,
+  numbers,
+}: {
+  id: string;
+  title: string;
+  notes: readonly BranchNote[];
+  /** The numbers the changes have in the list, by their names. */
+  numbers?: ReadonlyMap<string, number>;
+}) {
+  if (!notes.length) return null;
+  return (
+    <div className="rounded-lg border px-2 py-1.5 text-ui" data-testid={id}>
+      <div className="font-medium">{title}</div>
+      {notes.map((n) => (
+        <p key={n.id} className="mt-0.5 text-muted-foreground" data-testid="outgoing-note">
+          {n.change && (
+            <span className="text-foreground">
+              {numbers?.has(n.change.name) && `${numbers.get(n.change.name)} · `}
+              {noteAbout(n.change)}:{" "}
+            </span>
+          )}
+          {n.question && <span className="font-medium">{BRANCH_NOTES.question} · </span>}
+          {n.text}
+          {n.question && (
+            <span className="mt-0.5 block font-normal">
+              <AskedLine on={BRANCH_UID} remark={n} />
+            </span>
+          )}
+        </p>
+      ))}
+    </div>
+  );
+}
+
 /** What goes back: each item to redo or to answer, with the person's last word on it, every one opening to the whole of it. */
 /** `notes`: the comments on the whole branch that go too — counted with the comments, shown in their own block below. */
 function Outgoing({
@@ -385,6 +482,7 @@ function WakeLine({ state }: { state: WakeState }) {
 export function ReturnBody() {
   const { state, actions } = useCompare();
   const view = useReviewView();
+  const notTaken = useNotTaken();
   const L = useLayer();
   const [busy, setBusy] = useState(false);
   const [sent, setSent] = useState(false);
@@ -411,7 +509,17 @@ export function ReturnBody() {
   const unseen = unseenFiles(state.branchmap?.files ?? [], view).length;
   const mine = (L.list ?? []).some((s) => s.source === "person");
   const { redo, questions, objected } = toRework(view);
-  const branchNow = notesOfBranch(view).now;
+  const notes = notesOfBranch(view).owed;
+  const { told } = view.readiness;
+  const numbers = new Map(
+    [...(told?.commented ?? []), ...(told?.open ?? []), ...(told?.accepted ?? [])].map(
+      (r) => [r.name, r.n] as const,
+    ),
+  );
+  const comments = commentsToSend(view);
+  const sendWord = told && comments > 0 ? TOLD_COUNT.sendComments(comments) : DECISION.return;
+  const branchNow = notes.filter((n) => !n.change);
+  const onChanges = notes.filter((n) => n.change);
   const toTell = view.toTell ?? [];
   // A root with a remark and objections goes once.
   const outgoing = [...new Set([...redo, ...questions, ...objected])];
@@ -421,7 +529,7 @@ export function ReturnBody() {
   // Out — the comments are with the agent (sent now, or already: the head's «not taken yet» opens
   // this again); `bring` — nobody has taken them, and no listening or started agent is on its way to.
   const out = sent || (!!view.sent && !updateFromMain);
-  const pending = !!view.notTaken || (sent && !view.sent);
+  const pending = notTaken || (sent && !view.sent);
   const bring = pending && wake !== "waiting" && start?.state !== "started";
 
   /** `withTyped`: the words typed and not saved are saved first, each to its own item; the draft goes as it is saved. */
@@ -478,15 +586,26 @@ export function ReturnBody() {
             )}
           </p>
         )}
-        <Counts
-          redo={redo.length}
-          questions={questions.length}
-          objections={view.readiness.objections}
-          accepted={view.readiness.decisions.accepted}
-          unseen={unseen}
-          branch={branchNow.length}
-          withdrawn={toTell.length}
-        />
+        {told ? (
+          <ToldCounts
+            comments={notes.filter((n) => !n.question).length + redo.length}
+            questions={notes.filter((n) => n.question).length + questions.length}
+            objections={view.readiness.objections}
+            told={told}
+            withdrawn={toTell.length}
+          />
+        ) : (
+          <Counts
+            redo={redo.length}
+            questions={questions.length}
+            objections={view.readiness.objections}
+            accepted={view.readiness.decisions.accepted}
+            unseen={unseen}
+            branch={branchNow.length}
+            changes={onChanges.length}
+            withdrawn={toTell.length}
+          />
+        )}
         {toTell.length > 0 && (
           <div className="rounded-lg border px-2 py-1.5 text-ui" data-testid="outgoing-withdrawn">
             <div className="font-medium">{BRANCH_NOTES.withdrawnCount}</div>
@@ -497,37 +616,40 @@ export function ReturnBody() {
             ))}
           </div>
         )}
-        {branchNow.length > 0 && (
-          <div className="rounded-lg border px-2 py-1.5 text-ui" data-testid="outgoing-branch">
-            <div className="font-medium">{BRANCH_NOTES.title}</div>
-            {branchNow.map((n) => (
-              <p key={n.id} className="mt-0.5 text-muted-foreground" data-testid="outgoing-note">
-                {n.question && <span className="font-medium">{BRANCH_NOTES.question} · </span>}
-                {n.text}
-                {n.question && (
-                  <span className="mt-0.5 block font-normal">
-                    <AskedLine on={BRANCH_UID} remark={n} />
-                  </span>
-                )}
-              </p>
-            ))}
-          </div>
-        )}
-        <Outgoing
-          items={outgoing}
-          notes={branchNow.length}
-          accepted={[...view.byId.values()].filter((i) => verdictOf(i) === "accepted")}
+        <Notes
+          id="outgoing-changes"
+          title={
+            !told
+              ? COMMENT_WORDS.onChanges
+              : onChanges.every((n) => n.question)
+                ? "Questions"
+                : "To fix"
+          }
+          notes={onChanges}
+          numbers={numbers}
         />
+        <Notes id="outgoing-branch" title={BRANCH_NOTES.title} notes={branchNow} />
+        {/* Told as changes, Twinfork's own list goes only where the person spoke on it. */}
+        {(!told || outgoing.length > 0) && (
+          <Outgoing
+            items={outgoing}
+            notes={notes.length}
+            accepted={[...view.byId.values()].filter((i) => verdictOf(i) === "accepted")}
+          />
+        )}
+        {told && <ToldOutgoing told={told} />}
         {updateFromMain && (
           <p data-update-from-main data-testid="update-from-main" className="font-medium">
             {updateAsked(main?.name ?? "main", main?.count, main?.conflicts?.length)}
           </p>
         )}
-        <p className="text-muted-foreground">
-          The agent gets your comments, questions{objected.length ? ", objections" : ""}
-          {mine ? " and scenarios" : ""} in the branch. When it answers, the comparison is
-          recomputed and scenarios replay on their own — you will see it in the item list.
-        </p>
+        {!told && (
+          <p className="text-muted-foreground">
+            The agent gets your comments, questions{objected.length ? ", objections" : ""}
+            {mine ? " and scenarios" : ""} in the branch. When it answers, the comparison is
+            recomputed and scenarios replay on their own — you will see it in the item list.
+          </p>
+        )}
         {bring && <BringBack />}
         {out && (!bring || start?.state === "failed") && (
           <p data-sent data-testid="sent">
@@ -580,7 +702,7 @@ export function ReturnBody() {
                 : UNSAVED_SEND.saveAndSend
               : wake === "start"
                 ? DECISION.returnAndStart
-                : DECISION.return}
+                : sendWord}
           </Button>
         )}
       </DecisionActions>
@@ -646,14 +768,15 @@ function OpenLine({
   );
 }
 
-/** The way on after the branch is decided: back to the list of reviews, or stay. */
-function Onward() {
+/** The way on after the branch is decided: back to the list of reviews, or stay; `children` — a step between the two. */
+function Onward({ children }: { children?: React.ReactNode }) {
   const { actions } = useCompare();
   return (
     <DecisionActions>
       <Button variant="ghost" size="24" onClick={() => actions.setSheet(null)}>
         Close
       </Button>
+      {children}
       <Button variant="pri" size="24" onClick={() => navigate("/")}>
         {DECISION.toList}
       </Button>
@@ -679,35 +802,86 @@ function Done({ title, children }: { title: string; children: React.ReactNode })
   );
 }
 
+/** The folder a merge leaves where it is, said by the branch it is on: before the press (`stays`) and after it (`still`). */
+function FolderLine({ folder, merged }: { folder: KeptFolder; merged?: string }) {
+  const [on, where] =
+    merged === undefined ? [FOLDER.stays, FOLDER.staysWhere] : [FOLDER.still, FOLDER.stillWhere];
+  return (
+    <p className="text-ui text-foreground" data-testid="merge-folder" title={folder.path}>
+      {folder.branch === null ? (
+        where
+      ) : (
+        <>
+          {on} <span className="font-mono">{folder.branch}</span>
+          {folder.branch === merged ? FOLDER.goOn : "."}
+        </>
+      )}
+    </p>
+  );
+}
+
+/** «Merged into main»; main was open in no folder — where the folder stands, and the button that takes it to main. */
+function Merged({
+  branch,
+  merge: { sha, stays, agentTold },
+}: {
+  branch: string;
+  merge: Extract<MergeResult, { ok: true }>;
+}) {
+  const { actions } = useCompare();
+  const [busy, setBusy] = useState(false);
+  const [switched, setSwitched] = useState<Switched | null>(null);
+  const toMain = async () => {
+    setBusy(true);
+    try {
+      setSwitched(await actions.switchToMain());
+    } catch (e) {
+      setSwitched({ ok: false, reason: FOLDER.notSwitched((e as Error).message) });
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <>
+      <Done title={DECISION.merged}>
+        {branch} is in main, merge commit <span className="font-mono">{sha7(sha)}</span>.{" "}
+        {stays &&
+          (switched?.ok ? (
+            <p className="text-ui text-foreground" data-testid="merge-folder" title={stays.path}>
+              {FOLDER.switched(switched.main)}
+            </p>
+          ) : (
+            <FolderLine folder={stays} merged={branch} />
+          ))}
+        {agentTold && (
+          <p className="text-ui text-foreground" data-testid="merge-told">
+            {DECISION.agentTold}
+          </p>
+        )}
+        The review environments still run — stop or remove them in the review list.
+      </Done>
+      {switched?.ok === false && <Refusal>{switched.reason}</Refusal>}
+      <Onward>
+        {stays && !switched?.ok && (
+          <Button variant="soft" size="24" disabled={busy} onClick={() => void toMain()}>
+            {FOLDER.switch(stays.main)}
+          </Button>
+        )}
+      </Onward>
+    </>
+  );
+}
+
 const MERGE_NOTE = `The branch goes into main as one merge commit. Review files stay out of main. If the branch and main changed the same lines — ${DECISION.nothingChanged.toLowerCase()}, and I name the files.`;
 
 /**
  * The merge cannot pass and
- * the screen knows it — the reason named (the files of a conflict, or uncommitted changes), no merge button, «Send back to
- * agent» the main one for a conflict. The server's refusal of the merge is as it was; this is the dialog before the press.
+ * the screen knows it — the files of the conflict named, no merge button, «Send back to agent» the main one. The server's refusal of the merge is as it was; this is the dialog before the press.
  */
-function MergeBlocked({ block }: { block: NonNullable<ReturnType<typeof useMergeBlock>> }) {
+function MergeBlocked({ block }: { block: Extract<MergeBlock, { kind: "conflict" }> }) {
   const { state, actions } = useCompare();
   const d = useDecision();
   const close = () => actions.setSheet(null);
-  if (block.kind === "uncommitted") {
-    return (
-      <>
-        <DecisionTitle>{MERGE_BLOCK.uncommittedTitle}</DecisionTitle>
-        <div data-testid="merge-blocked" data-block="uncommitted">
-          <Refusal>
-            <b className="font-semibold">{MERGE_BLOCK.uncommittedBox}</b>
-            <div className="mt-1 text-foreground">{MERGE_BLOCK.uncommittedWay}</div>
-          </Refusal>
-        </div>
-        <DecisionActions>
-          <Button variant="pri" size="24" onClick={close}>
-            Close
-          </Button>
-        </DecisionActions>
-      </>
-    );
-  }
   // A conflict main brought before or after the review started has no remark of its own to send: the agent is asked to
   // update from main; a remembered refusal is already a reason to send the branch back (`canReturn`).
   const fromMain = !state.review?.review.conflict?.files.length;
@@ -771,12 +945,37 @@ export function MergeBody() {
     return mergeLines(open, recheck, [...view.byId.values()], heldBy(view));
   }, [view]);
   // Places the screen cannot prove come first, named by why; the other open decisions fold under them. «Merge anyway» waits
-  // for «I checked these N myself»: the readiness holds the branch on them (`Readiness.unproven`).
-  const beyond = view?.readiness.unproven ?? [];
+  // for «I checked these N myself»: the readiness holds the branch on them (`Readiness.unproven`). One with an open comment
+  // is not the tick's to accept: it stands among the open decisions, with the comment.
+  const beyond = useMemo(
+    () => (view ? checkedByTick(view.readiness.unproven, [...view.byId.values()], view.round) : []),
+    [view],
+  );
   const beyondRuns = rowsIn(beyond);
   const [ticked, setTicked] = useState(false);
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<MergeResult | null>(null);
+  // Asked as the dialog opens: the person may have gone to another branch since the screen did. Not known — not said.
+  const [folder, setFolder] = useState<KeptFolder | null>(null);
+  useEffect(() => {
+    let gone = false;
+    actions.folderKept().then(
+      (f) => !gone && setFolder(f),
+      () => undefined,
+    );
+    return () => {
+      gone = true;
+    };
+  }, [actions]);
+  // The work was committed while the dialog was open: what the person saw is the review on that commit now.
+  const waited = useRef(false);
+  // Held while the person's own commit and merge go on: the commit takes the block away before the merge has answered.
+  const [committing, setCommitting] = useState(false);
+  const uncommitted = block?.kind === "uncommitted" || committing;
+  useEffect(() => {
+    if (waited.current && !uncommitted && !result) actions.setSheet({ kind: "merge" });
+    waited.current = uncommitted;
+  }, [uncommitted, result, actions]);
   if (!view) return null;
   // Where the merge stands, as the head and the card say it. `over` — the branch's code is not what the review looked at:
   // nothing to force, the merge is asked for and its refusal says why.
@@ -786,7 +985,7 @@ export function MergeBody() {
   const run = async (force = !ready, checked?: readonly string[]) => {
     setBusy(true);
     try {
-      setResult(await actions.merge(force, checked));
+      setResult(await actions.merge(force, { checked }));
     } catch (e) {
       // A refusal of the keeper (a 409) carries its code: the dialog decides by it, not by the words.
       const code = mergeRefusalOf((e as { code?: unknown }).code);
@@ -798,16 +997,7 @@ export function MergeBody() {
   const close = () => actions.setSheet(null);
 
   if (result?.ok) {
-    return (
-      <>
-        <Done title={DECISION.merged}>
-          {view.branch} is in main, merge commit{" "}
-          <span className="font-mono">{sha7(result.sha)}</span>. The review environments still run —
-          stop or remove them in the review list.
-        </Done>
-        <Onward />
-      </>
-    );
+    return <Merged branch={view.branch} merge={result} />;
   }
   if (result && !result.ok) {
     const conflicts = result.conflicts ?? [];
@@ -825,8 +1015,10 @@ export function MergeBody() {
                 The branch and main changed the same places — {files(conflicts.length)}.
               </b>
               <div className="mt-1 text-foreground">
-                {DECISION.nothingChanged}. Send the branch back to the agent to merge main and
-                resolve the conflict.
+                {result.resultCommit
+                  ? resultCommitted(view.branch, result.resultCommit)
+                  : DECISION.nothingChanged}
+                . Send the branch back to the agent to merge main and resolve the conflict.
               </div>
               <Folded summary="Which files">
                 <ul className="m-0 list-none p-0" data-testid="conflicts">
@@ -865,16 +1057,41 @@ export function MergeBody() {
       </>
     );
   }
-  if (block) return <MergeBlocked block={block} />;
+  if (uncommitted)
+    return <MergeUncommitted branch={view.branch} onBusy={setCommitting} onMerged={setResult} />;
+  if (block?.kind === "conflict") return <MergeBlocked block={block} />;
   // Neither version answers — nothing was compared since, whatever is left to decide: said over the list too.
   const paused = standing === "paused" || (!decided && neitherAnswers(state.unavailable));
   // Places the screen cannot prove say themselves before any other hold: what stands between them and main is the person's
   // own check, not the count (an accept without viewing does not free them either — review/readiness.ts).
   const unproven = !paused && beyond.length > 0;
   const held = !paused && !unproven && isHeld(standing) ? HOLD_WORDS[standing].dialog : null;
-  const { unviewed } = view.readiness;
+  const { unviewed, told } = view.readiness;
+  // The person's comments on the whole branch the agent has not answered: one box, however many.
+  const toBranch = notesOfBranch(view).owed.filter((n) => !n.change);
+  // Of a branch told as changes: the comments that hold it and stand by none of its changes, nor in that box.
+  const elsewhere =
+    view.readiness.notes -
+    view.readiness.onChanges +
+    (told?.strays ?? 0) -
+    toBranch.filter((n) => !n.question).length;
+  const untold = told?.untold ?? [];
   const beyondIds = new Set(beyond.map((f) => f.id));
-  const rest = lines.open.filter((l) => !beyondIds.has(l.ids[0] ?? ""));
+  const others = lines.open.filter((l) => !beyondIds.has(l.ids[0]));
+  const noAnswer = (id: string) => {
+    const item = view.byId.get(id);
+    return !!item && unanswered(item) > 0;
+  };
+  const onlyComments = lines.open.every((l) => l.ids.every(noAnswer));
+  // Under those places the rest folds, but not a word of the person's the agent has not answered: it has a box of its own.
+  const boxed = (id: string) => unproven && noAnswer(id);
+  const waiting = others.flatMap((l) =>
+    l.ids.filter(boxed).flatMap((id) => view.byId.get(id) ?? []),
+  );
+  const rest = others.flatMap(({ ids, ...line }) => {
+    const [id, ...more] = ids.filter((i) => !boxed(i));
+    return id === undefined ? [] : [{ ...line, ids: [id, ...more] as MergeLine["ids"] }];
+  });
   const restCount = rest.length + lines.recheck.length;
   const list = (
     <ul
@@ -913,8 +1130,8 @@ export function MergeBody() {
           : unproven
             ? UNSHOWN.beyondTitle(beyondRuns)
             : held
-              ? held.title(unviewed.length)
-              : mergeTitle(view.readiness, view.branch, view.round)}
+              ? held.title(count.held.length)
+              : mergeTitle(view.readiness, view.branch, view.round, onlyComments)}
       </DecisionTitle>
       {(paused || held) && (
         <div
@@ -923,8 +1140,8 @@ export function MergeBody() {
         >
           {paused
             ? pausedMergeReason(pausedSubject(state.unavailable) ?? "")
-            : held?.box(unviewed.length)}
-          {standing === "unviewed" && <PathList paths={unviewed} />}
+            : held?.box(count.held.length)}
+          {(standing === "unviewed" || standing === "untold") && <PathList paths={count.held} />}
         </div>
       )}
       {/* Beside another hold, or before everything is decided: what was accepted without seeing it is named all the same. */}
@@ -937,19 +1154,42 @@ export function MergeBody() {
           <PathList paths={unviewed} />
         </div>
       )}
+      {untold.length > 0 && standing !== "untold" && (
+        <div
+          data-testid="merge-untold"
+          className="rounded-lg border border-kind-changed/35 bg-kind-changed-soft px-2.5 py-2 text-ui font-semibold text-kind-changed-ink"
+        >
+          {untoldPieces(untold.length)}:
+          <PathList paths={untold} />
+        </div>
+      )}
       <div className="text-ui">
-        {held ? null : unproven ? (
+        {told && !decided && (
           <>
-            <UnprovenPlaces files={beyond} />
-            {restCount > 0 && (
-              <details className="text-ui" data-testid="merge-rest">
-                <summary className="cursor-pointer text-muted-foreground">
-                  {UNSHOWN.beyondRest(restCount)}
-                </summary>
-                {list}
-              </details>
+            <ToldOpen told={told} />
+            {elsewhere > 0 && (
+              <p className="pt-0.5" data-testid="merge-notes">
+                ✎ {BRANCH_NOTES.held(elsewhere, told.strays)}
+              </p>
             )}
           </>
+        )}
+        {unproven && <UnprovenPlaces files={beyond} />}
+        <NoAnswers
+          on={[
+            ...waiting.map((i) => ({ id: i.id, name: <Quoted item={i} /> })),
+            ...(toBranch.length ? [{ id: BRANCH_UID, name: BRANCH_NOTES.title }] : []),
+          ]}
+        />
+        {held ? null : unproven ? (
+          restCount > 0 && (
+            <details className="text-ui" data-testid="merge-rest">
+              <summary className="cursor-pointer text-muted-foreground">
+                {UNSHOWN.beyondRest(restCount)}
+              </summary>
+              {list}
+            </details>
+          )
         ) : decided ? (
           // The full bar is the sign of «all done»: never under what holds the merge.
           <div className="rounded-lg bg-sunk px-2.5 py-2">
@@ -970,7 +1210,10 @@ export function MergeBody() {
       {unproven ? (
         <CheckedTick files={beyond} ticked={ticked} onTick={setTicked} />
       ) : (
-        <p className="text-ui text-muted-foreground">{MERGE_NOTE}</p>
+        <>
+          {folder && <FolderLine folder={folder} />}
+          <p className="text-ui text-muted-foreground">{MERGE_NOTE}</p>
+        </>
       )}
       <DecisionActions>
         <Button variant="ghost" size="24" onClick={close}>
@@ -1120,7 +1363,8 @@ export function StartOverBody() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const held = state.review?.review;
-  const accepted = held ? acceptedIn(held) : 0;
+  const changes = useChangesAccepted();
+  const accepted = (held ? acceptedIn(held) : 0) + changes;
   const comments = held ? commentsIn(held) : 0;
   const run = async () => {
     setBusy(true);

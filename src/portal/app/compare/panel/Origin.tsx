@@ -216,7 +216,7 @@ function NoLine({ page, codeFacts }: { page: string; codeFacts: ReactNode }) {
   return (
     <span className="flex flex-col gap-0.75" data-code-line="none">
       <span className="block text-muted-foreground">
-        {ONE_CHANGE.noLine}
+        {ONE_CHANGE.noLine(state.prod)}
         {route && ` · ${ONE_CHANGE.byRoute(route)}`}
       </span>
       {codeFacts}

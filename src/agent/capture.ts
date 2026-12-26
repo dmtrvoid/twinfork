@@ -482,6 +482,17 @@ function labelOf(el: Element): string | undefined {
   return alt ? words(alt, 80) : undefined;
 }
 
+/**
+ * The words of an element as the code writes them, where the stylesheet draws them in another case (`text-transform`): `drawn` is
+ * what the page shows, and an agent names an element by what its code says. Undefined — they are drawn as written.
+ */
+function writtenOf(el: Element, drawn: string): string | undefined {
+  const line = (s: string) => s.replace(/\s+/g, " ").trim();
+  const own = textOf(el) ?? "";
+  const [a, b] = [line(own), line(drawn)];
+  return a !== b && a.toLowerCase() === b.toLowerCase() ? words(own) : undefined;
+}
+
 /** A page area this element opens, or null: landmarks, labelled sections, keyed lists. */
 function areaOf(el: Element, role: string | undefined): string | null {
   const aria = attr(el, "aria-label");
@@ -707,8 +718,9 @@ function walkPage(keep: Set<Element> | null, origin: string, sx: number, sy: num
     const name = stableId(attr(el, "name"));
     // A text keeps its tail whole or not at all: a half would read as a text that ends there.
     const times: Times = {};
+    const drawn = atomic && !c.inAtomic ? innerTextOf(el) : null;
     const { text, tail, more, said } = shown(
-      atomic && !c.inAtomic ? innerTextOf(el) : ownText(el),
+      drawn ?? ownText(el),
       undefined,
       tailRoom >= TAIL_KEEP ? TAIL_KEEP : 0,
     );
@@ -719,6 +731,9 @@ function walkPage(keep: Set<Element> | null, origin: string, sx: number, sy: num
     const state = stateOf(el, T, times);
     const media = MEDIA.has(T);
     const interactive = role !== undefined && INTERACTIVE_ROLES.has(role);
+    const called =
+      (role !== undefined && !interactive && !media ? labelOf(el) : undefined) ??
+      (drawn === null ? undefined : writtenOf(el, drawn));
     const meaningful = c.inAtomic
       ? media || Boolean(testid) || interactive
       : Boolean(testid) || Boolean(name) || interactive || media || atomic || text !== "";
@@ -742,6 +757,7 @@ function walkPage(keep: Set<Element> | null, origin: string, sx: number, sy: num
       name: name || undefined,
       role,
       label: interactive || media ? labelOf(el) : undefined,
+      ...(called && called !== text ? { called } : {}),
       text,
       attrs,
       classes,

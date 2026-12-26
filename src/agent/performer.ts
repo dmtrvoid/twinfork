@@ -127,6 +127,11 @@ export class Performer {
     return this.performing > 0;
   }
 
+  /** The step whose window is open: it acted on the page and is not reported yet. */
+  get doing(): { act: number; t0: number } | null {
+    return this.open && { act: this.open.act, t0: this.open.t0 };
+  }
+
   /**
    * A navigation while a step is performed belongs to it (`performed.navTo`). In a step's window it
    * is told at once too, a «nav» of the step from its start on — as an action's is (ActionWindow):
@@ -212,6 +217,16 @@ export class Performer {
     return STEP_KINDS[step.type].untargeted === "focus"
       ? (focusedElement() ?? document.body)
       : null;
+  }
+
+  /** The element `step` would be done on, once there; null — there is none by the deadline. Nothing is done on it. */
+  async aimOf(step: Step, timeoutMs: number): Promise<Element | null> {
+    const asked: Perform = { type: "perform", act: 0, step, timeoutMs, fresh: false };
+    try {
+      return await this.elementFor(asked, Date.now() + timeoutMs, { n: 0 });
+    } catch {
+      return null;
+    }
   }
 
   /**

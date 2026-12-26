@@ -13,12 +13,16 @@
 import type { HotKey } from "./protocol.js";
 import { isTypingTarget } from "./typing.js";
 
+/** Held for a chord: no press yet. */
+export const HELD_KEYS: ReadonlySet<string> = new Set(["Shift", "Control", "Alt", "Meta"]);
+
 /** What a key can mean: a key a frame forwards (`HotKey`), or one only the portal's document has. */
 export type KeyId =
   | HotKey
   | "toggle-mode"
   | "record"
   | "undo-accept"
+  | "code"
   | "help"
   | "close"
   | "row-next"
@@ -81,6 +85,8 @@ const ROWS: readonly KeyRow[] = [
   // U takes back the newest accept — the top row of «Just accepted» over «Decide». The portal's
   // own: a key from the site never decides (A / C from there only point), and an undo is a decision.
   { id: "undo-accept", code: "KeyU", shift: false },
+  // D the code of the open change of a branch told as reasons (panel/open-change.tsx), the panel folded or not; the portal's own.
+  { id: "code", code: "KeyD", shift: false },
   // The sheet of keys: «?» is a character, not a place (by layout Shift+/ or Shift+7).
   { id: "help", key: "?" },
   // The item panel's: L expand / collapse, Shift+L move, A accept, C remark, J / K next / previous.

@@ -38,6 +38,11 @@ export const KEY_WORDS = {
   },
   remark: { group: "Items", label: "Comment" },
   lens: { group: "Items", label: "Open / close the lens" },
+  code: {
+    group: "Items",
+    label: "Show / hide the code of the open change",
+    note: "a branch its agent explained",
+  },
   panel: { group: "Items", label: "Show / hide the panel" },
   "move-panel": { group: "Items", label: "Move the panel" },
 } as const satisfies Record<string, KeyWord>;
@@ -72,3 +77,9 @@ export const KEY_HINT = {
   stopRecord: "Stop recording (R)",
   shortcuts: "Keyboard shortcuts (?)",
 } as const;
+
+/** What opens a change from the page (src/agent/pick.ts), in the sheet «?»: presses, not keys of the table. */
+export const PAGE_PRESSES: ReadonlyArray<{ caps: readonly string[][]; label: string }> = [
+  { caps: [["Click"]], label: "On a change’s number: open that change" },
+  { caps: [["⌘", "Click"]], label: "On an outlined place: open its change" },
+];

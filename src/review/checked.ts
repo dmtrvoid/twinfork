@@ -4,7 +4,8 @@
 // `Round.openedAt`). `readiness` (review/readiness.ts) asks it, and through it every reader of «may it merge». Pure.
 //
 // The two stamps are this keeper's own facts — its maps, its screens. A copy of the review that comes from the branch
-// (`.twinfork/state.json`: the agent writes it) never brings them: the person's word is taken only from the portal.
+// (`.twinfork/state.json`: the agent writes it) never brings them: the person's word is taken only from the portal (its
+// words on the items — persons-word.ts).
 import type { ReviewFile, Round } from "./types.js";
 
 /** The going round's branch map gave the review its files; before it the review does not know what the round changed. */

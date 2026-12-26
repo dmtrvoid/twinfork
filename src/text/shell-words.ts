@@ -121,6 +121,9 @@ export const STATUS_WORD = {
   logsEmpty: "log is empty",
 } as const;
 
+/** The command that brings an archived review of the branch back; `branch` — the word as a shell takes it. */
+export const restoreCommand = (branch: string): string => `npx twinfork review ${branch} --restore`;
+
 /** The dialog over the limit of live reviews, and the one before a review is removed. */
 export const REVIEW_DIALOG = {
   limitTitle: "Stop the oldest review",
@@ -128,7 +131,9 @@ export const REVIEW_DIALOG = {
   cancel: "Cancel",
   removeTitle: "Remove review",
   removeText:
-    "Both versions stop; their databases and worktrees are deleted. The branch itself and item decisions stay.",
+    "Both versions stop; their databases and worktrees are deleted. The branch itself stays. Item decisions are archived: “Start review” begins without them. To get them back, start the review with",
+  /** After the command (`restoreCommand`). */
+  removeTextTail: "instead.",
   removeConfirm: "Remove review",
 } as const;
 
@@ -154,6 +159,22 @@ export const ago = (ms: number): string => {
   return `${Math.floor(s / 3600)} h ago`;
 };
 
+const fileName = (path: string) => path.slice(path.lastIndexOf("/") + 1);
+/** The shape of `BrokenWork` (types.ts), restated: this file is a leaf. */
+type Broken = { file: string } & (
+  | { why: "syntax"; said: string }
+  | { why: "file"; from: string }
+  | { why: "name"; name: string; from: string }
+);
+const brokenWhat = (b: Broken): string => {
+  const file = fileName(b.file);
+  if (b.why === "syntax") return `${file} does not parse: ${b.said.replace(/[.\s]+$/, "")}.`;
+  if (b.why === "file") return `${file} imports “${b.from}”, but there is no such file.`;
+  return b.name === "default"
+    ? `${file} imports the default export of ${fileName(b.from)}, but it has none.`
+    : `${file} imports “${b.name}”, but ${fileName(b.from)} does not export it.`;
+};
+
 /**
  * The line over the review list while the branch's folder has work the review does not show: what changed and when,
  * and the two ways to see it.
@@ -167,6 +188,11 @@ export const UNCOMMITTED = {
   onSnapshot: (time: string) =>
     `The review shows the snapshot of ${time}. The folder has newer work.`,
   following: `Always show latest is on: the review takes the edits once they are quiet for ${QUIET_S} s.`,
+  brokenTitle: "Edits in progress · the new version is not whole yet",
+  /** What is broken, then what the review does about it. */
+  broken: (b: Broken) =>
+    `${brokenWhat(b)} The review stays on the previous version and takes the next one by itself once this is fixed.`,
+  showAnyway: "Show it anyway",
   show: "Show latest",
   taking: "Taking…",
   always: "Always show latest",

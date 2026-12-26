@@ -10,6 +10,7 @@
 // (the keeper's event: a service exited, a step failed, stopped, restarting), the proxy's own
 // page said the server did not answer (502), or a document loaded and its agent stayed silent.
 import { SILENT_MS } from "../text/rules.js";
+import type { SignInStop } from "../text/sign-in-words.js";
 import { type Pair, type PairStatus, SIDES, type Side, type StepId } from "../types.js";
 
 export { SILENT_MS };
@@ -184,6 +185,19 @@ export const serviceSide = (p: Pair, service: string): Side =>
  */
 export const pageAnswer = (p: Pair, service: string): boolean | undefined =>
   p.sides[serviceSide(p, service)].html?.[service];
+
+/**
+ * The services whose first page is a sign-in page in both versions, while the config names no user to sign in as: the
+ * pages behind it are in no comparison. A sign-in page in one version only is a difference, the comparison's to show.
+ */
+export function atSignIn(p: Pair, login: unknown): SignInStop[] {
+  if (login) return [];
+  const { base, branch } = p.sides;
+  return Object.entries(branch.signIn ?? {}).flatMap(([service, path]) => {
+    const was = base.signIn?.[service];
+    return was === undefined ? [] : [{ service, base: was, branch: path }];
+  });
+}
 
 /**
  * The pair's web apps by its `health` step (`pageAnswer`): its services, in either version, that

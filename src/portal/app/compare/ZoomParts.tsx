@@ -41,7 +41,16 @@ const MAP_W = 112;
 const MAP_H = 84;
 
 /** A frame zoomed past its cell: the whole window small, and the part of it the cells show; drag or click it to move there. */
-export function ZoomMap({ layout: l, count }: { layout: ViewLayout; count: number }) {
+export function ZoomMap({
+  layout: l,
+  count,
+  lift = 0,
+}: {
+  layout: ViewLayout;
+  count: number;
+  /** What stands at the canvas's foot under it, px. */
+  lift?: number;
+}) {
   const now = useRef(l);
   now.current = l;
   if (l.room.x <= 0 && l.room.y <= 0) return null;
@@ -82,7 +91,7 @@ export function ZoomMap({ layout: l, count }: { layout: ViewLayout; count: numbe
       onPointerDown={onDown}
       onPointerMove={onMove}
       className="absolute z-20 cursor-pointer rounded-md bg-pane/90 shadow-lift ring-1 ring-border"
-      style={{ left: c.left + c.w - w - 10, top: c.top + c.h - h - 10, width: w, height: h }}
+      style={{ left: c.left + c.w - w - 10, top: c.top + c.h - h - 10 - lift, width: w, height: h }}
     >
       <div
         data-zoom-map-view

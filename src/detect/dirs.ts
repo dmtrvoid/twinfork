@@ -42,3 +42,23 @@ export function topLevelApps(project: ProjectFiles): string[] {
     .filter((name) => !name.startsWith(".") && !NOT_APPS.has(name))
     .filter((name) => MANIFESTS.some((f) => project.read(`${name}/${f}`) !== undefined));
 }
+
+const NAMED_DIRS = ["backend", "frontend", "web", "api", "server", "client"];
+const WILDCARD_PARENTS = ["apps", "packages", "services"];
+
+/** Directories to search: root, named app dirs, and one level of apps/*, packages/*, services/*. */
+export function candidateDirs(project: ProjectFiles): string[] {
+  const dirs = ["."];
+  for (const name of NAMED_DIRS) {
+    if (project.exists(name)) dirs.push(name);
+  }
+  for (const parent of WILDCARD_PARENTS) {
+    for (const child of project.list(parent)) {
+      dirs.push(`${parent}/${child}`);
+    }
+  }
+  for (const app of topLevelApps(project)) {
+    if (!dirs.includes(app)) dirs.push(app);
+  }
+  return dirs;
+}

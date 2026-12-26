@@ -1,7 +1,8 @@
 // The tab «Comments» lists what its count counts: a comment on a file that no element of the page stands for (a file of
 // «Unlinked», «Off the page», a server file) is a review item with a remark, and a record in «Comments N» — without this
 // block the tab said «No items» at «Comments 1». One card per file: its name, the words, «Open».
-import { isQuestion, lastRemark } from "../../../../review/thread.js";
+import { isQuestion } from "../../../../review/notes.js";
+import { lastRemark } from "../../../../review/thread.js";
 import { fileUid } from "../../../../review/uid.js";
 import { BRANCH_NOTES, COMMENTED_FILES } from "../../../../text/review-words.js";
 import { FoldSection } from "../../shell/FoldSection";

@@ -4,11 +4,15 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { fileURLToPath } from "node:url";
+import { OPEN_COMMAND_FILE } from "./adapters/agents-block.js";
 import { adapterContext, nothingToCompare } from "./adapters/context.js";
-import { ADAPTERS, findAdapter } from "./adapters/registry.js";
+import { ADAPTERS, findAdapter, shellSession } from "./adapters/registry.js";
+import { sessionProcess } from "./adapters/session-process.js";
 import { statusFullText, statusLineText } from "./adapters/status-text.js";
 import { draftPath } from "./branch-state.js";
+import { atSignIn } from "./compare/answering.js";
 import { loadConfig } from "./config/load.js";
+import type { Config } from "./config/schema.js";
 import {
   ensureDaemon,
   type ForeignKeeper,
@@ -22,11 +26,24 @@ import {
 import type { Answers } from "./detect/index.js";
 import { checkoutOf, whereOpen } from "./git/branches.js";
 import { inMainAlready, mergedInto } from "./git/in-main.js";
-import { branchTip, localName, mainRef, notLocalBranch, repoInfo } from "./git/index.js";
+import {
+  branchTip,
+  fileAt,
+  hasCommits,
+  localName,
+  mainRef,
+  notLocalBranch,
+  repoInfo,
+  runGitSync,
+} from "./git/index.js";
 import { snapshotOf } from "./git/snapshot.js";
 import { init, initQuestions } from "./init.js";
+import { userStamp } from "./pairs/login-user.js";
 import { endStrays, repoCache, sweepOrphans } from "./pairs/orphans.js";
 import { diskUseKb, openUrl, readStdin, stillOurs } from "./proc.js";
+import { byWordsAlone, checkReasons } from "./reasons/check.js";
+import { sameCode, workDiff } from "./reasons/work.js";
+import { leftBehind, nothingIn, traces, wipe } from "./reset.js";
 import {
   type ArchivedReview,
   archivedLines,
@@ -49,13 +66,21 @@ import {
   stateFile,
 } from "./state.js";
 import { tasksCommand } from "./tasks/import.js";
+import { tellAnswered } from "./tell-answered.js";
 import { homeShort, STOP_DISK } from "./text/disk-words.js";
-import { NOT_IN_A_REPOSITORY } from "./text/entry-words.js";
+import { NO_COMMITS } from "./text/entry-words.js";
 import { FAILING_TAIL, failingLines, failingTitle } from "./text/failing-words.js";
 import { failedStartLines, otherPairsLines, pairStateLines, portsLine } from "./text/pair-words.js";
-import { DISCARD_WORD } from "./text/review-words.js";
+import { resetDone, resetPlan } from "./text/reset-words.js";
+import { reviewAddress } from "./text/review-address.js";
+import { AGENT_FILE, DISCARD_WORD, FOLDER } from "./text/review-words.js";
+import { SAME_DATA_WORDS } from "./text/same-data-words.js";
+import { signInLines } from "./text/sign-in-words.js";
+import { startFault } from "./text/start-fault.js";
+import { START_WORDS } from "./text/start-words.js";
 import { UPDATE } from "./text/update-words.js";
-import { type Pair, SIDES, type Step } from "./types.js";
+import { AGENT_REASONS } from "./twinfork-files.js";
+import { type Pair, SIDES, type SideState, type Step } from "./types.js";
 import { readCache, refresh, skipVersion, updateAvailable } from "./update/check.js";
 import { updateCommand } from "./update/command.js";
 import { packageVersion } from "./version.js";
@@ -69,9 +94,13 @@ export const COMMANDS = [
   {
     name: "review",
     summary:
-      "start base and branch of [branch] and open the portal (--restore: bring back the review `clean` archived)",
+      "start base and branch of [branch] and open the portal (--restore: bring back the review `clean` archived; --reasons-follow: an agent's word that its reasons come next)",
   },
-  { name: "replay", summary: "play every scenario of [branch] in the open compare screen" },
+  {
+    name: "replay",
+    summary:
+      "play every scenario of [branch] in the open compare screen; --reasons: check .twinfork/reasons.json and play its reasons",
+  },
   {
     name: "reply",
     summary:
@@ -101,6 +130,11 @@ export const COMMANDS = [
     summary:
       "remove [branch] or --all: processes, Postgres data, worktrees; the review itself is archived, not deleted",
   },
+  {
+    name: "reset",
+    summary:
+      "remove Twinfork from this repository: reviews, decisions, config; the next run is a first run (--yes: do not ask)",
+  },
 ] as const;
 
 /**
@@ -111,8 +145,8 @@ export const COMMANDS = [
  */
 const FLAGS: Record<string, readonly string[]> = {
   init: ["--yes", "--force", "--questions", "--answer="],
-  review: ["--recreate", "--url", "--session=", "--restore"],
-  replay: [],
+  review: ["--recreate", "--url", "--session=", "--restore", "--reasons-follow"],
+  replay: ["--reasons"],
   status: ["--line"],
   merge: ["--force"],
   discard: [],
@@ -121,6 +155,7 @@ const FLAGS: Record<string, readonly string[]> = {
   adapter: [],
   stop: ["--all"],
   clean: ["--all"],
+  reset: ["--yes"],
   __daemon: [],
   "__update-check": [],
 };
@@ -199,9 +234,13 @@ export async function run(argv: readonly string[]): Promise<number> {
         return await review(args[0], {
           recreate: flags.has("--recreate"),
           restore: flags.has("--restore"),
+          reasonsFollow: flags.has("--reasons-follow"),
         });
-      case "reply":
-        return await replyCommand(process.cwd(), rest, (line) => console.log(line));
+      case "reply": {
+        const code = await replyCommand(process.cwd(), rest, (line) => console.log(line));
+        if (code === 0) await tellAnswered(process.cwd());
+        return code;
+      }
       case "tasks":
         return await tasksCommand(process.cwd(), [...rest], (line) => console.log(line));
       case "status":
@@ -220,11 +259,13 @@ export async function run(argv: readonly string[]): Promise<number> {
       case "adapter":
         return await adapter(args[0], args[1], args.slice(2));
       case "replay":
-        return await replay(args[0]);
+        return flags.has("--reasons") ? await replayReasons(args[0]) : await replay(args[0]);
       case "stop":
         return flags.has("--all") ? await stopAll() : await pairAction("stop", args[0]);
       case "clean":
         return flags.has("--all") ? await cleanAll() : await pairAction("delete", args[0]);
+      case "reset":
+        return await reset(flags.has("--yes"));
       case "__daemon":
         await runDaemon(resolve(args[0] ?? process.cwd()));
         return -1;
@@ -253,8 +294,16 @@ async function targetBranch(arg: string | undefined) {
 /** What a config has that is ignored (an old key, `LEGACY_KEYS`): said on stderr, the command goes on. */
 const warn = (warning: string) => console.error(`Warning: ${warning}`);
 
+const noop = () => {};
+
+/**
+ * A person is at a terminal. Without one the command is run by an agent or a script: no browser is opened and no screen
+ * is waited for.
+ */
+const atTerminal = (): boolean => process.stdout.isTTY === true;
+
 function openBrowser(url: string) {
-  if (process.stdout.isTTY) void openUrl(url);
+  if (atTerminal()) void openUrl(url);
 }
 
 /**
@@ -263,11 +312,8 @@ function openBrowser(url: string) {
  * Without a config it is the first run: `init` with defaults writes it first.
  */
 async function portal(): Promise<number> {
-  const info = await repoInfo(process.cwd()).catch(() => null);
-  if (!info) {
-    console.log(usage());
-    return 0;
-  }
+  const info = await repoInfo(process.cwd());
+  if (!(await hasCommits(info.mainRoot))) throw new Error(NO_COMMITS);
   if (!existsSync(configPath(info.mainRoot))) {
     // The first run writes the config itself: one command from a bare repository to the portal.
     console.log(`${info.name} has no .twinfork/config.yml yet — detecting the project.`);
@@ -284,16 +330,18 @@ async function portal(): Promise<number> {
   if (latest) console.log(UPDATE.line(installed, latest));
   // What each agent on this machine still lacks to show up here: a first run must not end in silence.
   const root = fileURLToPath(new URL("..", import.meta.url));
-  for (const a of ADAPTERS) for (const line of a.check?.(root) ?? []) console.log(line);
+  for (const a of ADAPTERS) for (const line of a.check?.(root)?.lines ?? []) console.log(line);
   openBrowser(url);
   return 0;
 }
 
 async function review(
   arg: string | undefined,
-  opts: { recreate: boolean; restore: boolean },
+  opts: { recreate: boolean; restore: boolean; reasonsFollow?: boolean },
 ): Promise<number> {
   const { info, branch } = await targetBranch(arg);
+  // Before the config is asked for: with nothing to compare, writing one leads nowhere.
+  if (!(await hasCommits(info.mainRoot))) throw new Error(NO_COMMITS);
   const hash = branchHash(branch);
   if (opts.restore) {
     // The archive goes back before any pair starts, so the review opens on what the person had.
@@ -325,7 +373,7 @@ async function review(
     ];
     console.log(`Restored the archived review of ${branch}: ${what.join(" · ")} (${r.stem}).`);
   }
-  loadConfig(info.mainRoot, warn); // fail early with a readable config error
+  const config = loadConfig(info.mainRoot, warn); // fail early with a readable config error
   // A pair's branch is a local one: say so before a keeper is started just to refuse it.
   if (!(await branchTip(info.mainRoot, branch))) {
     throw new Error(await notLocalBranch(info.mainRoot, branch));
@@ -373,10 +421,29 @@ async function review(
       `${checkout.path} has ${checkout.dirty} uncommitted changes — the review takes them as a snapshot of the folder.`,
     );
   }
-  const url = `${keeperOrigin(daemon)}/pair/${hash}`;
-  console.log(`Portal: ${url}`);
+  // The databases of a kept review were filled before the config named a user: the sign-in would fail with no word why.
+  const kept = mode === "reuse" && loadPairs(info.mainRoot).find((p) => p.hash === hash);
+  const user = userStamp(info.mainRoot, config);
+  const without = ({ seeded, filling, loginUser }: SideState) =>
+    seeded && !filling && loginUser !== user;
+  if (kept && user && SIDES.some((s) => without(kept.sides[s]))) {
+    console.log(SAME_DATA_WORDS.userLate("npx twinfork review --recreate"));
+  }
+  // The address of the review itself: what a person is told and what a terminal opens. The page of the environment
+  // (`/pair/<hash>`: ports, steps, logs) is not where a review is done, and an agent passed it on as «the review».
+  // `--reasons-follow` is the agent's own word, as its code is done: its explanation of the branch comes next. The window
+  // that shows the review getting ready must not call it ready before that — no session tells the keeper of a chat that
+  // has no plugin. Without the word nobody is waited for: an agent asked only to show a branch explains nothing.
+  if (opts.reasonsFollow) {
+    // Whose word it is, when the agent's adapter knows its own shell: the window then knows when that agent stops.
+    const session = shellSession();
+    const by = session ? { session, pid: sessionProcess() } : undefined;
+    await keeper.pairs.awaitTelling(hash, by).then(noop, noop);
+  }
+  const url = reviewAddress(keeperOrigin(daemon), branch);
+  console.log(`Review: ${url}`);
   openBrowser(url);
-  return follow(daemon, info.mainRoot, hash, started);
+  return follow(daemon, info.mainRoot, hash, started, config.login);
 }
 
 /** One line typed in the terminal, trimmed. */
@@ -401,7 +468,7 @@ async function reviewUrl(rest: readonly string[]): Promise<number> {
     session ? { id: session, agent: "generic" } : undefined,
     branch,
   );
-  if (!link)
+  if (!link || "work" in link)
     throw new Error(`nothing to compare: ${await nothingToCompare(process.cwd(), branch)}`);
   console.log(link.url);
   return 0;
@@ -414,11 +481,12 @@ async function reviewUrl(rest: readonly string[]): Promise<number> {
  * nothing to show.
  */
 async function status(line: boolean, arg: string | undefined): Promise<number> {
-  const info = await repoInfo(process.cwd()).catch(() => null);
-  if (!info) {
-    if (line) return 0;
-    throw new Error(NOT_IN_A_REPOSITORY);
-  }
+  // Why there is no repository to speak of is `repoInfo`'s to say: none here, a bare one, git's own failure.
+  const info = await repoInfo(process.cwd()).catch((e: Error) => {
+    if (line) return null;
+    throw e;
+  });
+  if (!info) return 0;
   const branch = arg ?? info.currentBranch;
   if (!branch) {
     if (line) return 0;
@@ -446,6 +514,7 @@ async function status(line: boolean, arg: string | undefined): Promise<number> {
   }
   console.log(line ? statusLineText(s) : statusFullText(s));
   if (!line) {
+    if (s.agentFileUnreadable) console.log(`  ${AGENT_FILE.status(s.agentFileUnreadable)}`);
     const pair = loadPairs(info.mainRoot).find((p) => p.hash === branchHash(branch));
     const ports = pair?.status === "ready" ? portsLine(pair) : "";
     if (ports) console.log(`  ${ports}`);
@@ -464,9 +533,13 @@ async function pairKeeper(arg: string | undefined) {
 
 async function mergeCommand(arg: string | undefined, force: boolean): Promise<number> {
   const { branch, hash, keeper } = await pairKeeper(arg);
-  const r = await keeper.review.merge(hash, force);
+  const r = await keeper.review.merge(hash, force, {});
   if (r.ok) {
     console.log(`Merged ${branch} into main: ${r.sha.slice(0, 7)}.`);
+    if (r.stays) {
+      const { path, branch, main } = r.stays;
+      console.log(FOLDER.cli(path, branch, main, shellQuote(path)));
+    }
     return 0;
   }
   console.log(r.reason);
@@ -557,6 +630,7 @@ async function follow(
   mainRoot: string,
   hash: string,
   started: number,
+  login: Config["login"],
 ): Promise<number> {
   const seen = new Map<string, string>();
   const res = await fetch(`http://localhost:${daemon.port}/api/events`);
@@ -572,6 +646,7 @@ async function follow(
       started,
       seen,
       `${keeperOrigin(daemon)}/pair/${hash}`,
+      login,
     );
     if (said !== undefined) return said;
     console.log(keeperWentAway(daemon, mainRoot, "the stream ended"));
@@ -589,6 +664,7 @@ async function followEvents(
   started: number,
   seen: Map<string, string>,
   portal: string,
+  login: Config["login"],
 ): Promise<number | undefined> {
   const decoder = new TextDecoder();
   let buf = "";
@@ -621,6 +697,8 @@ async function followEvents(
       const elapsed = Math.round((Date.now() - started) / 1000);
       if (pair.status === "ready") {
         for (const l of readyLines(pair, elapsed)) console.log(l);
+        for (const l of signInLines(atSignIn(pair, login), OPEN_COMMAND_FILE))
+          console.log(`  ${l}`);
         for (const side of SIDES) {
           const st = pair.sides[side];
           const ports = Object.entries(st.ports).map(([n, p]) => `${n} :${p}`);
@@ -633,6 +711,11 @@ async function followEvents(
         return 0;
       }
       if (pair.status === "failed") {
+        if (startFault(pair.sides)?.whose === "unknown") {
+          if (!seen.has("waiting")) console.log(START_WORDS.waiting);
+          seen.set("waiting", "said");
+          continue;
+        }
         for (const l of failedStartLines(pair, pair.branch, portal)) console.log(l);
         return 1;
       }
@@ -645,7 +728,15 @@ async function followEvents(
 export function readyLines(pair: Pair, elapsed: number): string[] {
   const failing = { base: pair.sides.base.failing, branch: pair.sides.branch.failing };
   const title = failingTitle(failing);
-  if (!title) return [`Both versions respond — in ${elapsed} s.`];
+  if (!title) {
+    // Asked of every service and none said HTML; one that was not heard in time is not known to serve no page.
+    const noPage = SIDES.every((side) => {
+      const { html = {}, ports } = pair.sides[side];
+      const names = Object.keys(ports);
+      return names.length > 0 && names.every((n) => html[n] === false);
+    });
+    return [`Both versions respond — in ${elapsed} s.`, ...(noPage ? [START_WORDS.noPage] : [])];
+  }
   return [
     `${title} — in ${elapsed} s.`,
     ...failingLines(failing).map((l) => `  ${l}`),
@@ -654,13 +745,22 @@ export function readyLines(pair: Pair, elapsed: number): string[] {
 }
 
 function printStep(seen: Map<string, string>, s: Step) {
-  // A long wait that says what it is about (a service answering 500 for 30 s): once, under its step's line.
-  if (s.state === "running" && s.note && seen.get(`${s.side}:${s.id}:note`) !== s.note) {
-    seen.set(`${s.side}:${s.id}:note`, s.note);
-    console.log(`    ${s.note}`);
+  if (s.state === "pending") return;
+  printState(seen, s);
+  // What the step said to the person (a service answering 500 for 30 s): each line once, under its step's line — also
+  // of a step that had ended before the terminal listened. A failed step's tail, printed with it, holds them already.
+  for (const note of s.notes ?? []) {
+    const key = `${s.side}:${s.id}:${note}`;
+    if (seen.has(key) || (s.state === "failed" && s.tail.includes(note))) continue;
+    seen.set(key, "said");
+    console.log(`    ${note}`);
   }
+}
+
+/** The line of a step's state, once for each state it is seen in. */
+function printState(seen: Map<string, string>, s: Step) {
   const key = `${s.side}:${s.id}`;
-  if (seen.get(key) === s.state || s.state === "pending") return;
+  if (seen.get(key) === s.state) return;
   seen.set(key, s.state);
   const time =
     s.startedAt && s.finishedAt ? ` ${((s.finishedAt - s.startedAt) / 1000).toFixed(1)} s` : "";
@@ -697,13 +797,63 @@ async function replay(arg: string | undefined): Promise<number> {
     return 0;
   }
   const run = await keeper.replay.start(hash);
+  return followRun(daemon, hash, run.id, playable.length);
+}
+
+/** A run the keeper took, followed to its verdict — or given back when no screen takes it (`followReplay`). */
+function followRun(daemon: DaemonInfo, hash: string, id: string, count: number): Promise<number> {
+  const keeper = keeperOf(daemon);
   return followReplay({
-    count: playable.length,
+    count,
     url: `${keeperOrigin(daemon)}/pair/${hash}/compare`,
     log: (line) => console.log(line),
     now: Date.now,
-    poll: (maxMs) => keeper.replay.wait(hash, run.id, maxMs),
+    poll: (maxMs) => keeper.replay.wait(hash, id, maxMs),
+    patient: atTerminal(),
+    cancel: () => keeper.replay.cancel(hash, id).then(noop, noop),
   });
+}
+
+/**
+ * `twinfork replay --reasons`: the agent's `.twinfork/reasons.json` where it works (committed or not) against the
+ * pair's diff — what it left out, printed — and each reason's steps played in the open review as the review plays them.
+ */
+async function replayReasons(arg: string | undefined): Promise<number> {
+  const { info, branch } = await targetBranch(arg);
+  const hash = branchHash(branch);
+  const pair = loadPairs(info.mainRoot).find((p) => p.hash === hash);
+  if (!pair) throw new Error(`no review pair for "${branch}" — run: twinfork review`);
+  if (pair.status !== "ready") {
+    throw new Error(`the pair of "${branch}" is ${pair.status}: both versions must be up`);
+  }
+  const base = pair.sides.base?.sha ?? "";
+  const here = process.cwd();
+  const top = runGitSync(here, ["rev-parse", "--show-toplevel"]).stdout.toString().trim();
+  const path = join(top, AGENT_REASONS);
+  const text = existsSync(path) ? readFileSync(path, "utf8") : null;
+  // With the work not committed in the folder: the agent checks before it commits.
+  const { diff, head, unread } = await workDiff(top, base);
+  if (unread) {
+    console.log(
+      `The work not committed in ${top} could not be read (${unread}): only what is committed is checked below.`,
+    );
+  }
+  const check = checkReasons(
+    text,
+    diff,
+    { branch, base, head },
+    await fileAt(top, base, AGENT_REASONS),
+  );
+  for (const line of check.lines) console.log(line);
+  if (!check.items.length) return 2;
+  const daemon = await ensureDaemon(info.mainRoot);
+  const keeper = keeperOf(daemon);
+  // The work went on since the review took it up: a line of it is another line there.
+  const shown = pair.sides.branch?.sha;
+  const same = !!shown && sameCode(top, shown, head);
+  const run = await keeper.replay.start(hash, same ? check.items : byWordsAlone(check.items));
+  const played = await followRun(daemon, hash, run.id, check.items.length);
+  return check.clean ? played : 2;
 }
 
 async function pairAction(action: "stop" | "delete", arg: string | undefined): Promise<number> {
@@ -870,6 +1020,64 @@ async function cleanAll(): Promise<number> {
     );
   }
   return foreign ? 1 : left;
+}
+
+/**
+ * `reset`: the repository as if Twinfork had never run in it. What goes is said first and the person agrees: unlike
+ * `clean`, nothing is archived. A keeper that cannot be stopped (another installation's, or one that does not exit)
+ * ends it before a file is deleted: it would write `.twinfork/state/` again.
+ */
+async function reset(yes: boolean): Promise<number> {
+  const info = await repoInfo(process.cwd());
+  const found = await traces(info);
+  if (nothingIn(found)) {
+    console.log(
+      `Nothing of Twinfork in ${info.mainRoot}: the next \`npx twinfork\` is a first run.`,
+    );
+    return 0;
+  }
+  const foreign = await foreignKeeper(info.mainRoot);
+  if (foreign) {
+    const { pid } = foreign.keeper;
+    throw new Error(
+      `the pair keeper of ${info.mainRoot} (pid ${pid}) runs ${foreign.whose}, not this build — nothing is removed. Stop it: \`kill ${pid}\`, then run this again.`,
+    );
+  }
+  const pairs = loadPairs(info.mainRoot);
+  const size = found.cache ? diskUseKb(found.cache) : null;
+  for (const line of resetPlan({
+    root: info.mainRoot,
+    reviews: pairs.map((p) => p.branch),
+    traces: found,
+    cache: found.cache ? { dir: homeShort(found.cache, homedir()), kb: size } : null,
+  }))
+    console.log(line);
+  if (!yes) {
+    if (!process.stdin.isTTY) {
+      console.log("Not a terminal: nothing is removed. Run it with --yes.");
+      return 1;
+    }
+    if (!/^y/i.test(await ask("Remove all of it? (y/N) "))) {
+      console.log("Nothing is removed.");
+      return 1;
+    }
+  }
+  if (pairs.length) {
+    const keeper = keeperOf(await ensureDaemon(info.mainRoot));
+    for (const p of pairs) await keeper.pairs.remove(p.hash);
+  }
+  await stopDaemon(info.mainRoot);
+  const left = await stopTheRest(info.mainRoot, info.name);
+  if (left) return left;
+  await wipe(info, found);
+  for (const line of resetDone({
+    name: info.name,
+    tracked: found.tracked,
+    ...(await leftBehind(info.mainRoot)),
+    plugins: ADAPTERS.flatMap((a) => a.uninstall?.() ?? []),
+  }))
+    console.log(line);
+  return 0;
 }
 
 /** What `clean --all` says of a keeper it leaves running: whose it is, its pid, how to stop it. */

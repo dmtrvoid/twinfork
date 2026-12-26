@@ -8,7 +8,7 @@ import { loginOnIn, useLocation } from "../router";
 import { Canvas } from "../shell/Canvas";
 import { useFoldPanel } from "../shell/fold-keys";
 import { useWorkspace } from "../shell/layout";
-import { useAutoLensFollow } from "./auto-lens";
+import { useAutoLensFollow, usePageChange } from "./auto-lens";
 import { CanvasChrome } from "./CanvasChrome";
 import { createCompareController, setPanelPlace } from "./controller";
 import { DataBand } from "./DataBand";
@@ -24,10 +24,12 @@ import { TestCard } from "./panel/BaseTests";
 import { CriticalQuestion } from "./panel/CriticalQuestion";
 import { usePanelLayout } from "./panel/layout";
 import { ItemPanel } from "./panel/Panel";
+import { NewInBranch } from "./panel/ReasonLens";
 import { useHasEditedForm } from "./panel/step-wrong";
 import { useSelectionEndsWithReview } from "./review/done-selection";
 import { DraftOwner, useHasUnsavedWords } from "./review/draft";
 import { ReviewSheets } from "./review/ReviewSheets";
+import { ShowGlass } from "./ShowGlass";
 import { Site } from "./Site";
 import { useRecordHotkey, useRecordingGuard } from "./scenarios/RecordButton";
 import { toggleRecording } from "./scenarios/runs";
@@ -117,7 +119,9 @@ function CompareView({ hash, strip }: { hash: string; strip: ReactNode }) {
     if (!wide) actions.setPanelOpen(false);
   }, []);
   // The callout in the pages points where the panel is.
-  const place = !wide ? "bar" : layout.side === "right" ? "right" : "below";
+  const onPage = usePageChange() !== null;
+  // A change decided on the line under the site: there.
+  const place = !wide ? "bar" : onPage ? "line" : layout.side === "right" ? "right" : "below";
   useEffect(() => setPanelPlace(place), [place]);
   // On a narrow window the list lies over half of the site: an item picked in it gives the site its room back — its place is
   // lit there, its card stays under it.
@@ -131,7 +135,7 @@ function CompareView({ hash, strip }: { hash: string; strip: ReactNode }) {
   now.current = state;
   const get = useCallback(() => now.current, []);
   useHotkeys(actions, get);
-  useAutoLensFollow(state, actions);
+  useAutoLensFollow(state, actions, wide);
   // The last decision taken, nothing of the accepted item stays lit over the site (review/done-selection.ts).
   useSelectionEndsWithReview();
   // F of the shell's listener folds this screen's panel too.
@@ -177,6 +181,7 @@ function CompareView({ hash, strip }: { hash: string; strip: ReactNode }) {
           <TestCard />
           <FileStrip />
           <DataBand />
+          <NewInBranch />
         </Canvas>
         {state.status === "ready" && (
           <PanelBoundary
@@ -188,6 +193,7 @@ function CompareView({ hash, strip }: { hash: string; strip: ReactNode }) {
         )}
       </div>
       <Lens />
+      <ShowGlass />
       <ReviewSheets />
       <CriticalQuestion />
     </>

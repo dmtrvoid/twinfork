@@ -11,6 +11,21 @@ export interface ReviewLink {
   url: string;
   /** The full portal. */
   portal: string;
+  /** The project tells its branches as reasons (`reasons:` of the config, on unless `off`): the agent is asked for them. */
+  reasons: boolean;
+  /**
+   * Both versions stop at a sign-in page and the config names no user (`atSignIn`): what the pair remembers of its last
+   * start. Empty on a first start still under way too: nothing is known yet, which is not «no sign-in».
+   */
+  signIn: SignInStop[];
+}
+
+/** No review: the folder is on the main branch and has work not committed outside `.twinfork/`. */
+export interface WorkOnMain {
+  /** The main branch, by its local name. */
+  main: string;
+  /** Changes whenever the work does (`FolderWork.sig`, src/git/snapshot.ts). */
+  work: string;
 }
 
 /** Counters for a status line. */
@@ -35,6 +50,8 @@ export interface ReviewStatus {
    * (`MERGE_HOLD`); missing — none of these.
    */
   held?: string;
+  /** Why the agent's copy of the review in the branch does not read: its answers are not in these counts. */
+  agentFileUnreadable?: Unreadable;
 }
 
 /**
@@ -89,6 +106,12 @@ export interface AgentSession extends AgentSessionInfo {
   seenAt: number;
 }
 
+/** A session's turn: a prompt began it; a stop was held, the agent goes on; it ended. */
+export type TurnState = "began" | "goes-on" | "ended";
+
+import type { MergeNews } from "../review/merge-news.js";
+import type { Unreadable } from "../review/types.js";
+import type { SignInStop } from "../text/sign-in-words.js";
 import type { WakeState } from "../types.js";
 
 export type { WakeState };
@@ -121,6 +144,11 @@ export interface AgentAdapter {
    */
   sessionEnv: RegExp;
   /**
+   * The id of the agent's session that started a command, from the command's environment; null — no session of this agent did.
+   * The same id as its hooks say: with it the keeper knows whose word `review --reasons-follow` was.
+   */
+  shellSession?(env: NodeJS.ProcessEnv): string | null;
+  /**
    * The scheme of the links of its sessions' chats (`AgentSessionInfo.chat`): the keeper keeps and
    * opens a chat link only of the scheme the session's own adapter names. None — its sessions have no chat to go back to.
    */
@@ -139,18 +167,38 @@ export interface AgentAdapter {
    */
   openSessions?(dir: string, branch: string): string[];
   /**
+   * The process of the session `sessionId` was found gone at `at`, and no hook of it said so (`dir` as in `wakeState`): the
+   * adapter remembers it as ended. Never throws.
+   */
+  sessionGone?(dir: string, sessionId: string, at: number): void;
+  /**
    * How to continue the newest ended session that worked on `branch` (`dir` as in `wakeState`),
    * in the permission mode it had; null when there is none or it may not be continued.
    */
   resumable?(dir: string, branch: string): ResumeCommand | null;
   /** How to install the agent's plugin, for `twinfork plugin`; `packageRoot` holds the marketplace. */
   install?(packageRoot: string): string[];
-  /**
-   * What `npx twinfork` says about the agent on this machine (a first run must
-   * not end in silence): what is missing and how to fix it, or that it is ready; empty — the agent
-   * is not on this machine.
-   */
-  check?(packageRoot: string): string[];
+  /** The commands that take the agent's plugin off this machine, for `twinfork reset` to name; empty — it is not installed. */
+  uninstall?(): string[];
+  /** The agent on this machine: what `npx twinfork` says about it (a first run must not end in silence). */
+  check?(packageRoot: string): AgentCheck;
+  /** Nothing lacks, yet no session works on `branch`: how to get one there, for «How to connect an agent». */
+  connect?(branch: string): string[];
+}
+
+export interface AgentCheck {
+  /** Nothing lacks for its sessions to show up. */
+  ready: boolean;
+  /** What is missing and how to fix it, or that it is ready; empty — the agent is not on this machine. */
+  lines: string[];
+}
+
+/** The merges Twinfork made in a repository, as a session waiting for one asks of them. */
+export interface Merges {
+  /** The last merge of `branch`; null — none. One file read: it may be asked every second. */
+  last(branch: string): Promise<MergeNews | null>;
+  /** The branch the folder is on now; null — on none, or the folder does not say. Asks git. */
+  folderBranch(): Promise<string | null>;
 }
 
 export interface AdapterContext {
@@ -159,18 +207,28 @@ export interface AdapterContext {
    * browser, and tell the pair keeper which session works on it. Null when there is nothing to review:
    * no repository, no config, no main, no branch (detached), the main branch itself, or neither commits
    * ahead of main nor work not committed (its snapshot is reviewed); `nothingToCompare` (context.ts) says which.
+   * On the main branch with work not committed — that work (`WorkOnMain`): a hook tells the agent to move it.
    */
   ensureReview(
     cwd: string,
     session?: AgentSessionInfo,
     branch?: string,
-  ): Promise<ReviewLink | null>;
+  ): Promise<ReviewLink | WorkOnMain | null>;
+  /** The work not committed in the folder of `cwd` when it is on the main branch of a reviewed repository; else null. */
+  workOnMain(cwd: string): Promise<WorkOnMain | null>;
   /** The review counters of `branch` — by default the one in `cwd`; null when it has no review. */
   status(cwd: string, branch?: string): Promise<ReviewStatus | null>;
   /** The folder the branch of `cwd` is checked out in: the agent may work in a folder inside it. */
   root(cwd: string): Promise<string>;
-  /** Folder for an adapter's own small state (`.twinfork/state/adapters/<agent>/`). */
+  /**
+   * Folder for an adapter's own small state (`.twinfork/state/adapters/<agent>/`). Fails in a repository with no
+   * `.twinfork/config.yml`: hooks run in every repository of the machine, and nothing is written where Twinfork is not used.
+   */
   stateDir(cwd: string, agent: string): Promise<string>;
+  /** The merges of the repository of `cwd`; the repository is found once, here. */
+  merges(cwd: string): Promise<Merges>;
+  /** Do the two commits of the repository at `cwd` differ in the project's code (`codeMoved`, src/git)? */
+  codeMoved(cwd: string, from: string, to: string): Promise<boolean>;
   /**
    * The block for the agent's instructions (src/adapters/agents-block.ts) when the repository of
    * `cwd` is reviewed in Twinfork (has `.twinfork/config.yml`); null otherwise. Reads only.
@@ -182,6 +240,13 @@ export interface AdapterContext {
    * not reviewed in Twinfork, or `cwd` is on main or on no branch.
    */
   connect(cwd: string, session: AgentSessionInfo): Promise<void>;
+  /**
+   * Where the session's turn is, told to a running keeper; none is started for that. In a repository not reviewed in
+   * Twinfork — nothing, and no process: it is asked at every prompt of every session on the machine. Never fails.
+   * With it goes the process of the session the hook runs in, when it can be told (session-process.ts): a turn is not claimed past it.
+   * `waits` — it ended with work of the agent's own still going, which wakes it: the agent has not stopped.
+   */
+  turn(cwd: string, session: AgentSessionInfo, state: TurnState, waits?: boolean): Promise<void>;
   /** The session ended: a running keeper forgets it; none is started for that. */
   disconnect(cwd: string, sessionId: string): Promise<void>;
 }

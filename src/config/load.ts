@@ -1,8 +1,10 @@
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
-import { parse } from "yaml";
+import { parse, YAMLError } from "yaml";
 import { configPath } from "../state.js";
+import { unreadable } from "../text/form-words.js";
 import { configErrorText } from "./issues.js";
-import { type Config, configSchema } from "./schema.js";
+import { type Config, configSchema, reasonsOn } from "./schema.js";
 
 export class ConfigError extends Error {}
 
@@ -26,7 +28,8 @@ export function readConfig(text: string, where = "config.yml"): ParsedConfig {
   try {
     raw = parse(text);
   } catch (e) {
-    throw new ConfigError(`${where}: invalid YAML: ${(e as Error).message}`);
+    const line = e instanceof YAMLError ? e.linePos?.[0].line : undefined;
+    throw new ConfigError(unreadable(where, "YAML", line));
   }
   const warnings: string[] = [];
   if (typeof raw === "object" && raw !== null && !Array.isArray(raw)) {
@@ -48,6 +51,10 @@ export function readConfig(text: string, where = "config.yml"): ParsedConfig {
 export const parseConfig = (text: string, where = "config.yml"): Config =>
   readConfig(text, where).config;
 
+/** What the versions run under a config, as one short word: the same for any spelling that means the same. */
+export const configStamp = (config: Config): string =>
+  createHash("sha1").update(JSON.stringify(config)).digest("hex");
+
 /** The config of the project; `onWarning` is told what the file has that is ignored (the CLI prints it). */
 export function loadConfig(mainRoot: string, onWarning?: (warning: string) => void): Config {
   const path = configPath(mainRoot);
@@ -56,4 +63,17 @@ export function loadConfig(mainRoot: string, onWarning?: (warning: string) => vo
   const { config, warnings } = readConfig(readFileSync(path, "utf8"), path);
   for (const w of warnings) onWarning?.(w);
   return config;
+}
+
+/**
+ * The project's reasons mode (`reasons:`, schema.ts), read anew at each ask: the person may switch it while the keeper
+ * runs. A config that is missing or cannot be read is no word on it — on, the default; its own error is said where a
+ * review starts (`loadConfig`).
+ */
+export function projectReasonsOn(mainRoot: string): boolean {
+  try {
+    return reasonsOn(loadConfig(mainRoot));
+  } catch {
+    return true;
+  }
 }

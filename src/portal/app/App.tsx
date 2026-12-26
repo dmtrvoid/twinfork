@@ -62,7 +62,7 @@ export function App() {
       )}
       {route.name === "status" && !wide && <PairStatusPage key={route.hash} hash={route.hash} />}
       {/* A recording that was stopped, or left behind by a screen, names itself here, on any screen. */}
-      <SaveScenarioSheet narrow={isNarrow(route.name === "review", wide)} />
+      <SaveScenarioSheet narrow={isNarrow(wide)} />
       <ShortcutsSheet />
     </TooltipProvider>
   );

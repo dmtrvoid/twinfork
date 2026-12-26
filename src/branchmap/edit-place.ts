@@ -367,7 +367,7 @@ const DRAWS = /^(?:render[A-Z]?\w*|children|fallback)$/;
 const EVENT_PROP = /^on[A-Z]/;
 
 /** `onClick` of `<b onClick={…}>`, Solid's `on:click`; a form's `action={fn}` runs as it is sent. */
-function jsxEvent(attribute: Node): string | null {
+export function jsxEvent(attribute: Node): string | null {
   const id = attribute.name as Node;
   if (id.type === "JSXNamespacedName")
     return (id.namespace as Node).name === "on" ? `on:${(id.name as Node).name}` : null;
@@ -649,7 +649,7 @@ export function elementsIn(file: File): Node[] {
   return out;
 }
 
-const isFragment = (element: Node): boolean => {
+export const isFragment = (element: Node): boolean => {
   const name = node(element.openingElement)?.name as Node;
   const said = name.type === "JSXMemberExpression" ? (name.property as Node) : name;
   return said.name === "Fragment";
@@ -727,7 +727,7 @@ interface Value {
 }
 
 const NAMES = new WeakMap<File, Names>();
-const namesIn = (file: File): Names => {
+export const namesIn = (file: File): Names => {
   const known = NAMES.get(file) ?? namesOf(file.program);
   NAMES.set(file, known);
   return known;

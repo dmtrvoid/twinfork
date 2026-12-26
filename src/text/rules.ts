@@ -161,6 +161,13 @@ export const LENS_MIN_BAND = 340;
 export const LENS_UNDER_MIN = 300;
 
 /**
+ * The share of the stage the page keeps over the lens, whatever the lens would hold: the person sees where on the page the
+ * element is, the lens only its close-up — a tall element's crop scrolls instead of taking the page's room. On a canvas too low
+ * for both the band keeps `LENS_MIN_BAND`.
+ */
+export const LENS_PAGE_SHARE = 0.4;
+
+/**
  * The place of an ordinary element in its parent is its own change from this many px; off by less, it still keeps its
  * relation to a neighbour or to the parent's edge (the start the prototype kept).
  */
@@ -576,11 +583,40 @@ export const ASKED_AGAIN_MS = 8000;
 /** The auto login: a login page the agent opened by itself gets this long to draw its form; without one — «failed». */
 export const LOGIN_FORM_MS = 10_000;
 
+/** The replay: a run waits this long for the versions' sign-ins to end — a page to load, its form, both tries — then says so. */
+export const SIGN_IN_MAX_MS = 60_000;
+
+/** The replay: a step's page gets this long to come to rest — its requests answered, the page it leads to drawn — before the next. */
+export const STEP_REST_MAX_MS = 15_000;
+
 /** The replay: a route that reached its last step gets this long for its entry to show up on screen. */
 export const LANDING_MS = 2500;
 
 /** The replay: after the last scenario of a queue the list is recomputed; it gets this long before it is counted. */
 export const QUEUE_SETTLE_MS = 700;
+
+/** The show of a change (compare/showing.ts): the clear part closes in on the place, and the window comes back, in this long. */
+export const SHOW_CLOSE_MS = 450;
+/** The place a show brought to is held this long, once the window has gone out round it. */
+export const SHOW_HOLD_MS = 1300;
+/** A step of the slow show: this long to see the place, and to read what is to be done. */
+export const SHOW_READ_MS = 1300;
+/** Then the mark presses, and the step is taken this much later: the press is seen before the page changes under it. */
+export const SHOW_TAP_MS = 500;
+/** The line under a step names the element, and what is typed in it, no longer than this. */
+export const SHOW_NAME_MAX = 48;
+/** One version has the element: the other gets this long to say it has it too. */
+export const SHOW_SIDE_WAIT_MS = 600;
+/** The place a show brought to is looked for this long: not found, the window does not go out. */
+export const SHOW_PLACE_WAIT_MS = 1500;
+/** The place a way led to, once brought into view: what lies over it (a menu closing, a panel sliding in) gets this long to go. */
+export const SIGHT_LOOK_MS = 1500;
+/** Whether it is seen is waited for no longer: found, brought, looked at. */
+export const SIGHT_WAIT_MS = 4500;
+/** A press of the person in the page during a show: this long to hear what it was before the next step. */
+export const SHOW_REST_MS = 600;
+/** A version at rest, looked through while the step was pointed at: it is asked for the element no longer than this. */
+export const SHOW_LACKING_MS = 300;
 
 /** The replay: the session waits this much longer for a step than an agent may look for its target. */
 export const REPLY_GRACE_MS = 3000;
@@ -672,6 +708,34 @@ export const MAX_KEPT = 50_000;
  * clicks through many states of its home. Past it the oldest go first, the very first never.
  */
 export const HOME_LOOKS_MAX = 32;
+
+/**
+ * How long the window that shows a review getting ready (portal/app/compare/prepare.ts) believes that an agent's explanation
+ * is on the way — from the versions coming up, or from the agent's own start of the review. Nothing tells Twinfork that an
+ * agent gave up, crashed or was never going to explain: past this the window says so and opens the review.
+ */
+export const TELLING_WAIT_MS = 10 * 60_000;
+
+/**
+ * How long an agent's turn is said to be running after the last word of it (src/portal/turns.ts). A turn the person interrupts,
+ * or one an API error ends, ends without a word to Twinfork, and so does a killed session. A turn at work may be silent for
+ * minutes (a long build, a large edit): shorter, and a working agent would be called idle; longer, and a dead one works on.
+ */
+export const AGENT_TURN_QUIET_MS = 15 * 60_000;
+
+/**
+ * How long after the known end of an agent's turn the screen says it stopped. Between two turns in a row — comments wake the
+ * agent, its own background work ends — pass seconds, and the commit of a turn is seen up to some twenty seconds after it:
+ * shorter, and the words would flash at the end of a turn that went well. Longer, and the person waits for nobody.
+ */
+export const AGENT_STOPPED_AFTER_MS = 30_000;
+
+/**
+ * The scenarios' replay command run by an agent (no terminal): how long it gives an open screen to take the run. A screen
+ * takes it once both versions answer, a hidden tab a second later; one that is reloading for a new round needs longer than
+ * `ACK_MS`. No screen by then — none is open.
+ */
+export const AGENT_SCREEN_MS = 10_000;
 
 /** The scenarios' replay command: without an ack this long it tells the person to open the screen. */
 export const ACK_MS = 2_000;

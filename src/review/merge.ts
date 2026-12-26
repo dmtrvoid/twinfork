@@ -1,18 +1,33 @@
-// Merge and Discard of a reviewed branch. Merge happens in the checkout where main is open (we
-// never check anything out ourselves): a no-ff merge without a commit, the review's own files
-// taken back out of the result, then the commit. Every refusal is a sentence for the person with
+// Merge and Discard of a reviewed branch. Merge happens in the checkout where main is open: a no-ff merge
+// without a commit, the review's own files taken back out of the result, then the commit. Main open in no
+// folder is moved by itself (merge-ref.ts): the merge never checks anything out. Every refusal is a sentence for the person with
 // its next step and a code, and every one the state of git can give is known
-// before anything is touched (`mergeRefusal`): a refused merge leaves no trace.
+// before anything is touched (`mergeRefusal`): such a merge leaves no trace.
 import { readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { whereOpen } from "../git/branches.js";
-import { operationIn } from "../git/busy.js";
-import { git, isAncestor, localName, mainRef, mergeConflicts, resolveSha } from "../git/index.js";
+import { busyOn, operationIn } from "../git/busy.js";
+import {
+  GitError,
+  git,
+  gitAtLeast,
+  isAncestor,
+  localName,
+  mainRef,
+  mergeConflicts,
+  resolveSha,
+} from "../git/index.js";
 import { shellQuote } from "../shell.js";
-import { DISCARD_WORD, MERGE_REFUSAL } from "../text/review-words.js";
+import {
+  DISCARD_WORD,
+  FOLDER,
+  MERGE_REFUSAL,
+  type MergeRefusalWords,
+} from "../text/review-words.js";
 import { INTENT_PATH, INTENT_TEMPLATE_V1, isKeeperFile } from "../twinfork-files.js";
 import { COMMIT_ARGS, identityArgs } from "./commit.js";
-import type { DiscardResult, MergeRefusal, MergeResult } from "./types.js";
+import { mergeIntoRef } from "./merge-ref.js";
+import type { DiscardResult, KeptFolder, MergeRefusal, MergeResult, Switched } from "./types.js";
 
 export type { DiscardResult, MergeResult };
 
@@ -23,12 +38,14 @@ type DiscardRefused = Extract<DiscardResult, { ok: false }>;
 export interface MergeOptions {
   message: string;
   /**
-   * Repo paths (files or folders) that must not reach main: the review's own files. Main keeps them
+   * Repo paths (files or folders) that must not reach main: Twinfork's own folder. Main keeps them
    * as it has them; a conflict in them alone is no conflict.
    */
   drop: readonly string[];
   /** The commit to merge — the reviewed one with the final review; the branch's tip by default. */
   rev?: string;
+  /** What a refusal says; by default that nothing changed. */
+  words?: MergeRefusalWords;
 }
 
 export const refuse = (code: MergeRefusal, reason: string, conflicts?: string[]): MergeRefused => ({
@@ -39,6 +56,8 @@ export const refuse = (code: MergeRefusal, reason: string, conflicts?: string[])
 });
 
 const lines = (out: string) => out.split("\n").filter(Boolean);
+/** The same of a `-z` answer. */
+const listed = (out: string) => out.split("\0").filter(Boolean);
 
 const under = (path: string, drop: readonly string[]) =>
   drop.some((d) => path === d || path.startsWith(`${d}/`));
@@ -48,8 +67,9 @@ const under = (path: string, drop: readonly string[]) =>
  * merge's version, a conflict's stages and files the branch added there all go.
  */
 async function keepMain(dir: string, path: string): Promise<void> {
-  const head = lines(await git(dir, ["ls-tree", "-r", "--name-only", "HEAD", "--", path]));
-  const merged = lines(await git(dir, ["ls-files", "--", path]));
+  // `-z`: without it git quotes a name that is not ASCII, and the file would stay in the folder.
+  const head = listed(await git(dir, ["ls-tree", "-r", "-z", "--name-only", "HEAD", "--", path]));
+  const merged = listed(await git(dir, ["ls-files", "-z", "--", path]));
   await git(dir, ["rm", "-r", "-q", "--cached", "--ignore-unmatch", "--", path]);
   if (head.length) await git(dir, ["checkout", "HEAD", "--", path]);
   for (const f of merged) if (!head.includes(f)) rmSync(join(dir, f), { force: true });
@@ -65,12 +85,9 @@ const PATHS_AT_ONCE = 200;
  * (`loose`) and ignored (`ignored`) apart: the next step differs. Asked before anything is touched.
  */
 async function inTheWay(dir: string, rev: string): Promise<{ loose: string[]; ignored: string[] }> {
-  const added = (
-    await git(dir, ["diff", "--name-only", "-z", "--no-renames", "--diff-filter=A", "HEAD", rev])
-  )
-    .split("\0")
-    .filter(Boolean);
-  const listed = (out: string) => out.split("\0").filter(Boolean);
+  const added = listed(
+    await git(dir, ["diff", "--name-only", "-z", "--no-renames", "--diff-filter=A", "HEAD", rev]),
+  );
   const all: string[] = [];
   const ignored: string[] = [];
   for (let i = 0; i < added.length; i += PATHS_AT_ONCE) {
@@ -93,10 +110,13 @@ const isOldTemplate = (dir: string, path: string): boolean => {
 };
 
 /** The refusal for files of the main folder outside git that the merge would overwrite; null — none. */
-function blockedBy(way: { loose: string[]; ignored: string[] }): string | null {
+function blockedBy(
+  way: { loose: string[]; ignored: string[] },
+  words: MergeRefusalWords,
+): string | null {
   const keepers = [...way.loose, ...way.ignored].filter(isKeeperFile);
-  if (keepers.length) return MERGE_REFUSAL.keeperInTheWay(keepers);
-  if (way.ignored.length) return MERGE_REFUSAL.ignoredInTheWay(way.ignored);
+  if (keepers.length) return words.keeperInTheWay(keepers);
+  if (way.ignored.length) return words.ignoredInTheWay(way.ignored);
   return way.loose.length ? blocked(way.loose) : null;
 }
 
@@ -105,12 +125,12 @@ const blocked = (files: string[]): string =>
     ? `${files[0]} in the main folder is not in git and blocks the merge — commit it or remove it`
     : `${files.join(", ")} in the main folder are not in git and block the merge — commit them or remove them`;
 
-/** Where the merge goes: main's name and the folder it is checked out in — or why there is nowhere. */
-type Target = { ok: true; main: string; dir: string; template: string[] } | MergeRefused;
+/** Where the merge goes: main's name and the folder it is checked out in (null — none) — or why there is nowhere. */
+type Target = { ok: true; main: string; dir: string | null; template: string[] } | MergeRefused;
 
 /**
  * Whether `rev` of `branch` can be merged into main now, every refusal of the state of git read before anything is
- * touched: main there and checked out, its checkout not in the middle of an operation (an interrupted merge) and
+ * touched: main there, its checkout (if it has one) not in the middle of an operation (an interrupted merge) and
  * clean, the branch not in main yet, no untracked review file in the way, no conflict (`git merge-tree`, the review's own
  * files left out as the merge leaves them).
  */
@@ -119,36 +139,89 @@ async function target(
   branch: string,
   rev: string,
   drop: readonly string[],
+  words: MergeRefusalWords,
 ): Promise<Target> {
   let main: string;
   try {
     main = await mainRef(root);
   } catch (e) {
-    return refuse("no-main", MERGE_REFUSAL.noMain((e as Error).message));
+    return refuse("no-main", words.noMain((e as Error).message));
   }
   if (main.startsWith("origin/")) {
-    return refuse("no-local-main", MERGE_REFUSAL.noLocalMain(main, localName(main)));
+    return refuse("no-local-main", words.noLocalMain(main, localName(main)));
   }
   const open = await whereOpen(root, main);
-  if (!open) return refuse("main-not-open", MERGE_REFUSAL.mainNotOpen(main, shellQuote(root)));
+  if (!open) return openNowhere(root, main, branch, rev, drop, words);
   const dir = open.path;
   const busy = await operationIn(dir);
-  if (busy) return refuse("main-busy", MERGE_REFUSAL.mainBusy(shellQuote(dir), main, busy));
+  if (busy) return refuse("main-busy", words.mainBusy(shellQuote(dir), main, busy));
   const tracked = await git(dir, ["status", "--porcelain", "--untracked-files=no"]);
   if (tracked) {
-    return refuse("main-dirty", MERGE_REFUSAL.mainDirty(dir, main, tracked.split("\n").length));
+    return refuse("main-dirty", words.mainDirty(dir, main, tracked.split("\n").length));
   }
-  if (await isAncestor(root, rev, main))
-    return refuse("merged", MERGE_REFUSAL.merged(branch, main));
+  if (await isAncestor(root, rev, main)) return refuse("merged", words.merged(branch, main));
   // A template that an older `init` left in main is not a file anyone wrote: it does not stop the merge, the merge takes
   // it away (`mergeBranch`) — the person is not asked to remove what Twinfork itself put there.
   const way = await inTheWay(dir, rev);
   const template = way.loose.filter((f) => isOldTemplate(dir, f));
-  const stuck = blockedBy({ ...way, loose: way.loose.filter((f) => !template.includes(f)) });
+  const stuck = blockedBy({ ...way, loose: way.loose.filter((f) => !template.includes(f)) }, words);
   if (stuck) return refuse("untracked", stuck);
-  const conflict = await conflictRefusal(root, main, rev, drop);
+  const conflict = await conflictRefusal(root, main, rev, drop, words);
   if (conflict) return conflict;
   return { ok: true, main, dir, template };
+}
+
+/**
+ * The same questions with main checked out nowhere: there is no folder to be dirty or in the way. A rebase of main going on
+ * in a folder would put its own result over the merge; git older than 2.38 cannot work a merge out without a checkout.
+ */
+async function openNowhere(
+  root: string,
+  main: string,
+  branch: string,
+  rev: string,
+  drop: readonly string[],
+  words: MergeRefusalWords,
+): Promise<Target> {
+  if (!(await gitAtLeast(2, 38)))
+    return refuse("main-not-open", words.mainNotOpen(main, shellQuote(root)));
+  const busy = await busyOn(root, main);
+  if (busy) return refuse("main-busy", words.mainBusy(shellQuote(busy.path), main, busy.operation));
+  if (await isAncestor(root, rev, main)) return refuse("merged", words.merged(branch, main));
+  const conflict = await conflictRefusal(root, main, rev, drop, words);
+  return conflict ?? { ok: true, main, dir: null, template: [] };
+}
+
+/**
+ * The project's folder a merge leaves on its branch, main being open nowhere; null — main is open in a folder (the merge goes
+ * there), or there is no local main. `branch` — null: the folder is on no branch.
+ */
+export async function folderKept(root: string): Promise<KeptFolder | null> {
+  const main = await mainRef(root).catch(() => null);
+  if (!main || main.startsWith("origin/") || (await whereOpen(root, main))) return null;
+  const head = await git(root, ["symbolic-ref", "-q", "HEAD"]).catch(() => "");
+  return { main, path: root, branch: head.replace(/^refs\/heads\//, "") || null };
+}
+
+/**
+ * The project's folder goes to main — the person's own press after the merge, never a part of it. Git's own rules hold: a file
+ * edited here that main has otherwise stops it, and so does an ignored one main would overwrite. The project stays set up:
+ * its config is out of git (`untrackLocalFiles`, asked before the merge), and a switch does not touch it.
+ */
+export async function switchToMain(root: string): Promise<Switched> {
+  const main = await mainRef(root);
+  try {
+    await git(root, ["switch", "-q", "--no-guess", "--no-overwrite-ignore", main]);
+  } catch (e) {
+    // The project's `post-checkout` hook may fail after the folder has gone over: where it stands is the answer.
+    const head = await git(root, ["symbolic-ref", "-q", "HEAD"]).catch(() => "");
+    if (head !== `refs/heads/${main}`) {
+      const said = e instanceof GitError ? e.stderr : "";
+      const why = (said || (e as Error).message).trim().replace(/^(error|fatal): /, "");
+      return { ok: false, reason: FOLDER.notSwitched(why) };
+    }
+  }
+  return { ok: true, main };
 }
 
 /**
@@ -161,7 +234,7 @@ export async function mergeRefusal(
   drop: readonly string[],
   rev = branch,
 ): Promise<MergeRefused | null> {
-  const t = await target(root, branch, rev, drop);
+  const t = await target(root, branch, rev, drop, MERGE_REFUSAL);
   return t.ok ? null : t;
 }
 
@@ -171,9 +244,11 @@ export async function mergeBranch(
   opts: MergeOptions,
 ): Promise<MergeResult> {
   const rev = opts.rev ?? branch;
-  const t = await target(root, branch, rev, opts.drop);
+  const words = opts.words ?? MERGE_REFUSAL;
+  const t = await target(root, branch, rev, opts.drop, words);
   if (!t.ok) return t;
   const { main, dir, template } = t;
+  if (dir === null) return mergeOpenNowhere(root, main, rev, opts, words);
   for (const f of template) rmSync(join(dir, f), { force: true });
 
   try {
@@ -188,8 +263,8 @@ export async function mergeBranch(
     if (!conflicts.length || code.length) {
       await git(dir, ["merge", "--abort"]).catch(() => undefined);
       return code.length
-        ? refuse("conflict", MERGE_REFUSAL.conflict(code.length, main), code)
-        : refuse("failed", MERGE_REFUSAL.failed((e as Error).message));
+        ? refuse("conflict", words.conflict(code.length, main), code)
+        : refuse("failed", words.failed((e as Error).message));
     }
   }
 
@@ -200,7 +275,26 @@ export async function mergeBranch(
     return { ok: true, sha: await git(dir, ["rev-parse", "HEAD"]) };
   } catch (e) {
     await git(dir, ["merge", "--abort"]).catch(() => undefined);
-    return refuse("failed", MERGE_REFUSAL.commitFailed((e as Error).message));
+    return refuse("failed", words.commitFailed((e as Error).message));
+  }
+}
+
+async function mergeOpenNowhere(
+  root: string,
+  main: string,
+  rev: string,
+  { message, drop }: MergeOptions,
+  words: MergeRefusalWords,
+): Promise<MergeResult> {
+  // Read first: a failure to say where the folder stands must not follow a merge that is done.
+  const stays = await folderKept(root);
+  try {
+    const r = await mergeIntoRef(root, main, rev, message, drop, (p) => under(p, drop));
+    return "sha" in r
+      ? { ok: true, sha: r.sha, ...(stays ? { stays } : {}) }
+      : refuse("conflict", words.conflict(r.conflicts.length, main), r.conflicts);
+  } catch (e) {
+    return refuse("failed", words.failed((e as Error).message));
   }
 }
 
@@ -214,10 +308,11 @@ export async function conflictRefusal(
   main: string,
   rev: string,
   drop: readonly string[],
+  words = MERGE_REFUSAL,
 ): Promise<MergeRefused | null> {
   const conflicts = await wouldConflict(root, main, rev, drop).catch(() => []);
   return conflicts.length
-    ? refuse("conflict", MERGE_REFUSAL.conflict(conflicts.length, localName(main)), conflicts)
+    ? refuse("conflict", words.conflict(conflicts.length, localName(main)), conflicts)
     : null;
 }
 
@@ -287,9 +382,4 @@ export async function deleteBranch(root: string, branch: string): Promise<Discar
 /** Put a branch `deleteBranch` took back at its commit — what a Discard that could not finish does. */
 export async function restoreBranch(root: string, branch: string, sha: string): Promise<void> {
   await git(root, ["branch", branch, sha]);
-}
-
-/** Delete the branch. Never one open in a folder (an agent's worktree, the main one), never main. */
-export async function discardBranch(root: string, branch: string): Promise<DiscardResult> {
-  return (await discardRefusal(root, branch)) ?? deleteBranch(root, branch);
 }

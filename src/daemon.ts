@@ -489,6 +489,17 @@ export const keeperOrigin = (daemon: DaemonInfo) => `http://localhost:${daemon.p
 export const keeperOf = (daemon: DaemonInfo): KeeperClient =>
   createKeeperClient({ origin: keeperOrigin(daemon), token: daemon.token });
 
+/** How long a word to the keeper is waited for by those the word is not the point of: the agent's command, its hooks. */
+const WORD_MS = 2_000;
+
+/** The same, for a word that may go unheard: a keeper that does not answer holds nobody. */
+export const keeperToTell = (daemon: DaemonInfo): KeeperClient =>
+  createKeeperClient({
+    origin: keeperOrigin(daemon),
+    token: daemon.token,
+    fetch: (url, init) => fetch(url, { ...init, signal: AbortSignal.timeout(WORD_MS) }),
+  });
+
 /** Why no keeper was started: the replaced one is still there. */
 const stuckKeeper = (mainRoot: string, pid: number) =>
   [

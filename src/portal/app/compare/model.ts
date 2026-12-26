@@ -6,30 +6,54 @@ import { useSyncExternalStore } from "react";
 import type { WakeState } from "../../../adapters/types.js";
 import type { BaseTestsReply, TestsMode } from "../../../basetests/types.js";
 import type { BranchMap } from "../../../branchmap/types.js";
+import type { Anchor } from "../../../compare/anchor.js";
 import {
   type Answering,
   NOT_ANSWERING,
   neitherAnswers,
   type Unavailable,
 } from "../../../compare/answering.js";
+import type { ChangesTold } from "../../../compare/change-numbers.js";
 import type { PointedGroup } from "../../../compare/highlight.js";
+import type { PartsAsked } from "../../../compare/parts-here.js";
 import type { DecisionKey } from "../../../compare/protocol.js";
 import type { PlayItem } from "../../../compare/replay.js";
 import { wordsGoTo } from "../../../compare/rows.js";
 import { initialSessionState, type SessionState } from "../../../compare/session.js";
 import type { Step } from "../../../compare/steps.js";
+import type { UncoverAsk } from "../../../compare/uncover.js";
 import type { PairView, WaitingService } from "../../../compare/view.js";
 import type { NoisyField, NoisyFields } from "../../../data/types.js";
 import type { PressStep } from "../../../places/press.js";
 import type { PlacesReply } from "../../../places/types.js";
 import type { DocumentAnswer } from "../../../proxy/types.js";
+import type { ReasonFile } from "../../../review/change-code.js";
 import type { CodeFile } from "../../../review/code.js";
 import { verdictOf } from "../../../review/thread.js";
-import type { DiscardResult, EffectAddress, MergeResult, SayInput } from "../../../review/types.js";
+import type {
+  DiscardResult,
+  EffectAddress,
+  KeptFolder,
+  MergeAsk,
+  MergeResult,
+  SayInput,
+  Switched,
+  UncommittedWork,
+} from "../../../review/types.js";
 import type { RoundKind } from "../../../round/slice.js";
 import type { BranchCommits, DbPoint, Pair, Returned, Side } from "../../../types.js";
 import type { AgentHere, ReviewState, StartResult } from "../../keeper";
 import { createStore } from "../store";
+import { clearRefusal, endsRefusal, itemLeft } from "./review/refusal";
+
+/** The open change whose code stands under the site. */
+export interface ChangeCodeOf {
+  /** The reason's key. */
+  id: string;
+  files: readonly ReasonFile[];
+  /** What of it to keep in sight above the strip; null — it is not on screen, or is on its way there. */
+  place: Anchor | null;
+}
 
 /** The session's state (src/compare/session.ts) plus what only the screen knows. */
 export type CompareState = SessionState & {
@@ -96,9 +120,9 @@ export type CompareState = SessionState & {
   /** It was removed by «Discard branch»: the branch is deleted, there is nothing to start again. */
   discarded: boolean;
   /**
-   * A or C was pressed in a site's frame: the panel points at `item`'s «✓ Accept» / «✎ Comment» — a dashed outline, no
-   * focus (the page never moves the focus to a decision
-   * button). The decision is the person's click, or a key the portal hears itself. Gone with a decision, another item,
+   * A or C was pressed in a site's frame: the screen points at the «✓ Accept» / «✎ Comment» of what they are of — `item`, the
+   * selected item's uid, or on a branch told as reasons the key of its open change or part — a dashed outline, no focus (the page never moves the focus to a decision
+   * button). The decision is the person's click, or a key the portal hears itself. Gone with a decision, another item or change,
    * the composer opening, or after `POINT_MS`; `n` counts the requests (the timer of an older one clears nothing).
    */
   decisionPoint: { kind: DecisionKey; item: string; n: number } | null;
@@ -122,6 +146,13 @@ export type CompareState = SessionState & {
    * clears the selection and the lens, selecting an item or opening a lens closes it (`simpleStore`'s `set`).
    */
   openFile: string | null;
+  /**
+   * A branch told as reasons: the open change, its code in the strip under the site (ChangeCode.tsx); null — closed. A
+   * subject of the screen like `openFile`, by the same rule.
+   */
+  changeCode: ChangeCodeOf | null;
+  /** How many times the agent's reasons changed with the pair where it is: the panel reads them again by it. */
+  reasonsRev: number;
   /** The files whose lines were opened in the strip, each in the round it was opened in (`fileOpened`). */
   openedFiles: readonly string[];
   /**
@@ -249,12 +280,16 @@ export interface CompareActions {
   toggleHighlight(): void;
   /** Select an item (null — none); an edit not on screen is gone to. `back` — a step back along the way (K). */
   select(id: string | null, back?: boolean): void;
+  /** Select what a show has brought to: it is not lit on the page again (session.selectShown). */
+  selectShown(id: string): void;
   /** Select a task (null — none); the entry selection goes (SessionState.selection). */
   selectTask(uid: string | null): void;
   next(): void;
   prev(): void;
   setPanelOpen(open: boolean): void;
   openLens(id: string | null): void;
+  /** The lens shows what the chosen edit made of its element (`state.part`), or the whole element. */
+  setLensPart(on: boolean): void;
   /** The lens of a group (its key; null — close the lens), shown by its kind (`compare/group-lens.ts`). */
   openGroupLens(key: string | null): void;
   /** The member of the group in the lens shown large. */
@@ -297,6 +332,21 @@ export interface CompareActions {
   /** Scenarios one after another; verdicts and the summary come in state.scenarios. */
   /** `auto` — the screen starts them by itself (the agent's scenarios on opening), not the person. */
   playScenarios(items: PlayItem[], mode: "all" | "step", auto?: boolean): void;
+  /** The window goes out round the place a show brought to, in each version that has it, and comes back (compare/showing.ts). */
+  showPlace(place: Anchor): void;
+  /** What is inside the open change of a branch told as reasons, to be found on the site (compare/parts-here.ts); null — none. */
+  placeParts(asked: PartsAsked | null): void;
+  /**
+   * The changes of a branch told as reasons (null — it is not), and which of them is open: the numbers on the site are theirs, and
+   * the open one stands out there.
+   */
+  tellChanges(told: ChangesTold | null): void;
+  /** The person is on one of them (null — on none): shown on the site, or — `lens` — in the lens. */
+  choosePart(part: number | null, lens?: boolean): void;
+  /** «Skip» of the slow show: the rest plays at once. */
+  skipShow(): void;
+  /** The person did something of their own during a show: the window is back at once. */
+  liftShow(): void;
   /** Step mode: the next step, or the rest without pausing. */
   nextStep(rest?: boolean): void;
   /** Step mode: play on through the run's step `target` (0 is the start page), pause after it. */
@@ -305,15 +355,17 @@ export interface CompareActions {
   stopRecording(): RecordedScenario | null;
   /** A verdict or a remark on a review item. */
   say(item: string, input: SayInput): Promise<void>;
+  /** A change of a branch told as reasons accepted by its keys and its parts', or that taken back; `unseen` — accepted without seeing it. */
+  acceptChanges(keys: readonly string[], on: boolean, unseen?: boolean): Promise<void>;
   /** «Start over»: every accept and comment of the person is taken back (the keeper clears them, the screen follows its event). */
   startOver(): Promise<void>;
   /** «Accept»: accept the item, then select the next one nobody has looked at (nextUnseen). */
   accept(item: string): Promise<void>;
   /**
    * «Send back to agent»: commits feedback.md and the rest into the branch; `updateFromMain` — it
-   * also asks the agent to take main in.
+   * also asks the agent to take main in, `commit` — to commit the reviewed work.
    */
-  returnWork(opts?: { updateFromMain?: boolean }): Promise<Returned>;
+  returnWork(opts?: { updateFromMain?: boolean; commit?: boolean }): Promise<Returned>;
   /** Who would pick up «Send back to agent»: an agent session that listens, or nobody. */
   wakeState(): Promise<WakeState>;
   /** «↩ Chat»: a session of the branch has a chat to go back to. */
@@ -322,8 +374,16 @@ export interface CompareActions {
   openChat(): Promise<void>;
   /** The edit of these files from git — the panel of code of «Refactoring». */
   codeOf(paths: readonly string[]): Promise<CodeFile[]>;
-  /** `checked` — the files of `Readiness.unproven` the person ticked «I checked these N myself» for. */
-  merge(force: boolean, checked?: readonly string[]): Promise<MergeResult>;
+  /** `how.seen` — by default the commit the screen stood on as the dialog opened. */
+  merge(force: boolean, how?: MergeAsk): Promise<MergeResult>;
+  /** The reviewed work that is not committed; null — nothing of it is left out. */
+  uncommittedWork(): Promise<UncommittedWork | null>;
+  /** «Commit it myself»: that work (`of` — the snapshot the dialog named) as one commit of the branch. */
+  commitWork(of: string, message: string): Promise<{ sha: string }>;
+  /** The project's folder a merge would leave on its branch (main open nowhere); null — main is open in a folder. */
+  folderKept(): Promise<KeptFolder | null>;
+  /** That folder goes to main: the button of «Merged into main». */
+  switchToMain(): Promise<Switched>;
   discard(): Promise<DiscardResult>;
   /** Open an address in both versions (the branch map's «Open»). */
   open(path: string): void;
@@ -349,10 +409,11 @@ export interface CompareActions {
   /** The box has answered request `n` (state.composer): the request is gone; a newer one stays. */
   takeComposer(n: number): void;
   /**
-   * A or C pressed in a site's frame: point at the selected item's «Accept» (also «Undo accept») / «Comment» — an
-   * outline, no focus, nothing opened (state.decisionPoint); null — the pointer gone. Decides nothing.
+   * A or C pressed in a site's frame: point at the «Accept» / «Comment» of what is decided now, the selected item or the open
+   * change — an outline, no focus, nothing opened (state.decisionPoint); null — the pointer gone. Decides nothing. `item` — the
+   * selected item's own mark was pressed: at that item's button, whatever is decided by the keys.
    */
-  pointDecision(kind: DecisionKey | null): void;
+  pointDecision(kind: DecisionKey | null, item?: string): void;
   /** Load again what failed to load (state.failed). */
   reload(): void;
   /** «Run again» on the tests of base's line of state: the keeper runs them anew on the pair's commits. */
@@ -370,6 +431,10 @@ export interface CompareActions {
    * the selection and the lens are let go.
    */
   openFile(path: string | null): void;
+  /** The code of the open change in the strip under the site, or of another one once it opens; null — closed. */
+  openCode(of: ChangeCodeOf | null): void;
+  /** The strip stands over the lower part of the sites: the place each page is to keep in sight above it; null — it is gone. */
+  uncover(ask: UncoverAsk | null): void;
   /** «Reload»: both frames anew on the page the screen is on. */
   reloadFrames(): void;
   /** The versions diverged (state.diverged): «Align: click in …» on — the person's next click in the idle one is theirs alone. */
@@ -426,21 +491,35 @@ export interface CompareStore {
 /** How long the panel points at a decision button after the site's A or C. */
 export const POINT_MS = 4000;
 
+/** What a decision key is of: its uid or key, and whether it is accepted. */
+export interface Decided {
+  id: string;
+  accepted: boolean;
+}
+
+/** The selected item, as a decision key is of it. */
+function selectedItem(state: Pick<CompareState, "selection" | "review">): Decided | null {
+  const id = state.selection?.uid;
+  if (!id) return null;
+  const it = state.review?.review.items.find((i) => i.id === id);
+  return { id, accepted: !!it && verdictOf(it) === "accepted" };
+}
+
 /**
- * The state patch of `pointDecision`: the pointer at the selected item's button, or none — no item selected, null, or A on
- * an item already accepted (its button is «Undo accept»: a page's A never points at taking an accept back), or the comparison paused.
+ * The state patch of `pointDecision`: the pointer at the button of `of` — the open change of a branch told as reasons (null — it
+ * has none to decide), else the selected item —, or none: nothing is to decide, null, or A on
+ * what is already accepted (its button is «Undo accept»: a page's A never points at taking an accept back), or the comparison paused.
  */
 export function pointAt(
   state: Pick<CompareState, "decisionPoint" | "selection" | "review" | "pair" | "unavailable">,
   kind: DecisionKey | null,
+  of: Decided | null = selectedItem(state),
 ): Pick<CompareState, "decisionPoint"> {
-  const item = state.selection?.uid;
-  if (!kind || !item) return { decisionPoint: null };
+  if (!kind || !of) return { decisionPoint: null };
   // A page's A points at nothing while neither version answers — «Accept» is off.
   if (kind === "accept" && !canAccept(state)) return { decisionPoint: null };
-  const it = state.review?.review.items.find((i) => i.id === item);
-  if (kind === "accept" && it && verdictOf(it) === "accepted") return { decisionPoint: null };
-  return { decisionPoint: { kind, item, n: (state.decisionPoint?.n ?? 0) + 1 } };
+  if (kind === "accept" && of.accepted) return { decisionPoint: null };
+  return { decisionPoint: { kind, item: of.id, n: (state.decisionPoint?.n ?? 0) + 1 } };
 }
 
 export function initialState(): CompareState {
@@ -470,6 +549,8 @@ export function initialState(): CompareState {
     testCard: null,
     dataBand: null,
     openFile: null,
+    changeCode: null,
+    reasonsRev: 0,
     openedFiles: [],
     places: null,
     agent: null,
@@ -477,19 +558,19 @@ export function initialState(): CompareState {
 }
 
 /**
- * One subject at a time: what a patch of the state does to the open file (`state.openFile`) besides what it says.
- * An item selected, a lens opened, the panel of code, the band «Data» or card B opened — each takes the screen's place from
- * the file; a patch that names `openFile` itself decides it. Opening a file lets the others go (selection and lens by the
- * `openFile` action, which asks the session).
+ * One subject at a time: what a patch of the state does to the lines open under the site — a file's (`openFile`) or a change's
+ * (`changeCode`) — besides what it says. An item selected, a lens opened, the band «Data» or card B opened — each takes the
+ * screen's place from them; a patch that names one of the two itself decides it. Opening one lets the others go (selection and
+ * lens by the actions `openFile` and `openCode`, which ask the session).
  */
 function oneSubject(
-  prev: Pick<CompareState, "openFile" | "selection" | "lensSubject">,
+  prev: Pick<CompareState, "openFile" | "changeCode" | "selection" | "lensSubject">,
   patch: Partial<CompareState>,
 ): Partial<CompareState> {
-  if (prev.openFile === null || "openFile" in patch) {
-    if (!patch.openFile) return patch;
-    return { dataBand: null, testCard: null, ...patch };
-  }
+  if (patch.openFile) return { dataBand: null, testCard: null, changeCode: null, ...patch };
+  if (patch.changeCode) return { dataBand: null, testCard: null, openFile: null, ...patch };
+  if (!(prev.openFile || prev.changeCode) || "openFile" in patch || "changeCode" in patch)
+    return patch;
   const was = prev.selection;
   const sel = patch.selection;
   const lens = patch.lensSubject;
@@ -498,7 +579,34 @@ function oneSubject(
     (!!lens && JSON.stringify(lens) !== JSON.stringify(prev.lensSubject)) ||
     !!patch.dataBand ||
     !!patch.testCard;
-  return taken ? { ...patch, openFile: null } : patch;
+  return taken ? { ...patch, openFile: null, changeCode: null } : patch;
+}
+
+const lensGone = (
+  get: () => CompareState,
+  a: Pick<CompareActions, "openLens" | "openGroupLens">,
+) => {
+  if (!get().lensSubject) return;
+  a.openLens(null);
+  a.openGroupLens(null);
+};
+
+/** `openCode` over a store: the lens and whatever is selected are let go, as by `openFile`. */
+export function openCodeAction(
+  set: (patch: Partial<CompareState>) => void,
+  get: () => CompareState,
+  actions: () => Pick<CompareActions, "select" | "selectTask" | "openLens" | "openGroupLens">,
+): CompareActions["openCode"] {
+  return (of) => {
+    if (of) {
+      const a = actions();
+      lensGone(get, a);
+      const { selection } = get();
+      if (selection?.kind === "task") a.selectTask(null);
+      else if (selection) a.select(null);
+    }
+    set({ changeCode: of });
+  };
 }
 
 /**
@@ -514,10 +622,7 @@ export function openFileAction(
   return (path) => {
     if (path === null) return set({ openFile: null });
     const a = actions();
-    if (get().lensSubject) {
-      a.openLens(null);
-      a.openGroupLens(null);
-    }
+    lensGone(get, a);
     const { selection, review } = get();
     const of = review?.review.items.find((i) => i.id === selection?.uid)?.subject;
     const own = of?.kind === "edit" && of.parts.some((p) => p.file === path);
@@ -537,15 +642,33 @@ export function simpleStore(
   init: CompareState,
   make: (set: (patch: Partial<CompareState>) => void, get: () => CompareState) => CompareActions,
 ): CompareStore & { set(patch: Partial<CompareState>): void } {
+  // The screen of another review starts with no line of the last one's.
+  clearRefusal();
   const store = createStore(init);
-  const set = (patch: Partial<CompareState>) => store.set(oneSubject(store.get(), patch));
+  const set = (patch: Partial<CompareState>) => {
+    const item = store.get().selection?.uid;
+    store.set(oneSubject(store.get(), patch));
+    // The person went on to another item: what was refused was about the last one.
+    if (store.get().selection?.uid !== item) itemLeft();
+  };
   return {
     get: store.get,
     subscribe: store.subscribe,
     set,
-    actions: make(set, store.get),
+    actions: endingRefusals(make(set, store.get)),
   };
 }
+
+/**
+ * The three ways a decision is written — by a button, a key, a row of the lens, «Earlier» or the composer: one the
+ * review takes ends the line of an earlier refusal, whatever entry made either (review/refusal.ts).
+ */
+const endingRefusals = (actions: CompareActions): CompareActions => ({
+  ...actions,
+  say: endsRefusal(actions.say),
+  accept: endsRefusal(actions.accept),
+  acceptChanges: endsRefusal(actions.acceptChanges),
+});
 
 /**
  * A store whose module comes later (the fixtures, a separate chunk): until it has, the screen is

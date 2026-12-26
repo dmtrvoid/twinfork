@@ -4,10 +4,15 @@
 // and the daemon is one process per repository.
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
+import type { ByCode } from "../compare/look-entry.js";
+import type { PlayItem } from "../compare/replay.js";
 import { REPLAY_HUB_POLL_MS, RUN_TTL_MS } from "../text/rules.js";
 import type { ReplayResult, ReplayState, ReplayView } from "./replay-types.js";
 
 /** The screen's verdict, as the route validates it. */
+/** An element as the page names it, and what the list calls it (`ByCode`): the screen's own word, printed for the agent. */
+const ByCodeSchema: z.ZodType<ByCode> = z.looseObject({ entry: z.string(), label: z.string() });
+
 export const ResultSchema: z.ZodType<ReplayResult> = z.object({
   results: z.array(
     z.object({
@@ -19,6 +24,17 @@ export const ResultSchema: z.ZodType<ReplayResult> = z.object({
       ms: z.number().min(0),
       cancelled: z.literal(true).optional(),
       reached: z.object({ at: z.number().int().min(0), detail: z.string() }).optional(),
+      byCode: ByCodeSchema.optional(),
+      looks: z
+        .array(
+          z.object({
+            name: z.string(),
+            found: z.boolean(),
+            hidden: z.literal(true).optional(),
+            byCode: ByCodeSchema.optional(),
+          }),
+        )
+        .optional(),
     }),
   ),
   entries: z.object({ total: z.number().int().min(0), added: z.number().int().min(0) }),
@@ -31,6 +47,10 @@ interface Replay {
   startedAt: number;
   result?: ReplayResult;
   waiters: Set<() => void>;
+  /** What to play when the CLI brought it (the reasons' scenarios); absent — the pair's scenario files. */
+  items?: PlayItem[];
+  /** Whether it is still to be played, asked as a screen comes for it; absent — always. */
+  wanted?: () => boolean;
 }
 
 export interface ReplayHubOptions {
@@ -58,8 +78,11 @@ export class ReplayHub {
     this.newId = opts.newId ?? (() => randomUUID().slice(0, 8));
   }
 
-  /** A run of the pair `hash`, waiting for a screen to take it. */
-  create(hash: string): ReplayView {
+  /**
+   * A run of the pair `hash`, waiting for a screen to take it — for minutes, and by then it may be wanted no more: `wanted` is
+   * asked as a screen comes, and a run nobody wants is gone.
+   */
+  create(hash: string, items?: PlayItem[], wanted?: () => boolean): ReplayView {
     this.forget();
     const run: Replay = {
       id: this.newId(),
@@ -67,6 +90,8 @@ export class ReplayHub {
       state: "waiting-screen",
       startedAt: this.now(),
       waiters: new Set(),
+      ...(items?.length ? { items } : {}),
+      ...(wanted ? { wanted } : {}),
     };
     this.runs.set(run.id, run);
     return viewOf(run);
@@ -76,7 +101,7 @@ export class ReplayHub {
   pending(hash: string): { id: string } | null {
     this.forget();
     const waiting = [...this.runs.values()]
-      .filter((r) => r.hash === hash && r.state === "waiting-screen")
+      .filter((r) => r.hash === hash && r.state === "waiting-screen" && this.stillWanted(r))
       .sort((a, b) => b.startedAt - a.startedAt)[0];
     return waiting ? { id: waiting.id } : null;
   }
@@ -91,9 +116,22 @@ export class ReplayHub {
   ack(hash: string, id: string): boolean | undefined {
     const run = this.find(hash, id);
     if (!run) return undefined;
-    const accepted = run.state === "waiting-screen";
+    const accepted = run.state === "waiting-screen" && this.stillWanted(run);
     if (accepted) this.settle(run, "running");
     return accepted;
+  }
+
+  /** The command gave up before any screen took the run: it is gone. False — a screen has it, or it is unknown. */
+  cancel(hash: string, id: string): boolean {
+    const run = this.find(hash, id);
+    if (run?.state !== "waiting-screen") return false;
+    this.drop(run);
+    return true;
+  }
+
+  /** What the run plays: the items the CLI brought, or undefined — the pair's scenario files. */
+  items(hash: string, id: string): PlayItem[] | undefined {
+    return this.find(hash, id)?.items;
   }
 
   /** The screen's verdict: the run is done. False for an unknown run. */
@@ -132,6 +170,17 @@ export class ReplayHub {
     this.forget();
     const run = this.runs.get(id);
     return run && run.hash === hash ? run : undefined;
+  }
+
+  private stillWanted(run: Replay): boolean {
+    if (run.wanted?.() ?? true) return true;
+    this.drop(run);
+    return false;
+  }
+
+  private drop(run: Replay) {
+    this.runs.delete(run.id);
+    for (const done of [...run.waiters]) done();
   }
 
   private forget() {

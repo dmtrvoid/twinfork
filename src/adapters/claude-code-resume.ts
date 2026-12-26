@@ -24,7 +24,7 @@ interface SessionNote {
   heardAt: number;
 }
 
-function noteOf(file: string): SessionNote | null {
+export function noteOf(file: string): SessionNote | null {
   try {
     const raw: unknown = JSON.parse(readFileSync(file, "utf8"));
     if (typeof raw !== "object" || raw === null) return null;

@@ -8,11 +8,11 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import type { DataEntry } from "../../../../compare/list.js";
 import { BLIND_ACCEPT_NOTE } from "../../../../review/by-eye.js";
+import { isQuestion } from "../../../../review/notes.js";
 import { describeSubject, GONE } from "../../../../review/subject.js";
 import {
   type Fix,
   fixOf,
-  isQuestion,
   isTaskWords,
   objectionAt,
   sameEffect,
@@ -37,7 +37,7 @@ export const talks = (item: ReviewItem | undefined): boolean =>
   !!item && shown(item).some((m) => m.type === "remark");
 
 /** A word of the person or of the agent: its head in small type, a rule on the left. */
-function Said({ agent, head, text }: { agent?: boolean; head: string; text: string }) {
+export function Said({ agent, head, text }: { agent?: boolean; head: string; text: string }) {
   return (
     <div className={cn("border-l-2 pl-2", agent ? "border-agent" : "border-border")}>
       <div className={cn("text-meta", agent ? "text-agent-ink" : "text-muted-foreground")}>

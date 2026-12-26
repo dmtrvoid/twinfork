@@ -157,7 +157,8 @@ function usePlayed() {
   const item = Q.last?.item;
   // «Open» (the branch map, the review opening on its first item) plays a jump to an address
   // with no steps of its own: that is not a scenario, nothing to show.
-  if (!run || !item || name !== item.name || item.steps.length === 0) return null;
+  // Nor is the way to a change of a branch told as reasons: it is shown on the site itself (ShowGlass.tsx).
+  if (!run || !item || name !== item.name || item.steps.length === 0 || item.show) return null;
   return { item, login: Q.last?.login ?? false, run, Q };
 }
 
@@ -172,7 +173,10 @@ export function Player({ at }: { at: PlayerSide }) {
   const status = played?.run.status;
   const key = played ? `${played.item.name}|${played.Q.summary?.id ?? "-"}|${played.Q.index}` : "";
   const live = status?.state === "running";
-  const verdict = played?.Q.verdicts[played.item.name];
+  // Of an agent's trial the screen keeps no verdict: what came of it is in the run's own summary.
+  const verdict = played?.item.trial
+    ? played.Q.summary?.results.find((r) => r.name === played.item.name)
+    : played?.Q.verdicts[played.item.name];
   const passed = !live && status?.state === "done" && verdict?.ok !== false;
   useEffect(() => {
     if (!passed) return;

@@ -1,6 +1,6 @@
 // The canvas's toolbar, 34 px: the version pill («Before · base / After · branch»; in
 // Side by side — «Leader», an indicator), the mode icons (Overlay, Side by side, Stacked), mirroring, the address (the app, the path, the page's
-// state, ↻ «Reload both» before it), the site's window (the device button), the zoom «− N % + · Fit», Highlights, Reset DBs, Record, the login, «⋯» (the lens that opens by itself,
+// state, ↻ «Reload both» before it), the site's window (the device button), the zoom «− N % + · Fit», Highlights, Reset DBs, Play, Record, the login, «⋯» (the lens that opens by itself,
 // «About environments») and the fold chevron (T). The words that the frames leave to the icons are their names and hints. Folded (T), the toolbar leaves
 // the floating pill (`FloatingBar`): the versions, the path, «0/5» and the chevron. «Shortcuts ?» and the theme are at
 // the sidebar's foot (shell/Sidebar.tsx), «Environment status» in the decision's «⋯» of the review panel; the narrow
@@ -59,6 +59,7 @@ import { NothingChangedTag } from "./NothingChanged";
 import { FixTurnTag } from "./panel/FixTurn";
 import { ResetDbsButton, useHasDbs } from "./ResetDbs";
 import { useCount, useReviewView } from "./review/state";
+import { PlayButton } from "./scenarios/PlayButton";
 import { RecordButton } from "./scenarios/RecordButton";
 import { splitAxis, useSplitAxis } from "./split-axis";
 import { useViewLayout, useViewZoom, viewZoom } from "./view-zoom";
@@ -445,10 +446,16 @@ export function FloatingBar() {
   );
 }
 
+/** «Play» and «Record» side by side, of one look. */
+const SCENARIO_TOOL = "h-5.5 rounded-md border-0 bg-transparent shadow-none";
+
 export function Toolbar() {
   const { state, actions } = useCompare();
   const { view, diff } = state;
-  const chip = state.status === "ready" ? SPECIAL_CHIP[diff.state] : undefined;
+  // A screen only the branch has, at an address base has too: nothing of base's is rewritten there.
+  const fresh = diff.state === "rewritten" && state.lone === "branch";
+  const chip =
+    state.status !== "ready" ? undefined : fresh ? "new screen" : SPECIAL_CHIP[diff.state];
   // The databases' reset and the choice of an app stand here too: «Highlights» leaves its word to the address.
   const hasDbs = useHasDbs();
   const crowded = hasDbs || (view?.apps.length ?? 0) > 1;
@@ -481,7 +488,8 @@ export function Toolbar() {
       <ZoomControl />
       <HighlightSwitch on={state.highlight} toggle={() => actions.toggleHighlight()} />
       <ResetDbsButton />
-      <RecordButton word className="h-5.5 rounded-md border-0 bg-transparent shadow-none" />
+      <PlayButton className={SCENARIO_TOOL} />
+      <RecordButton word className={SCENARIO_TOOL} />
       <LoginMenu />
       <MoreTools view={view} />
       <FoldToggle of="toolbar" />

@@ -204,6 +204,13 @@ export interface SnapNode {
   role?: string;
   /** Accessible-ish name: aria-label, label[for], placeholder, alt, title, own text. */
   label?: string;
+  /**
+   * The accessible name of an element with a role that is no control and no picture (a dialog, a region, a list): what `label` does
+   * not hold and `text` does not say; or an element's words as the code writes them, where the stylesheet draws them in another
+   * case («Comments» drawn «COMMENTS»). Only an anchor written by hand is looked for by it (`AnchorIndex.resolve`); the
+   * comparison does not read it.
+   */
+  called?: string;
   /** Normalized text: own text for leaves, whole text for atomic elements (button, a, h1…). */
   text: string;
   /** Key attributes only: href, src, type, placeholder, aria-label, alt, title, disabled… */
@@ -361,7 +368,7 @@ export interface Snapshot {
   loading?: true;
   /**
    * Taken while a data request of this document (fetch, XHR) had no
-   * answer yet — the page may be drawn without its data (an API that does not answer), and a page
+   * answer yet, or a script the page added had not come (the code of the page it goes to) — the page may be drawn without its data (an API that does not answer), and a page
    * equal in both versions then says nothing about the items: the list waits for the next snapshot.
    */
   unanswered?: true;
@@ -399,9 +406,9 @@ export const onlySide = (kind: ItemKind): Side | null =>
 /** How the agent draws one element. */
 /**
  * `fill` — an element inside a reworked one that only this version has, filled with its kind's colour
- * (no words over it); `ghost` — where the element stood in the other version (`Mark.ghost`), a dashed frame.
+ * (no words over it); `bare` — no frame: the element has only its number, a part of it is framed; `ghost` — where the element stood in the other version (`Mark.ghost`), a dashed frame.
  */
-export type MarkStyle = "glow" | "tint" | "outline" | "dot" | "fill" | "ghost";
+export type MarkStyle = "glow" | "tint" | "outline" | "dot" | "fill" | "bare" | "ghost";
 
 export interface Mark {
   i: number;
@@ -426,7 +433,13 @@ export interface Mark {
    * `ghost`: where the element stood in the other version — its box relative to the box of `at` (a
    * node of this version that both versions have) — and what moved («→ 30 px · ↔ 46 → 40 px»). Drawn from `at`'s live box.
    */
-  ghost?: { at: number; box: { x: number; y: number; w: number; h: number }; label: string };
+  ghost?: {
+    at: number;
+    box: { x: number; y: number; w: number; h: number };
+    label: string;
+    /** Only where it would stand: nothing here moved from it, no arrow. */
+    still?: true;
+  };
   /**
    * The person's verdict on the item: the number turns dark when accepted, a remark gets ✎;
    * `changed` — accepted, but seen in a later round as something else (the callout says so).
@@ -481,6 +494,8 @@ export type FocusDecor =
   | {
       kind: "entry";
       spotlight: boolean;
+      /** Dimmed round it, but no ring of its own: the part of it that is chosen has its own frame. */
+      bare?: true;
       /** The selected item has nothing in this version: the page is dimmed whole — the other one is where to look. */
       dim?: true;
       /** Text of the callout under the element, e.g. "Add task → Create task". */
@@ -589,10 +604,27 @@ export interface DrawnElement {
   column?: number;
 }
 
+/** How the page in a picture is scrolled against the live one (src/agent/picture-scroll.ts), CSS px. */
+export interface PictureLook {
+  /** How far the element in the lens stands from its live place; 0 for one held to the window. */
+  moved: number;
+  /** What was asked past the end of what scrolls (below 0 — past its top). */
+  over: number;
+  /** What is left to scroll either way, counted from what was asked; null — the person did not scroll the picture. */
+  left: { up: number; down: number } | null;
+}
+
+/**
+ * Whether an element brought into view is seen: `hidden` — it is in the page, and something of the page covers it or a closed box
+ * keeps it; `absent` — it is not there.
+ */
+export type Sight = "seen" | "hidden" | "absent";
+
 export type AgentMessage =
   /**
    * A new document and where it begins, as its config says (AgentConfig's `DocumentStart`); `traversed` — the browser's
-   * history loaded it (Back, Forward); `posted` — it answers a form the browser posted.
+   * history loaded it (Back, Forward); `posted` — it answers a form the browser posted; `signsIn` — the version has a
+   * sign-in this document is not done with: under way, or not begun yet (`signs-in` says when it is over).
    */
   | ({
       type: "hello";
@@ -600,6 +632,7 @@ export type AgentMessage =
       href: string;
       traversed?: true;
       posted?: true;
+      signsIn?: true;
     } & Partial<DocumentStart>)
   | { type: "snapshot"; snapshot: Snapshot }
   /**
@@ -659,6 +692,8 @@ export type AgentMessage =
    * navigates by it, and A / C point at the item's button in the panel — no focus moved.
    */
   | { type: "hotkey"; key: HotKey }
+  /** The person pressed a change's number, or ⌘ + clicked what is outlined (src/agent/pick.ts): node `i` of snapshot `seq`. */
+  | { type: "pick"; seq: number; i: number }
   /**
    * The person asked the portal's view from inside the site (src/agent/view-keys.ts): ⌘ + / ⌘ − / ⌘ 0 (`zoom`), a pinch or
    * ⌘ + wheel at a point of this page's viewport (`wheel`, `dy` in px), space held and let go while the view can be moved
@@ -674,8 +709,27 @@ export type AgentMessage =
    * What the agent does about the sign-in. `at` — with «ok» and `path`, the page it led to: when that page began (the address
    * changed, else the last answer the form waited for) — what the version asks from then on is the page's, not the sign-in's.
    * `visit` — with «trying»: the page in front, open to guests, is left for the sign-in page. It is no page the person sees.
+   * `sent` — with «failed»: the form was sent and went, and the site stands on its sign-in page still — it asks for something more.
    */
-  | { type: "login"; state: LoginState; at?: number; path?: string; visit?: true }
+  | {
+      type: "login";
+      state: LoginState;
+      at?: number;
+      path?: string;
+      visit?: true;
+      sent?: true;
+    }
+  /**
+   * The auto login is to be waited for (`on`), or no longer: this page is where it leaves the version — signed in and back on
+   * the page it left, given up, or none was needed. `LoginState` does not tell it: «none» is both «not begun» and «not needed».
+   */
+  | { type: "signs-in"; on: boolean }
+  /**
+   * The browser began to load another document in place of this one: what is on the page now is not where it will stand.
+   * `act` — the performed step whose window was open then, from `t0` on: it was done, and this document may be gone before it
+   * says so. What stays (a download, a page that asks first) says nothing more; whoever waits for the next hello waits so long.
+   */
+  | { type: "leaving"; act?: number; t0?: number }
   /**
    * The colour a phone's browser paints its status bar with for this page: its `theme-color`, else the background at
    * its top edge (`src/agent/tint.ts`); `dark` — light text reads on it. Said when it changes.
@@ -685,7 +739,14 @@ export type AgentMessage =
    * Reply to `snap`: the window drawn as a picture (src/agent/snapshot.ts) — a JPEG data address, of the window `w` × `h`
    * the page had; null — it could not be drawn.
    */
-  | { type: "snapped"; seq: number; url: string | null; w: number; h: number }
+  | {
+      type: "snapped";
+      seq: number;
+      url: string | null;
+      w: number;
+      h: number;
+      look: PictureLook;
+    }
   /** Reply to `focus`: where the element ended up in the viewport. */
   | {
       type: "focused";
@@ -816,6 +877,22 @@ export type AgentMessage =
    * page had its moment to show what came of it (true): what this version shows now is compared.
    */
   | { type: "repeat"; settled: boolean }
+  /**
+   * Reply to `point` of the same `n`, and again whenever the element moves: where it stands in the window (what a box of the
+   * page clips of it left out), and its own words. `rect` null — no such element here.
+   */
+  | { type: "pointed"; n: number; rect: Rect | null; name?: string }
+  /** Reply to `sight` of the same `n`. */
+  | { type: "sighted"; n: number; sight: Sight }
+  /** Reply to `uncover` of the same `n`: where the element stands in the window once the page stopped; null — it is not here. */
+  | { type: "uncovered"; n: number; rect: Rect | null }
+  /**
+   * Where the node `highlight.stand` named stands in the window — said with each `highlight` that names one, and again as it
+   * moves; no size — the page draws none of it now.
+   */
+  | { type: "stands"; seq: number; i: number; rect: Rect }
+  /** The person pressed the pointer or a key in this page while it points at something; `key` — which key. */
+  | { type: "point-over"; key?: string }
   /** The nodes of snapshot `seq` each task's selector matched (none — matched nothing or invalid). */
   | { type: "located"; seq: number; found: Array<{ id: string; i: number[] }> };
 
@@ -843,6 +920,8 @@ export type PortalMessage =
       visible: boolean;
       marks: Mark[];
       seams: Seam[];
+      /** The node the portal draws a card of its own at: where it stands is said back (`stands`) while it is named. */
+      stand?: number;
       /** What the page says over itself — the group pointed at has nothing on this side; absent — nothing. */
       note?: string;
       /**
@@ -882,6 +961,8 @@ export type PortalMessage =
        * starts (its nearest ancestor both have; its own scroll taken out, as `SnapNode.place`) — that place is centred and answered for, the node itself is not lit.
        */
       place?: Rect;
+      /** The selection of a part of the element: that box in it (as `place` is) is brought to the middle, the element is lit. */
+      aim?: Rect;
     }
   | { type: "blur" }
   /**
@@ -892,8 +973,16 @@ export type PortalMessage =
    */
   | { type: "zoom"; k: number; panel?: PanelPlace; pan?: true; touch?: true }
   | { type: "resnapshot" }
-  /** The lens is open: draw the window as a picture at `scale` of its CSS pixels; the answer is `snapped` of the same `seq`. */
-  | { type: "snap"; seq: number; scale: number }
+  /**
+   * The lens is open: draw the window as a picture at `scale` of its CSS pixels; the answer is `snapped` of the same `seq`. `by` —
+   * the person's wheel over the picture, at a point of the window: the picture is of the page scrolled so, the live one stays.
+   */
+  | {
+      type: "snap";
+      seq: number;
+      scale: number;
+      by?: { dy: number; x: number; y: number };
+    }
   | { type: "login-retry" }
   /** «Start over»: what the app keeps in this browser (storage, its cookies) is cleared; the frame loads anew right after. */
   | { type: "forget" }
@@ -981,6 +1070,25 @@ export type PortalMessage =
    * letters come in as they are typed. Only shown — the typing's step comes when it settles and is what counts.
    */
   | { type: "echo"; target: Anchor; value: string }
+  /**
+   * Find the element `step` would be done on, by the rule it is done by, bring it into view and say where it stands (`pointed`)
+   * until `point-off`; nothing is done on it. `centre` — to the middle of the window, as the selection is. `at` — this version
+   * lacks the element: it would stand there in the one found, from where its content starts; that place is brought, nothing is said.
+   */
+  | { type: "point"; n: number; step: Step; timeoutMs: number; centre: boolean; at?: Rect }
+  | { type: "point-off" }
+  /**
+   * Bring the element of `step` into view, as `point` does, and say whether the person sees it there (`sighted`): only the page
+   * knows what lies over it once it is scrolled. `at` — as of `point`.
+   */
+  | { type: "sight"; n: number; step: Step; timeoutMs: number; at?: Rect }
+  /**
+   * The portal stands over the window's lower part (the strip of code): the top `room` px of it are left. The element of `step` is
+   * brought there, and so is whatever a show points at meanwhile (`point`). `step` null — only the room is said.
+   */
+  | { type: "uncover"; n: number; step: Step | null; room: number; timeoutMs: number }
+  /** Nothing stands over the window any more: the page is back where it was, unless the person has scrolled it since. */
+  | { type: "uncover-off" }
   /** Find the elements of tasks by the selectors their tools gave; the answer is `located`. */
   | { type: "locate"; seq: number; queries: Array<{ id: string; css: string }> };
 

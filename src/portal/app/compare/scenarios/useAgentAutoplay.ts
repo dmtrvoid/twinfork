@@ -1,11 +1,14 @@
 // On opening the review the screen walks the agent's scenarios by itself (autoplay.ts says when and which), once per
 // commit of the branch in this browser. Mount once in the compare screen, after `useReplayFromCli` (which loads the list).
+// Not on a branch told as reasons: there the reason in focus plays its own way (panel/open-change.tsx). Both at once put the
+// screen of one change under the card of another, for minutes, with the walk's plate folded away.
 // The walk is the session's ordinary queue, like «▶ Play all» over the agent's files, marked as the screen's
 // (`QueueView.auto`), so the canvas says what goes on (AgentWay.tsx). Any input of the person's ends it: Stop, Esc, a click
 // in a site (the session hears it as an action, or the window's blur with a frame focused), R, an address opened,
 // another run.
 import { useEffect, useRef } from "react";
 import { canPlay } from "../../../../compare/answering.js";
+import { keeper } from "../../../keeper";
 import { marks } from "../../lib/remembered";
 import { useEscOrSiteClick } from "../dismiss-keys";
 import { useCompare } from "../model";
@@ -39,10 +42,22 @@ export function useAgentAutoplay(hash: string) {
   now.current = { screen, list };
   useEffect(() => {
     if (!key || walked.has(key)) return;
-    walked.set(key);
-    const { screen, list } = now.current;
-    const play = toWalk(screen, list ?? []);
-    if (play.length) void playAuto(hash, play, actions).catch(() => {});
+    let alive = true;
+    const walk = (told: boolean) => {
+      if (!alive) return;
+      walked.set(key);
+      if (told) return;
+      const { screen, list } = now.current;
+      const play = toWalk(screen, list ?? []);
+      if (play.length) void playAuto(hash, play, actions).catch(() => {});
+    };
+    void keeper.review.reasons(hash).then(
+      (r) => walk("version" in r),
+      () => walk(false),
+    );
+    return () => {
+      alive = false;
+    };
   }, [key, hash, actions]);
 
   // Esc and a click in a site stop the walk; the versions stay where it got to.

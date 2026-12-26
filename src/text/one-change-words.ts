@@ -6,8 +6,8 @@ export const ONE_CHANGE = {
   differs: "differs by page",
   /** The property of the selected item: the line of code that draws its element. */
   code: "Code",
-  /** …and when there is none: a production build (or no React) — the item is the element of its route. */
-  noLine: "no line of code (a production build)",
+  /** …and when there is none — the item is the element of its route; `prod` — because React's build is a production one. */
+  noLine: (prod: boolean) => `no line of code${prod ? " (a production build)" : ""}`,
   byRoute: (route: string) => `one item for the pages of ${route}`,
   /** Under the lines of the file whose component draws the element, in a production build (`OwnLines`). */
   ownLines: "this file’s edit — a production build names no line of the element",

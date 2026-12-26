@@ -12,7 +12,7 @@ import { randomBytes } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { appendFileSync, existsSync, mkdirSync, rmdirSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { loadConfig } from "../config/load.js";
+import { configStamp, loadConfig } from "../config/load.js";
 import type { Config } from "../config/schema.js";
 import { restorePoint, savePoint } from "../db/points.js";
 import { pg } from "../db/postgres.js";
@@ -24,7 +24,7 @@ import { inMainAlready, mergedInto } from "../git/in-main.js";
 import {
   baseOf,
   branchTip,
-  codeChanges,
+  codeMoved,
   isAncestor,
   localName,
   mainRef,
@@ -33,9 +33,16 @@ import {
   removeWorktree,
   resolveSha,
 } from "../git/index.js";
-import { type FolderWork, SnapshotFailedError, snapshotOf, workOf } from "../git/snapshot.js";
+import {
+  agentTreeOf,
+  type FolderWork,
+  SnapshotFailedError,
+  snapshotOf,
+  workOf,
+} from "../git/snapshot.js";
 import { HttpError } from "../http-error.js";
 import { groupAlive, groupOurs, killGroup } from "../proc.js";
+import { untrackLocalFiles } from "../review/commit.js";
 import {
   type Decision,
   decide,
@@ -88,6 +95,7 @@ import {
   versionSteps,
 } from "./steps.js";
 import { type FolderMemo, lookAtFolder } from "./uncommitted.js";
+import { brokenWork } from "./whole.js";
 
 /** Restarting a stopped pair: the worktree and dependencies are already in place. */
 const RESTART_FROM: StepId = "database";
@@ -184,6 +192,9 @@ function endOrphans(st: SideState) {
     });
   }
 }
+
+/** Without the fields that are not there: what is saved and read back is the same object. */
+const plain = <T extends object>(o: T): T => JSON.parse(JSON.stringify(o));
 
 /** When the pair was last started; pairs saved before `startedAt` existed — their creation. */
 const startedOf = (p: Pair) => p.startedAt ?? p.createdAt;
@@ -287,6 +298,11 @@ export class PairManager extends EventEmitter<{
     if (req.branch === localName(main)) {
       throw new HttpError(400, `“${req.branch}” is the main branch: nothing to compare with`);
     }
+    // The config must outlive a switch of branches, and a commit of only `.twinfork/` moves no version. Not done — the
+    // review starts all the same; the next start, or Twinfork's next commit into the branch, tries again.
+    await untrackLocalFiles(this.mainRoot, req.branch).catch((e: Error) => {
+      console.error(`twinfork: ${req.branch}: local files stay in git for now: ${e.message}`);
+    });
     // A pair's branch is a local one: a tick reads it by refs/heads alone.
     const tip = await branchTip(this.mainRoot, req.branch);
     if (!tip) throw new HttpError(400, await notLocalBranch(this.mainRoot, req.branch));
@@ -308,6 +324,9 @@ export class PairManager extends EventEmitter<{
         })
       : undefined;
     const snapshot = snap?.tip === tip ? snap : undefined;
+    // What the agent already says of that work: a failure to read it leaves the branch's own files.
+    const agent =
+      snapshot && checkout ? await agentTreeOf(checkout.path).catch(() => undefined) : undefined;
     // Asked by the person (the round's own move is above): the review would compare the branch with itself. Refused
     // before anything of a review that is there is touched; work not committed is something to compare.
     if (!req.follow && !snapshot && !older && (await this.inMain(held, tip, main))) {
@@ -315,6 +334,7 @@ export class PairManager extends EventEmitter<{
     }
     const branchSha = older ?? snapshot?.sha ?? tip;
     const config = loadConfig(this.mainRoot);
+    const stamp = configStamp(config);
     const baseSha = await baseOf(this.mainRoot, branchSha, main);
     const mainTip = await resolveSha(this.mainRoot, main);
 
@@ -323,24 +343,43 @@ export class PairManager extends EventEmitter<{
       existing &&
       req.mode === "reuse" &&
       existing.older === older &&
-      this.upToDate(existing, baseSha, branchSha)
+      (await this.upToDate(existing, {
+        base: baseSha,
+        branch: branchSha,
+        stamp,
+      }))
     ) {
       // Nothing moved: the agent stopped again, the person ran `review` twice. The pair stays
       // as it is (no new steps, no new processes), only its place is brought up to date.
       let moved = false;
+      // Saved before versions remembered their config: they remember it from here.
+      for (const s of SIDES) {
+        if (existing.sides[s].config) continue;
+        existing.sides[s].config = stamp;
+        moved = true;
+      }
       if (checkout?.kind === "worktree" && existing.source.kind !== "worktree") {
         existing.source = { kind: "worktree", path: checkout.path };
         moved = true;
       }
-      // «Show latest» on a folder whose files were only saved again: the same snapshot, and it shows the folder as it is now.
-      if (
-        snapshot &&
-        existing.snapshot &&
-        (existing.snapshot.sig !== work?.sig || existing.uncommitted)
-      ) {
-        existing.snapshot.sig = work?.sig;
-        delete existing.uncommitted;
-        moved = true;
+      // The same code, and what of it is not committed may be another part: files only saved again, a commit of only
+      // `.twinfork/`, or the work itself committed since — all of it, or all but a file left behind.
+      if (existing.snapshot || snapshot) {
+        const at = existing.snapshot?.at ?? Date.now();
+        const now = snapshot && { tip, at, files: snapshot.files, sig: work?.sig, agent };
+        if (
+          existing.uncommitted ||
+          JSON.stringify(existing.snapshot) !== JSON.stringify(now && plain(now))
+        ) {
+          if (now) existing.snapshot = plain(now);
+          else delete existing.snapshot;
+          if (now) delete existing.committed;
+          else existing.committed = tip;
+          delete existing.uncommitted;
+          existing.subject = await workSubject(this.mainRoot, main, tip);
+          await this.lookBehind(existing);
+          moved = true;
+        }
       }
       if (req.committed && existing.followEdits) {
         delete existing.followEdits;
@@ -363,8 +402,13 @@ export class PairManager extends EventEmitter<{
     }
     // The review starts now: main's commits after this one are what its base has not seen.
     pair.mainAt ??= mainTip;
+    // The tip it starts on is seen: a commit made before the first look (the agent's explanation comes within seconds) is
+    // announced from it, or the window that waits for that commit hears nothing.
+    this.rounds.set(hash, { seen: tip, ...this.rounds.get(hash) });
     pair.subject = await workSubject(this.mainRoot, main, tip);
-    pair.snapshot = snapshot && { tip, at: Date.now(), files: snapshot.files, sig: work?.sig };
+    pair.snapshot =
+      snapshot && plain({ tip, at: Date.now(), files: snapshot.files, sig: work?.sig, agent });
+    delete pair.committed;
     if (req.committed) delete pair.followEdits;
     // The snapshot shows the folder; anything newer is the next look's to say.
     if (snapshot) delete pair.uncommitted;
@@ -374,7 +418,10 @@ export class PairManager extends EventEmitter<{
       checkout?.kind === "worktree" ? { kind: "worktree", path: checkout.path } : pair.source;
     pair.desired = "running";
     pair.startedAt = Date.now();
-    for (const s of SIDES) pair.sides[s].steps = freshSteps(s);
+    for (const s of SIDES) {
+      pair.sides[s].steps = freshSteps(s);
+      pair.sides[s].config = stamp;
+    }
     await this.lookBehind(pair);
     this.changed(pair);
     for (const s of SIDES) void this.run(pair, s, "worktree");
@@ -404,14 +451,23 @@ export class PairManager extends EventEmitter<{
   }
 
   /**
-   * The pair is wanted, at these very commits, and is up or on its way up (its runs are going);
-   * a stopped, failed or interrupted one is not — those restart.
+   * The pair is wanted and is up or on its way up (its runs are going) under this config, and what it runs is still the
+   * code asked for: a commit of only `.twinfork/` moves no version (`codeMoved`). A stopped, failed or interrupted one
+   * is not — those restart.
    */
-  private upToDate(pair: Pair, baseSha: string, branchSha: string): boolean {
+  private async upToDate(
+    pair: Pair,
+    now: { base: string; branch: string; stamp: string },
+  ): Promise<boolean> {
     if (pair.desired !== "running") return false;
-    if (pair.sides.base.sha !== baseSha || pair.sides.branch.sha !== branchSha) return false;
-    if (pair.status === "ready") return true;
-    return pair.status === "starting" && SIDES.every((s) => this.runs.going(runKey(pair.hash, s)));
+    if (pair.sides.base.sha !== now.base) return false;
+    if (SIDES.some((s) => (pair.sides[s].config ?? now.stamp) !== now.stamp)) return false;
+    const up =
+      pair.status === "ready" ||
+      (pair.status === "starting" && SIDES.every((s) => this.runs.going(runKey(pair.hash, s))));
+    if (!up) return false;
+    // What the version runs: work of a snapshot committed since is the same code. A commit git cannot read is a moved one.
+    return !(await codeMoved(this.mainRoot, pair.sides.branch.sha, now.branch).catch(() => true));
   }
 
   /**
@@ -450,10 +506,29 @@ export class PairManager extends EventEmitter<{
     });
   }
 
+  /** The branch has just got a commit the person waits for: looked at now, not at the next tick. */
+  async lookAtTip(hash: string): Promise<void> {
+    const pair = this.pairs.get(hash);
+    if (pair && !this.closing) await this.followTip(pair);
+  }
+
+  /** The review has just merged its branch: merged from now on, not from the next tick. */
+  async lookAtMain(hash: string): Promise<void> {
+    const pair = this.pairs.get(hash);
+    if (!pair || this.closing) return;
+    const { main, tip } = await this.readRefs(pair);
+    if (!main) return;
+    const liveness = await this.liveness(pair, main, tip);
+    if (!this.current(pair) || liveness === pair.liveness) return;
+    pair.liveness = liveness;
+    this.changed(pair);
+  }
+
   /**
    * Look at the folder of every running review: work not committed that the review does not
    * show goes on the pair as `uncommitted` (said only when it changes, not every look), and with «Always show latest» a
-   * folder quiet for `QUIET_MS` gets its snapshot. One `git worktree list` and one `git status` per running review — the
+   * folder quiet for `QUIET_MS` gets its snapshot — when the work is whole (`brokenWork`), else `uncommitted.broken`
+   * says what is not and the version on screen stays. One `git worktree list` and one `git status` per running review — the
    * keeper's 30 s tick takes no snapshot, this look takes one only when the person asked.
    */
   async lookAtFolders(now = Date.now()): Promise<void> {
@@ -474,10 +549,30 @@ export class PairManager extends EventEmitter<{
         }),
       );
       for (const [i, pair] of live.entries()) {
-        const work = works[i];
+        let work = works[i];
         // Stopped, removed or moved meanwhile: the next look.
         if (!this.current(pair) || pair.desired !== "running" || pair.older) continue;
-        const look = lookAtFolder(work, this.folders.get(pair.hash), pair, now);
+        // The work on screen is being committed: taken up now, not at the next tick — the person may be waiting to merge it.
+        const dir = open.get(pair.branch)?.path;
+        const tip = pair.snapshot && (await branchTip(this.mainRoot, pair.branch));
+        if (tip && tip !== pair.snapshot?.tip && this.rounds.get(pair.hash)?.seen !== tip) {
+          await this.followTip(pair).catch(() => {});
+          if (!this.current(pair) || pair.desired !== "running" || pair.older) continue;
+          work = dir ? await workOf(dir).catch(() => undefined) : undefined;
+        }
+        let look = lookAtFolder(work, this.folders.get(pair.hash), pair, now);
+        if (look.check && look.memo && work && dir) {
+          // Quiet is not finished: an edit left half way is not put in place of the version on screen.
+          const broken = await brokenWork(dir, work.tip).catch((e: Error) => {
+            console.error(`twinfork: ${pair.branch}: the edits not checked: ${e.message}`);
+            return undefined;
+          });
+          const memo = { ...look.memo, checked: { sig: look.memo.sig, broken } };
+          // Edited while it was read: the check is of neither; the next look asks again.
+          work = await workOf(dir).catch(() => undefined);
+          if (!this.current(pair) || pair.desired !== "running" || pair.older) continue;
+          look = lookAtFolder(work, work?.sig === memo.sig ? memo : look.memo, pair, now);
+        }
         if (look.memo) this.folders.set(pair.hash, look.memo);
         else this.folders.delete(pair.hash);
         if (JSON.stringify(look.uncommitted ?? null) !== JSON.stringify(pair.uncommitted ?? null)) {
@@ -578,7 +673,8 @@ export class PairManager extends EventEmitter<{
     const url = loadConfig(this.mainRoot).database?.url;
     if (!url) throw new HttpError(409, "this project's reviews have no database of their own");
     try {
-      return await putRows(pgInstance(pair, side, url), table, rows);
+      const other = side === "base" ? "branch" : "base";
+      return await putRows(pgInstance(pair, side, url), table, rows, pgInstance(pair, other, url));
     } catch (e) {
       throw new HttpError(422, (e as Error).message);
     }
@@ -930,7 +1026,7 @@ export class PairManager extends EventEmitter<{
           // work in it would read as code the new tip removed, and our own `.twinfork/` commit would move it.
           const snap = pair.snapshot;
           const from = snap && c.from === pair.sides.branch.sha ? snap.tip : c.from;
-          const code = (await codeChanges(this.mainRoot, from, c.to)).length > 0;
+          const code = await codeMoved(this.mainRoot, from, c.to);
           // Rule 4: base is the merge-base with main. A branch that took main in keeping its own
           // lines has the same tree and another base.
           const baseMoved = await this.tookMainIn(pair, from, c.to, seen?.main);
@@ -1407,6 +1503,8 @@ export class PairManager extends EventEmitter<{
     };
     try {
       const config = loadConfig(this.mainRoot);
+      // The person's retry runs the config as it is now; a start or a reset of the databases skips steps of the old one.
+      if (explicit) pair.sides[side].config = configStamp(config);
       await this.ensurePorts(pair, Object.keys(config.services));
       const ports = await this.freePorts(pair, side, from, config);
       const key = runKey(pair.hash, side);

@@ -12,11 +12,14 @@ export const SHIFT_NAMES = 4;
 export const LENS_WORDS = {
   /** The item's button that opens the lens («Lens Z»). */
   button: "Lens",
+  /** The same on the line of a change the page shows large enough by itself. */
+  open: "Open the lens",
+  closeLine: "Hide this line",
   /**
    * Over the picture of the page while the lens is open (the page is a picture then, the live frame is in the lens): what a
    * click on it does.
    */
-  picture: "A picture of the page · click to go back to the site",
+  picture: "A picture of the page · scroll to look around · click to go back to the site",
   /** The element's own sign, in its crop and on the picture of the version that has it. */
   own: { added: "+ added", removed: "− removed" },
   /**
@@ -51,6 +54,15 @@ export const LENS_WORDS = {
   /** The close button's name; the band shows «×» and the quiet «esc». */
   close: "Close lens",
   esc: "esc",
+  /** The lens on what the chosen edit made of an element: the switch to the whole element, and whose part it is. */
+  part: {
+    label: "What the lens shows",
+    change: "This change",
+    whole: (changes: number) => `Whole element · ${changes}`,
+    /** Over the place in the version without it. */
+    lacks: { base: "not in base", branch: "not in branch" },
+    of: (kind: string, element: string) => `${kind} · in ${element}`,
+  },
   /** The views: the band on a wide window, the bottom sheet on a narrow one (z10). */
   views: "Lens view",
   side: "Side by side",

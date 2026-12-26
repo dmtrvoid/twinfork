@@ -1,6 +1,7 @@
-import { useEffect, useSyncExternalStore } from "react";
+import { useEffect, useRef, useSyncExternalStore } from "react";
 import { heardKey } from "../shell/layers";
 import { ROOMY_LINE_QUERY, WIDE_WINDOW_QUERY } from "../shell/layout";
+import { drop, type EscLayer, escTop, raise } from "./esc-order";
 import { keyPressed } from "./key-hint";
 import { pressKey } from "./keys";
 import type { CompareActions, CompareState } from "./model";
@@ -41,4 +42,24 @@ export function useHotkeys(actions: CompareActions, get: () => CompareState) {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [actions, get]);
+}
+
+/** While `open`, the layer is on top of what Esc closes, and Esc closes it. */
+export function useEscCloses(layer: EscLayer, open: boolean, close: () => void) {
+  const now = useRef(close);
+  now.current = close;
+  useEffect(() => {
+    if (!open) return;
+    raise(layer);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.defaultPrevented || escTop() !== layer) return;
+      e.preventDefault();
+      now.current();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      drop(layer);
+    };
+  }, [layer, open]);
 }

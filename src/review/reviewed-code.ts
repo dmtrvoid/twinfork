@@ -9,7 +9,7 @@
 
 import {
   baseOf,
-  codeChanges,
+  codeMoved,
   isAncestor,
   mainRef,
   newestCodeCommit,
@@ -19,6 +19,7 @@ import { isSnapshot } from "../git/snapshot.js";
 import { shellQuote } from "../shell.js";
 import { BASE_MOVED, MERGE_REFUSAL } from "../text/review-words.js";
 import type { Pair } from "../types.js";
+import { leftOut } from "./commit-work.js";
 import { type MergeRefused, refuse } from "./merge.js";
 import type { Round } from "./types.js";
 
@@ -28,7 +29,7 @@ export type PairLife = Pick<Pair, "status" | "autoFollow">;
 /**
  * Why a merge of `rev` (the branch's tip, or the final review on it) is refused by what was reviewed; null — it is the
  * reviewed code. `rounds` — the review's; `pair` — its pair, if the caller knows it (a stopped one takes no new commit
- * up by itself).
+ * up by itself). `without` — the files not committed the person merges without: exactly those, the commit goes as it is.
  */
 export async function reviewedCodeRefusal(
   root: string,
@@ -37,16 +38,18 @@ export async function reviewedCodeRefusal(
   rev: string,
   pair?: PairLife,
   seen?: string,
+  words = MERGE_REFUSAL,
+  without: readonly string[] = [],
 ): Promise<MergeRefused | null> {
   const checked = [...rounds].reverse().find((r) => r.readyAt);
   // The branch commit the review stood on: a snapshot's is the commit it was taken on (`reviewedCommit`, src/types.ts).
   const snapshot = checked !== undefined && (await isSnapshot(root, checked.branch));
   const reviewed = checked && (snapshot ? `${checked.branch}^` : checked.branch);
-  // The review looked at a snapshot and the branch still has the code the snapshot was taken on: the work is not
-  // committed (a new branch's may even be all there is — before «in main already»). Twinfork does not merge a snapshot.
-  if (snapshot && reviewed && !(await codeChanges(root, reviewed, rev)).length) {
-    return refuse("uncommitted", MERGE_REFUSAL.uncommitted);
-  }
+  // The review looked at a snapshot and the branch does not have all of it: the work is not committed (a new branch's may
+  // even be all there is — before «in main already»). Twinfork does not merge a snapshot.
+  const left = snapshot ? await leftOut(root, checked.branch, rev) : [];
+  const named = left.length === without.length && left.every((p) => without.includes(p));
+  if (left.length && !named) return refuse("uncommitted", words.uncommitted);
   // No main: the merge itself says so.
   const main = await mainRef(root).catch(() => undefined);
   // In main already: before the base, which a merged branch has moved to its own tip. Unless the commit the review looked
@@ -55,29 +58,30 @@ export async function reviewedCodeRefusal(
   if (main && (await isAncestor(root, rev, main))) {
     if (reviewed && !(await isAncestor(root, reviewed, main))) {
       const sha = await resolveSha(root, reviewed);
-      return refuse("reset", MERGE_REFUSAL.reset(branch, shellQuote(branch), sha));
+      return refuse("reset", words.reset(branch, shellQuote(branch), sha));
     }
-    return refuse("merged", MERGE_REFUSAL.merged(branch, main));
+    return refuse("merged", words.merged(branch, main));
   }
-  if (!checked) return refuse("not-reviewed", MERGE_REFUSAL.notReviewed);
+  if (!checked) return refuse("not-reviewed", words.notReviewed);
   // The same code on another merge-base is another change against main.
   if (main && (await baseOf(root, rev, main)) !== checked.base) {
     return refuse("base-moved", BASE_MOVED);
   }
   // The commit the person saw when the dialog opened (`seen`) is what goes — the pair coming up on a new
   // commit by itself makes it the «reviewed code» of a later round, but not the one that was on the screen.
-  const from = (await codeChanges(root, checked.branch, rev)).length
-    ? checked.branch
-    : seen && (await unseenCode(root, seen, rev))
-      ? seen
-      : null;
+  const from =
+    !left.length && (await codeMoved(root, checked.branch, rev))
+      ? checked.branch
+      : seen && (await unseenCode(root, seen, rev))
+        ? seen
+        : null;
   if (!from) return null;
   const commit = await newestCodeCommit(root, from, rev);
   return pair?.status === "stopped" && !pair.autoFollow
-    ? refuse("stopped", MERGE_REFUSAL.stopped(commit))
-    : refuse("new-commit", MERGE_REFUSAL.newCommit(commit));
+    ? refuse("stopped", words.stopped(commit))
+    : refuse("new-commit", words.newCommit(commit));
 }
 
 /** Is there code in `rev` the screen of `seen` did not have? A commit the keeper cannot read is not the one that was seen. */
-const unseenCode = async (root: string, seen: string, rev: string): Promise<boolean> =>
-  (await codeChanges(root, seen, rev).catch(() => ["?"])).length > 0;
+const unseenCode = (root: string, seen: string, rev: string): Promise<boolean> =>
+  codeMoved(root, seen, rev).catch(() => true);

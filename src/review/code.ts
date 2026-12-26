@@ -1,6 +1,7 @@
 // The lines of a branch's edit as the panel of
 // code shows them — read from git (`base..branch` of the pair, the files asked), never from a page. Side by side and
 // unified are two drawings of the same hunks: each line knows its number in base and in the branch.
+import { namedBy, pinnedDiff } from "../git/diff-text.js";
 import { git } from "../git/index.js";
 
 export interface CodeLine {
@@ -40,11 +41,8 @@ export function parseCode(patch: string): CodeFile[] {
     }
     if (!cur) continue;
     if (!hunk) {
-      if (line.startsWith("--- ")) oldPath = line.slice(4).replace(/^a\//, "");
-      else if (line.startsWith("+++ ")) {
-        const p = line.slice(4);
-        cur.path = p === "/dev/null" ? oldPath : p.replace(/^b\//, "");
-      }
+      if (line.startsWith("--- ")) oldPath = namedBy(line) ?? "";
+      else if (line.startsWith("+++ ")) cur.path = namedBy(line) ?? oldPath;
     }
     if (line.startsWith("@@")) {
       const m = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
@@ -69,6 +67,22 @@ export function parseCode(patch: string): CodeFile[] {
   return out.filter((f) => f.path);
 }
 
+/**
+ * Where each renamed file came from. Asked for the new path alone, git sees no rename: the whole file reads as added, and what
+ * the branch changed in it is lost among its lines.
+ */
+async function renamedFrom(
+  root: string,
+  base: string,
+  branch: string,
+): Promise<Map<string, [string]>> {
+  const args = ["diff", "--name-status", "-z", "--diff-filter=R", "-M", base, branch];
+  const out = (await git(root, args)).split("\0");
+  const from = new Map<string, [string]>();
+  for (let i = 0; i + 2 < out.length; i += 3) from.set(out[i + 2] ?? "", [out[i + 1] ?? ""]);
+  return from;
+}
+
 /** The edit of `paths` between two commits, in the order asked; a file with no change is left out. */
 export async function codeOf(
   root: string,
@@ -77,16 +91,11 @@ export async function codeOf(
   paths: readonly string[],
 ): Promise<CodeFile[]> {
   if (!paths.length) return [];
+  const from = await renamedFrom(root, base, branch);
   const patch = await git(root, [
-    "diff",
-    `-U${CONTEXT}`,
-    "--no-color",
-    "--no-ext-diff",
-    "-M",
-    base,
-    branch,
+    ...pinnedDiff(`-U${CONTEXT}`, "-M", base, branch),
     "--",
-    ...paths,
+    ...new Set(paths.flatMap((p) => [p, ...(from.get(p) ?? [])])),
   ]);
   const files = parseCode(patch);
   return paths.flatMap((p) => files.filter((f) => f.path === p));

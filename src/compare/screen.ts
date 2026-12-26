@@ -9,6 +9,7 @@ import { type Anchor, AnchorIndex, sameControl } from "./anchor.js";
 import { Announced } from "./announced.js";
 import { lookOf } from "./compared.js";
 import { diffSnapshots, emptyDiff, HOME_PATH, summarize } from "./diff.js";
+import { boxOf } from "./edit-part.js";
 import type { Command } from "./engine.js";
 import type { Reach } from "./hover-repeats.js";
 import { nodeLabel } from "./labels.js";
@@ -432,9 +433,17 @@ export class Screen {
     if (item[side] !== undefined || item.repeat?.[side].length) return null;
     const from = other(side);
     const there = item[from] ?? item.repeat?.[from][0];
+    return there === undefined ? null : this.placeOfNodes([there], side);
+  }
+
+  /** The same of several nodes the other version has: the place of the box round them. */
+  placeOfNodes(there: readonly number[], side: Side): { i: number; place: Rect } | null {
+    const from = other(side);
     const nodes = this.snaps[from]?.nodes;
-    const own = there === undefined ? undefined : nodes?.[there];
-    if (!nodes || !own || !hasBox(own.rect)) return null;
+    const first = nodes?.[there[0] ?? -1];
+    const rect = nodes ? boxOf(nodes, there) : null;
+    if (!nodes || !first || !rect) return null;
+    const own = { parent: first.parent, rect };
     for (let k = own.parent; k >= 0; k = nodes[k]?.parent ?? -1) {
       const i = this.toOther[from].get(k);
       const was = nodes[k]?.rect;
@@ -448,6 +457,32 @@ export class Screen {
       return { i, place: { x, y, w: own.rect.w, h: own.rect.h } };
     }
     return null;
+  }
+
+  /** Where the nodes `at` of `side` stand in its element `root`: from where the content of `root` starts, its own scroll taken out. */
+  placeIn(side: Side, root: number, at: readonly number[]): { i: number; place: Rect } | null {
+    const nodes = this.snaps[side]?.nodes;
+    const box = nodes?.[root]?.rect;
+    const rect = nodes ? boxOf(nodes, at) : null;
+    if (!nodes || !box || !rect) return null;
+    const s = scrolledBy(nodes, root);
+    return { i: root, place: { ...rect, x: rect.x - box.x + s.x, y: rect.y - box.y + s.y } };
+  }
+
+  /** The same place from the corner of the node's own box. */
+  placeOnBox(side: Side, at: { i: number; place: Rect }): Rect | null {
+    const box = this.snaps[side]?.nodes[at.i]?.rect;
+    const r = this.standsAt(side, at);
+    return box && r ? { ...r, x: r.x - box.x, y: r.y - box.y } : null;
+  }
+
+  /** A place in node `i` of `side` as its snapshot has it on screen. */
+  standsAt(side: Side, at: { i: number; place: Rect }): Rect | null {
+    const nodes = this.snaps[side]?.nodes;
+    const box = nodes?.[at.i]?.rect;
+    if (!nodes || !box) return null;
+    const s = scrolledBy(nodes, at.i);
+    return { ...at.place, x: box.x + at.place.x - s.x, y: box.y + at.place.y - s.y };
   }
 
   /** The neighbours an added or removed element moved, for its lens (lens-shift.ts). */

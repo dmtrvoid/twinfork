@@ -6,6 +6,7 @@ import type { AgentMessage, PortalMessage, Rect, ScrollAnchor } from "../compare
 import { jump, originOf, parentOf, scrolls, scrollYOf } from "./dom.js";
 import type { Overlay } from "./overlay.js";
 import type { Page } from "./page.js";
+import { Standing } from "./standing.js";
 import { textRects } from "./text-marks.js";
 
 type Highlight = Extract<PortalMessage, { type: "highlight" }>;
@@ -62,14 +63,14 @@ function movingBox(el: Element, own: boolean): Element | null {
  * The box `el` (or its `place`) scrolls in, scrolled so that it is in the middle of what the top `high` px of the window show
  * of that box. Where the window's own scroll brought it to the middle already, the box stays.
  */
-function centreInBox(el: Element, high: number, place?: Rect) {
+function centreInBox(el: Element, high: number, place?: Rect, aim?: Rect) {
   const box = movingBox(el, !!place);
   if (!box) return;
   const b = box.getBoundingClientRect();
   // A box wholly under the lens: the middle of the box.
   const [top, bottom] = [Math.max(0, b.top), Math.min(high, b.bottom)];
   const [from, to] = bottom > top ? [top, bottom] : [b.top, b.bottom];
-  const r = standing(el, place);
+  const r = standing(el, place ?? aim);
   const mid = r.y + r.h / 2;
   if (Math.abs(mid - high / 2) < 1 && mid > from && mid < to) return;
   box.scrollTo({
@@ -78,18 +79,56 @@ function centreInBox(el: Element, high: number, place?: Rect) {
   });
 }
 
+/** Taller than the `room` it is to be seen in: what is brought there is its top. Null — it fits. */
+function fromTop(el: Element, room: number): { aim: Rect } | null {
+  const r = el.getBoundingClientRect();
+  return r.height > room ? { aim: { x: 0, y: 0, w: r.width, h: room } } : null;
+}
+
+/** Where the window and the box an element scrolls in are scrolled. */
+interface Scrolled {
+  y: number;
+  box: Element | null;
+  top: number;
+}
+const scrolledFor = (el: Element): Scrolled => {
+  const box = movingBox(el, false);
+  return { y: scrollY, box, top: box?.scrollTop ?? 0 };
+};
+/** Nobody has scrolled the page since; null — it still glides where it was sent. */
+const sameScroll = (s: Scrolled | null) =>
+  !s || (Math.abs(scrollY - s.y) <= 2 && (!s.box || Math.abs(s.box.scrollTop - s.top) <= 2));
+/** The window goes back as it came, gliding: a glide under way is turned round, not raced. */
+const putBack = (s: Scrolled) => {
+  void glide(s.y);
+  s.box?.scrollTo({ top: s.top, behavior: "instant" as ScrollBehavior });
+};
+
 /** The longest a glide to the selection is waited for: past it, the place is said as it is. */
 const GLIDE_LIMIT_MS = 900;
 
-/** The window glides to `y`; done when it stopped there (`scrollend`), or after `GLIDE_LIMIT_MS`. */
+/**
+ * The window glides to `y`; done when it stopped (`scrollend`) — there, or where the person took it —, or after
+ * `GLIDE_LIMIT_MS`. The end of a scroll made just before comes after the glide has begun: the page is still on its way then.
+ */
 function glide(y: number): Promise<void> {
   return new Promise((done) => {
-    const end = () => {
+    const over = () => {
       clearTimeout(timer);
       removeEventListener("scrollend", end);
       done();
     };
-    const timer = setTimeout(end, GLIDE_LIMIT_MS);
+    const end = () => {
+      const at = scrollY;
+      if (Math.abs(at - y) <= 2) return over();
+      requestAnimationFrame(() =>
+        requestAnimationFrame(() => {
+          if (scrollY === at && at !== from) over();
+        }),
+      );
+    };
+    const from = scrollY;
+    const timer = setTimeout(over, GLIDE_LIMIT_MS);
     addEventListener("scrollend", end);
     window.scrollTo({ top: y, behavior: "smooth" });
   });
@@ -100,7 +139,13 @@ export class Viewport {
   private muteScrollUntil = 0;
   private scrollFrame = 0;
   /** The element focused in the middle of the window, until the person scrolls or presses something in the page. */
-  private centred: { el: Element; place?: Rect; room?: number } | null = null;
+  private centred: { el: Element; place?: Rect; aim?: Rect; room?: number } | null = null;
+  /** Where the place the portal has a card at stands. */
+  private standing: Standing;
+  /** The px of the window left above what the portal has over its lower part (`uncover`); null — the whole window is seen. */
+  private room: number | null = null;
+  /** Brought into that room: where the page was left (null — it is on its way there), and what puts it back. */
+  private stood: { at: Scrolled | null; back: () => void } | null = null;
   /** The last focus asked for: one that came while a glide was under way answers instead of it. */
   private asked: Extract<PortalMessage, { type: "focus" }> | null = null;
 
@@ -109,6 +154,8 @@ export class Viewport {
     private overlay: Overlay,
     private post: (msg: AgentMessage) => void,
   ) {
+    this.standing = new Standing(post);
+    overlay.onDraw = () => this.standing.look();
     addEventListener(
       "scroll",
       () => {
@@ -137,14 +184,14 @@ export class Viewport {
    * it is there already.
    */
   private centre(smooth = false): Promise<void> | null {
-    const { el, place, room } = this.centred ?? {};
+    const { el, place, aim, room } = this.centred ?? {};
     if (!el?.isConnected) return null;
     this.muteScrollUntil = performance.now() + (smooth ? GLIDE_LIMIT_MS : 400);
     // The lens over the window's lower part: the middle of what is left above it.
     const high = Math.min(innerHeight, room ?? innerHeight);
     // What is fixed to the window stays where it is: the page under it is left alone, however many times it is asked.
     if (!pinned(el, ["fixed"])) {
-      const r = standing(el, place);
+      const r = standing(el, place ?? aim);
       const y = scrollY + r.y - (high - r.h) / 2;
       const most = document.documentElement.scrollHeight - innerHeight;
       const to = Math.max(0, Math.min(most, y));
@@ -152,7 +199,7 @@ export class Viewport {
       jump(y);
     }
     // The place of an element this version does not have: no element to scroll into view.
-    if (!place && outOfView(el))
+    if (!place && !(aim && fromTop(el, high)) && outOfView(el))
       el.scrollIntoView({
         block: "center",
         inline: "nearest",
@@ -160,7 +207,7 @@ export class Viewport {
       });
     // The window may not scroll at all (an app fixed to the window, its list a box of its own): the box the element is in
     // brings it to the middle of the room over the lens.
-    if (room !== undefined) centreInBox(el, high, place);
+    if (room !== undefined) centreInBox(el, high, place, aim);
     return null;
   }
 
@@ -228,6 +275,9 @@ export class Viewport {
       seam,
     }));
     this.overlay.set(highlight.visible, marks, seams, highlight.note);
+    const { stand: i } = highlight;
+    const el = i === undefined ? undefined : refs[i];
+    this.standing.follow(el && i !== undefined ? { el, seq: page.seq, i } : null);
   }
 
   /** Scroll an element into view and spotlight it; say where it ended up. */
@@ -238,10 +288,15 @@ export class Viewport {
       this.post({ type: "focused", seq: this.page.seq, i: m.i, rect: null });
       return;
     }
-    const { place, room } = m;
+    const { place, aim, room } = m;
     this.centred =
       m.align === "center"
-        ? { el, ...(place ? { place } : {}), ...(room !== undefined ? { room } : {}) }
+        ? {
+            el,
+            ...(place ? { place } : {}),
+            ...(aim ? { aim } : {}),
+            ...(room !== undefined ? { room } : {}),
+          }
         : null;
     // A glide under way: what is said waits for it; else it is said at once.
     const moved = this.centred ? this.centre(m.smooth === true) : null;
@@ -263,6 +318,7 @@ export class Viewport {
                     callout: d.callout,
                     ...(d.lines ? { lines: true as const } : {}),
                     spotlight: d.spotlight,
+                    ...(d.bare ? { bare: true as const } : {}),
                     ...(d.dim ? { dim: true as const } : {}),
                     decide: d.decide,
                     card: d.card,
@@ -275,6 +331,84 @@ export class Viewport {
     // selection — the node's whole box — stood for that place (2026-12-19).
     if (moved) void moved.then(() => this.asked === m && this.said(m, el));
     else this.said(m, el);
+  }
+
+  /**
+   * `el` brought into view for the portal to show (pointing.ts): to the middle — as the selection is —, or only if it is out of
+   * view. `at` — a place in it instead, from where its content starts. Taller than the window, it is seen from its top.
+   */
+  async bring(el: Element, centre: boolean, at?: Rect): Promise<void> {
+    if (centre) {
+      if (this.room === null) {
+        const part = at ? { place: at } : fromTop(el, innerHeight);
+        const mine = { el, ...(part ? { ...part, room: innerHeight } : {}) };
+        this.centred = mine;
+        await this.centre(true);
+        // The window is there; the box of the page the element scrolls in is still to be.
+        if (this.centred === mine) this.centre();
+      } else if (at) {
+        this.centred = { el, place: at, room: this.room };
+        await this.centre(true);
+      } else
+        await this.intoRoom(el, this.room, () => {
+          this.centred = { el };
+          void this.centre(true);
+        });
+      return;
+    }
+    if (!outOfView(el)) return;
+    this.muteScroll();
+    el.scrollIntoView({
+      block: "center",
+      inline: "nearest",
+      behavior: "instant" as ScrollBehavior,
+    });
+  }
+
+  /** The portal covers the window but for its top `room` px: `el`, if there is one, is brought into them. */
+  async uncover(el: Element | null, room: number): Promise<void> {
+    this.room = room;
+    if (!el) return;
+    const { stood } = this;
+    const was = scrolledFor(el);
+    // Brought there before — by a show, or into another room: the way back is still the one from where the page was.
+    const back = stood && sameScroll(stood.at) ? stood.back : () => putBack(was);
+    await this.intoRoom(el, room, () => {
+      this.muteScrollUntil = performance.now() + GLIDE_LIMIT_MS;
+      back();
+    });
+  }
+
+  /** The window is seen whole again: the page goes back, unless it was scrolled since. */
+  uncovered() {
+    const { stood } = this;
+    this.room = null;
+    this.stood = null;
+    if (!stood) return;
+    this.centred = null;
+    if (sameScroll(stood.at)) stood.back();
+  }
+
+  private async intoRoom(el: Element, room: number, back: () => void) {
+    this.centred = { el, room, ...fromTop(el, room) };
+    const mine: NonNullable<typeof this.stood> = { at: null, back };
+    this.stood = mine;
+    await this.centre(true);
+    if (this.stood !== mine) return;
+    // The person took the page over on the way: it is where they left it.
+    if (this.centred?.el === el) mine.at = scrolledFor(el);
+    else this.stood = null;
+  }
+
+  /** Where the element last asked for stands in the window; null — none was, or it is gone. */
+  standsAt(): Rect | null {
+    const el = this.asked && this.page.element(this.asked.seq, this.asked.i);
+    return el?.isConnected ? standing(el, this.asked?.place) : null;
+  }
+
+  /** The page is scrolled and put back for its picture: no scroll of the person's to follow. */
+  muteScroll() {
+    this.muteScrollUntil = Math.max(this.muteScrollUntil, performance.now() + 200);
   }
 
   /** Where the focused element stands now, said to the portal (once the page stopped gliding). */

@@ -77,17 +77,39 @@ export const configSchema = z
       .record(z.string().regex(/^[a-z][a-z0-9-]*$/, "lowercase name"), serviceSchema)
       .refine((s) => Object.keys(s).length > 0, "at least one service"),
     routes: z.array(z.string().startsWith("/")).default(["/"]),
-    login: z.strictObject({ path: z.string(), user: z.string(), password: z.string() }).nullable(),
+    login: z
+      .strictObject({
+        path: z.string(),
+        user: z.string(),
+        password: z.string(),
+        /** Makes this user in the databases Twinfork makes, after the seed (src/pairs/login-user.ts). */
+        create: command.optional(),
+      })
+      .nullable(),
     /**
      * `same` — both versions draw one sequence of `Math.random`, `crypto.getRandomValues` and `crypto.randomUUID`
      * (src/agent/random.ts): ids a page generates match; `native` — each its browser's own. Absent — `same`.
      */
     random: z.enum(["same", "native"]).optional(),
+    /**
+     * `on` — the branch's agent tells the branch as reasons (`.twinfork/reasons.json`, src/reasons/): the plugin asks for the
+     * file, the review shows the reasons above the list; `off` — neither, the list as before. Absent — `on`. YAML 1.2:
+     * `on` and `off` are words, not booleans.
+     */
+    reasons: z.enum(["on", "off"]).optional(),
   })
   .superRefine((config, ctx) => {
     // A template that names no service, or shifts what cannot shift, is said when the file is read — not when a version
     // starts.
     const names = Object.keys(config.services);
+    if (config.login?.create && !config.database) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["login", "create"],
+        message:
+          "needs `database`: the user is made only in the databases Twinfork makes, never in the project's own",
+      });
+    }
     for (const [service, s] of Object.entries(config.services)) {
       for (const [key, value] of Object.entries(s.env)) {
         for (const message of templateProblems(value, names)) {
@@ -98,5 +120,8 @@ export const configSchema = z
   });
 
 export type Config = z.infer<typeof configSchema>;
+
+/** The reasons mode of the project (`reasons:`): on unless the config says `off`. */
+export const reasonsOn = (config: Pick<Config, "reasons">): boolean => config.reasons !== "off";
 export type ServiceConfig = z.infer<typeof serviceSchema>;
 export type TestConfig = z.infer<typeof testSchema>;

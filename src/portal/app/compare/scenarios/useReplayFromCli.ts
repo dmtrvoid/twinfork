@@ -9,6 +9,7 @@
 // (src/compare/replay.ts); its summary is what goes back to the terminal.
 import { useEffect, useRef, useState } from "react";
 import { canPlay } from "../../../../compare/answering.js";
+import type { PlayItem } from "../../../../compare/replay.js";
 import { keeper } from "../../../keeper";
 import { useCompare } from "../model";
 import { loadItems, setHash, touchFiles, useLayer } from "./runs";
@@ -27,6 +28,8 @@ export function useReplayFromCli(hash: string) {
   latest.current = state;
   /** The CLI run this screen plays: its id, and the summary id it must be newer than. */
   const waiting = useRef<{ id: string; after: number } | null>(null);
+  /** A run taken and not played yet. */
+  const [taken, setTaken] = useState<{ id: string; items: PlayItem[] } | null>(null);
 
   // The pair, and its list: loaded again whenever the files change (`rev`).
   // biome-ignore lint/correctness/useExhaustiveDependencies: `rev` is the trigger
@@ -63,15 +66,18 @@ export function useReplayFromCli(hash: string) {
     const take = async () => {
       setPending(null);
       try {
-        if (!(await keeper.replay.ack(hash, id)).accepted) return;
-        const items = await loadItems(hash, await keeper.scenarios.list(hash));
+        const ack = await keeper.replay.ack(hash, id);
+        if (!ack.accepted) return;
+        // The CLI brought its own (the reasons' scenarios, `twinfork replay --reasons`); else the pair's files.
+        const items =
+          ack.items?.map((i) => ({ ...i, trial: true as const })) ??
+          (await loadItems(hash, await keeper.scenarios.list(hash)));
         if (!items.length) {
           const entries = { total: latest.current.entries.length, added: 0 };
           void keeper.replay.result(hash, id, { results: [], entries }).catch(() => {});
           return;
         }
-        waiting.current = { id, after: latest.current.scenarios.summary?.id ?? 0 };
-        actions.playScenarios(items, "all");
+        setTaken({ id, items });
       } catch {
         // The daemon went away or the run expired: nothing to play.
       }
@@ -89,7 +95,17 @@ export function useReplayFromCli(hash: string) {
       clearTimeout(timer);
       document.removeEventListener("visibilitychange", shown);
     };
-  }, [pending, can, hash, actions]);
+  }, [pending, can, hash]);
+
+  // Played once the way to a change shown to the person now has ended — by itself, in seconds: broken off, it would leave the
+  // change «not seen», and nothing would show it again.
+  const showing = state.scenarios.active && !!state.scenarios.current?.show;
+  useEffect(() => {
+    if (!taken || showing) return;
+    setTaken(null);
+    waiting.current = { id: taken.id, after: latest.current.scenarios.summary?.id ?? 0 };
+    actions.playScenarios(taken.items, "all");
+  }, [taken, showing, actions]);
 
   // The queue ended (played through, stopped or taken over): its summary goes to the terminal.
   const summary = state.scenarios.summary;

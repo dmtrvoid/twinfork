@@ -10,6 +10,7 @@ import type { PointedGroup } from "../../../../compare/highlight.js";
 import { pickedEdit } from "../../../../compare/rows.js";
 import { nextRow } from "../../../../compare/walk.js";
 import type { CompareActions, CompareState } from "../model";
+import { attempt, clearRefusal, lineOf } from "../review/refusal";
 
 /**
  * One decision of «Decide» or of the folded panel's rail: a group (its members, in the order J / K walk them, and the open
@@ -61,8 +62,11 @@ let now: Decide = {
 };
 const subs = new Set<() => void>();
 const set = (next: Partial<Decide>) => {
+  const was = now.chosen;
   now = { ...now, ...next };
   for (const fn of subs) fn();
+  // Another group is chosen, or none: what was refused was about the last one (review/refusal.ts).
+  if (now.chosen !== was) clearRefusal();
 };
 
 export const decide = {
@@ -108,12 +112,12 @@ export function acceptInRound(
   const rest = [...uids.slice(k + 1), ...uids.slice(0, k)];
   const next = rest.find(open);
   // Already decided: A only goes on, as elsewhere.
-  const said = open(item) ? actions.say(item, { type: "accept" }) : Promise.resolve();
-  void said
-    .then(() => {
-      if (next) actions.select(next);
-    })
-    .catch(() => {});
+  const said = open(item)
+    ? attempt(lineOf("item", item), () => actions.say(item, { type: "accept" }))
+    : Promise.resolve(true);
+  void said.then((taken) => {
+    if (taken && next) actions.select(next);
+  });
   return true;
 }
 
@@ -316,23 +320,31 @@ export function stepDecision(by: 1 | -1, state: CompareState, actions: CompareAc
   return true;
 }
 
-/** Accept a group's open members one after another (A on a chosen group, A on a group's exemplar in its lens). */
-export function acceptOpen(actions: Pick<CompareActions, "say">, open: readonly string[]): void {
-  void (async () => {
-    for (const c of acceptCalls(open)) await actions.say(c.uid, c.input);
-  })().catch(() => {});
+/**
+ * Accept a group's open members one after another (A on a chosen group, A on a group's exemplar in its lens), stopping at
+ * the first the review refuses — its words stand under the group (`refusal.ts`). false — it stopped.
+ */
+export async function acceptOpen(
+  actions: Pick<CompareActions, "say">,
+  open: readonly string[],
+): Promise<boolean> {
+  for (const c of acceptCalls(open))
+    if (!(await attempt(lineOf("item", c.uid), () => actions.say(c.uid, c.input)))) return false;
+  return true;
 }
 
 /**
- * A with a group chosen: accept its open members, one after another, then go to the next decision. false — no group
- * is chosen, A is the item's.
+ * A with a group chosen: accept its open members, one after another, then go to the next decision — a refusal leaves the
+ * group chosen. false — no group is chosen, A is the item's.
  */
 export function acceptChosen(state: CompareState, actions: CompareActions): boolean {
   const { k } = at(state);
   const d = now.order[k];
   if (!now.chosen || d?.kind !== "group") return false;
-  acceptOpen(actions, d.open);
   const next = now.order[(k + 1) % now.order.length];
-  if (next && next !== d) goTo(next, state, actions);
+  void acceptOpen(actions, d.open).then((taken) => {
+    // The person moved on meanwhile: their place is theirs.
+    if (taken && next && next !== d && now.chosen === d.key) goTo(next, state, actions);
+  });
   return true;
 }

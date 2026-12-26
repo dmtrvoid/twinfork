@@ -1,14 +1,29 @@
 // What `twinfork replay` prints and when. The screen does the playing (the engine lives in the
 // compare screen); the terminal only shows the way and the verdict.
+import type { ByCode } from "../compare/look-entry.js";
 import { plural } from "../text/labels.js";
 import { ONE_VERSION } from "../text/one-version-words.js";
-import { ACK_MS, REPLAY_CLI_POLL_MS, SCREEN_MS } from "../text/rules.js";
+import { ACK_MS, AGENT_SCREEN_MS, REPLAY_CLI_POLL_MS, SCREEN_MS } from "../text/rules.js";
 import type { ReplayResult, ReplayView } from "./replay-types.js";
 
 export const scenariosWord = (n: number) => `${n} ${plural(n, "scenario", "scenarios")}`;
 const stepsWord = (n: number) => `${n} ${plural(n, "step", "steps")}`;
 const entriesWord = (n: number) => `${n} ${plural(n, "item", "items")}`;
 const seconds = (ms: number) => `${(ms / 1000).toFixed(1)} s`;
+
+/** Under the results when a `look` names nothing there: what makes it name something. */
+const HIDDEN_WORDS =
+  "not seen where the steps end — the page covers it or keeps it closed; add the step that clears it";
+const LOOK_HINT =
+  "Fix each `look` marked ■: name the element as it stands on that screen — its `testid`, its whole text, or `tag` and `nth` `within` an ancestor — or give the part steps of its own.";
+
+/** Not found by its words, and the review shows it all the same: by what its own lines made. The words are still to be mended. */
+const byCodeWords = ({ entry: _, label, ...anchor }: ByCode, hidden: boolean) =>
+  `its words are not on the page where the steps end; ${
+    hidden
+      ? "what its lines of code made is there, and the page covers it or keeps it closed"
+      : "the review shows it by its lines of code"
+  }: ${label} — name it ${JSON.stringify(anchor)}`;
 
 /** «✓ modal-edit  4 steps  2.1 s» / «■ checkout  stopped: step 3 of 5» and the detail under it. */
 export function resultLines(results: ReplayResult["results"]): string[] {
@@ -17,7 +32,7 @@ export function resultLines(results: ReplayResult["results"]): string[] {
     0,
     ...results.filter((r) => r.ok).map((r) => stepsWord(r.steps).length),
   );
-  return results.flatMap((r) => {
+  const steps = (r: ReplayResult["results"][number]): string[] => {
     const name = r.name.padEnd(width);
     if (r.ok && r.reached)
       return [
@@ -33,16 +48,24 @@ export function resultLines(results: ReplayResult["results"]): string[] {
           : `stopped: step ${r.stoppedAt} of ${r.steps}`;
     const detail = (r.detail ?? "").split("\n").filter(Boolean);
     return [`■ ${name}  ${where}`, ...detail.map((d) => `    ${d}`)];
-  });
+  };
+  const looks = (r: ReplayResult["results"][number]) =>
+    (r.looks ?? []).map((x) =>
+      x.found
+        ? `    ✓ ${x.name}`
+        : `    ■ ${x.name}: ${x.byCode ? byCodeWords(x.byCode, !!x.hidden) : x.hidden ? HIDDEN_WORDS : "not found where the steps end"}`,
+    );
+  const missed = results.some((r) => r.looks?.some((x) => !x.found));
+  return [...results.flatMap((r) => [...steps(r), ...looks(r)]), ...(missed ? [LOOK_HINT] : [])];
 }
 
 export function entriesLine(e: ReplayResult["entries"]): string {
   return `List recomputed: ${entriesWord(e.total)}, ${e.added} new`;
 }
 
-/** 0 — every scenario went through; 2 — at least one stopped. */
+/** 0 — every scenario went through and each element it names is there; 2 — at least one stopped or is missing. */
 export const exitCodeOf = (results: ReplayResult["results"]): number =>
-  results.every((r) => r.ok) ? 0 : 2;
+  results.every((r) => r.ok && !r.looks?.some((x) => !x.found)) ? 0 : 2;
 
 export interface FollowDeps {
   /** One long poll of the run; null — nothing changed within `maxMs`. */
@@ -50,9 +73,23 @@ export interface FollowDeps {
   /** The compare screen of this pair. */
   url: string;
   count: number;
+  /**
+   * A person at a terminal waits for the screen they are told to open. An agent's shell does not: the screen is the
+   * person's, they are told of the review only after this check, and the agent gets the output when the command ends.
+   */
+  patient: boolean;
+  /** Take the run back: a screen opened later must not play what nobody waits for. */
+  cancel(): Promise<void>;
   log(line: string): void;
   now(): number;
 }
+
+/** What an agent hears when no screen is open: not a failure, and nothing for it or the person to do about it. */
+export const NOT_PLAYED = [
+  "The review is open on no screen, so the steps were not played: whether they reach their places is not known yet.",
+  "This is not a failure, and there is nothing to fix now. Do not run this again to wait for a screen, and do not ask the",
+  "person to run it: the steps of a change play in the review when the person opens that change.",
+];
 
 /** Wait for the screen to take the run, then for its verdict; print both. */
 export async function followReplay(deps: FollowDeps): Promise<number> {
@@ -68,7 +105,7 @@ export async function followReplay(deps: FollowDeps): Promise<number> {
         ? REPLAY_CLI_POLL_MS
         : hinted
           ? Math.min(REPLAY_CLI_POLL_MS, SCREEN_MS - elapsed)
-          : Math.max(1, ACK_MS - elapsed);
+          : Math.max(1, (deps.patient ? ACK_MS : AGENT_SCREEN_MS) - elapsed);
     const view = await deps.poll(budget);
     if (view) {
       state = view.state;
@@ -86,12 +123,18 @@ export async function followReplay(deps: FollowDeps): Promise<number> {
     }
     const waited = deps.now() - start;
     if (state === "waiting-screen") {
+      if (!deps.patient && waited >= AGENT_SCREEN_MS) {
+        await deps.cancel();
+        for (const line of NOT_PLAYED) log(line);
+        return 0;
+      }
       if (!hinted && waited >= ACK_MS) {
         hinted = true;
         log("The comparison of this branch is not open. Open:");
         log(`  ${deps.url}`);
         log("Waiting for the screen… (Ctrl+C to cancel)");
       } else if (hinted && waited >= SCREEN_MS) {
+        await deps.cancel();
         log("The comparison screen was never opened — run cancelled.");
         return 1;
       }

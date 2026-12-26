@@ -3,25 +3,6 @@
 import { counted } from "./labels.js";
 
 export const DIVERGED = {
-  title: (step: string) => `The versions diverged at ${step}`,
-  /** The click was on an element only one version has (`missing`): what it opened is that version's alone. */
-  newTitle: (step: string, acted: string) => `${cap(step)} — only in ${acted}`,
-  /**
-   * `missing` — the idle version has no such element; `unrepeated` — why it did not repeat the click at all. Neither —
-   * it repeated it and nothing came of it: only then «did nothing».
-   */
-  body: (acted: string, idle: string, hidden: number, missing = false, unrepeated?: string) =>
-    (missing
-      ? `${cap(idle)} has no such element — it is new in ${acted}, so the two show different states now. `
-      : unrepeated
-        ? `It changed the page in ${acted}; ${idle} did not repeat it: ${unrepeated}. The two show different states now. `
-        : `It changed the page in ${acted} and did nothing in ${idle}: the two show different states now. `) +
-    (hidden
-      ? `${counted(hidden, "difference", "differences")} since are its consequences — not counted.`
-      : "What differs from here on is its consequence — not counted."),
-  aligningTitle: (idle: string) => `Click in ${idle} to align the versions`,
-  aligningBody: (idle: string, acted: string) =>
-    `Your next click in ${idle} is not repeated in ${acted}: bring ${idle} to the state ${acted} shows.`,
   /** The card's one button, on the frame of the version that did not follow. */
   align: (idle: string) => `Point to it in ${idle}`,
   cancel: "Cancel",

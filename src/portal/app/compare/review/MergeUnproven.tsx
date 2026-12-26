@@ -1,6 +1,10 @@
 // The merge dialog's places the screen cannot prove (`Readiness.unproven`): one line each — why, the file, where —,
 // what to do instead of looking, and the tick «I checked these N myself» that «Merge anyway» waits for. The lines themselves
-// are in the file's card in «Decide»; here they are named, so the tick and the buttons stay in view.
+// are in the file's card in «Decide»; here they are named, so the tick and the buttons stay in view. A comment the agent has
+// not answered stands under them in a box of the same look: it is the person's own word, never folded with what is undecided.
+import type { ReactNode } from "react";
+import { WARNING_BOX } from "@/components/work";
+import { cn } from "@/lib/utils";
 import type { UnprovenFile } from "../../../../review/types.js";
 import { checkedHow, linesWord, TOP_LEVEL, UNSHOWN } from "../../../../text/unshown-words.js";
 
@@ -15,10 +19,7 @@ export function UnprovenPlaces({ files }: { files: readonly UnprovenFile[] }) {
       r.beyond?.kind !== "device" || (r.beyond.on.length === 1 && r.beyond.on[0] === TOP_LEVEL),
   );
   return (
-    <div
-      data-testid="merge-beyond"
-      className="max-h-[38dvh] overflow-y-auto rounded-lg border border-kind-changed/45 bg-kind-changed-soft px-2.5 py-2"
-    >
+    <div data-testid="merge-beyond" className={cn(WARNING_BOX, "max-h-[38dvh] overflow-y-auto")}>
       <div className="font-semibold text-kind-changed-ink">{UNSHOWN.beyondBlock}</div>
       <ul className="m-0 mt-1 list-none space-y-1 p-0 text-left">
         {files.flatMap((f) =>
@@ -45,6 +46,28 @@ export function UnprovenPlaces({ files }: { files: readonly UnprovenFile[] }) {
       <p className="mt-1.5 text-ui text-kind-changed-ink">
         {UNSHOWN.beyondDo(device, topLevelOnly)}
       </p>
+    </div>
+  );
+}
+
+/** The comments and objections the agent has not answered, a box for each thing they are on, by its name (in its quotes). */
+export function NoAnswers({ on }: { on: ReadonlyArray<{ id: string; name: ReactNode }> }) {
+  if (!on.length) return null;
+  return (
+    <div className="my-2 first:mt-0 last:mb-0 max-h-[38dvh] space-y-2 overflow-y-auto">
+      {on.map(({ id, name }) => (
+        <div
+          key={id}
+          data-testid={`merge-no-answer:${id}`}
+          className={cn(WARNING_BOX, "text-kind-changed-ink")}
+        >
+          <div className="font-semibold">{UNSHOWN.noAnswer}</div>
+          <div className="wrap-anywhere">
+            {name} — {UNSHOWN.noReply}
+          </div>
+          <div className="opacity-75">{UNSHOWN.leftUnanswered}</div>
+        </div>
+      ))}
     </div>
   );
 }

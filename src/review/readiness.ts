@@ -5,6 +5,7 @@
 
 import { HOLD_WORDS } from "../text/hold-words.js";
 import { isBlind, withoutViewingOf } from "./by-eye.js";
+import type { Told } from "./changes.js";
 import { roundChecked } from "./checked.js";
 import {
   fileWaitOf,
@@ -15,16 +16,16 @@ import {
   waitingIn,
 } from "./counting.js";
 import { countDecisions, entriesOf, type HeldItem, stepCausesOf } from "./decisions.js";
+import { holdingNotes } from "./notes.js";
 import {
   counts,
-  isQuestion,
-  liveNotes,
   objectionsByEdit,
   openObjections,
   roundOf,
   uncheckedIn,
   verdictOf,
 } from "./thread.js";
+import { toldStanding } from "./told.js";
 import type { MergeHold, Readiness, ReviewFile, ReviewItem } from "./types.js";
 import { beyondFilesOf, openBeyond, unshownFilesOf } from "./unshown-rows.js";
 
@@ -34,8 +35,58 @@ import { beyondFilesOf, openBeyond, unshownFilesOf } from "./unshown-rows.js";
  * seen in this round (`recheck`), no comment on the whole branch waits; no place the screen cannot prove waits for the
  * person's «I checked these myself» (`unproven`); no file was accepted without viewing. A round compared and opened with no
  * items is ready.
+ *
+ * `told` — what the branch is told as (reasons/telling.ts); null — nobody told it. Told, the changes are what the person decides
+ * (`ofChanges`). Every caller that has the pair passes it: without it the count is of a list the person does not decide by.
  */
-export function readiness(review: ReviewFile): Readiness {
+export function readiness(review: ReviewFile, told: Told | null = null): Readiness {
+  const own = ofItems(review);
+  return told ? ofChanges(review, own, told) : own;
+}
+
+/**
+ * The readiness of a branch told as changes: ready — the round was compared, every change is accepted having been seen, no piece
+ * of the code is outside them, and no word of the person's waits. Twinfork's own list is a check under the changes: what nobody
+ * spoke on there holds nothing; a comment or an objection of the person's on it does.
+ */
+function ofChanges(review: ReviewFile, own: Readiness, told: Told): Readiness {
+  const standing = toldStanding(review, told);
+  const byId = new Map(review.items.map((i) => [i.id, i]));
+  const open = own.open.filter((id) => {
+    const i = byId.get(id);
+    return i && (["remark", "fixed"].includes(verdictOf(i)) || openObjections(i).length > 0);
+  });
+  const left = standing.open.length + standing.commented.length;
+  const unviewed = standing.accepted.filter((r) => r.unseen).map((r) => r.name);
+  const holds: MergeHold[] = [
+    ...own.holds.filter((h) => h === "not-compared"),
+    ...(left || open.length || own.objections || own.notes ? ["undecided" as const] : []),
+    ...(standing.untold.length ? ["untold" as const] : []),
+    ...(unviewed.length ? ["unviewed" as const] : []),
+  ];
+  return {
+    ...own,
+    told: standing,
+    ready: holds.length === 0,
+    holds,
+    unproven: [],
+    unviewed,
+    open,
+    recheck: [],
+    files: { total: 0, accepted: 0, byWait: noFileWaits(), unshownLines: 0, partPages: 0 },
+    earlier: 0,
+    decisions: {
+      total: standing.accepted.length + left,
+      accepted: standing.accepted.length,
+      open: left,
+      recheck: 0,
+      earlier: 0,
+      ...(unviewed.length ? { unseen: unviewed.length } : {}),
+    },
+  };
+}
+
+function ofItems(review: ReviewFile): Readiness {
   const round = roundOf(review);
   const roots = rootsOf(review.items, round);
   const counted = review.items.filter((i) => counts(i, roots));
@@ -96,10 +147,12 @@ export function readiness(review: ReviewFile): Readiness {
   }
   // A difference just found, not tied to its edit yet: what it is of is not known, so nothing is done.
   open.push(...waitingIn(review.items, roots).map((i) => i.id));
-  // A comment on the whole branch made this round
-  // holds the branch as a comment on an item does — sent or not, it asks the agent for a commit; the next round frees it. A
+  // A comment on the whole branch of the going round
+  // holds the branch as a comment on an item does — sent or not, it asks the agent for a commit; the agent's commit after it
+  // was sent frees it. A
   // question does not: the agent answers it in words, no round comes, and nothing on screen could free it.
-  const notes = liveNotes(review.branchNotes, round).filter((n) => !isQuestion(n)).length;
+  const holding = holdingNotes(review.branchNotes, review.rounds);
+  const notes = holding.length;
   const unviewed = withoutViewingOf(review.items, round);
   // Touch in Safari, the on-screen keyboard, a timer: the preview cannot run them as they run there, so a look at the screen
   // does not settle them — the person's own check does (an accept by a look, or «checked by the person»). Not a kind of
@@ -130,6 +183,7 @@ export function readiness(review: ReviewFile): Readiness {
     objections,
     recheck,
     notes,
+    onChanges: holding.filter((n) => n.change).length,
     files: { ...files, partPages: partPages.size },
     earlier: counted.filter((i) => leftWithoutVerdict(i) && !causes.has(i.id)).length,
     // The same review in decisions — a group is one; the list is read from the review's own subjects.
@@ -143,13 +197,17 @@ export function readiness(review: ReviewFile): Readiness {
 /** Nothing is left for the person to decide — what still holds the merge, if anything, is not theirs to accept. */
 export const decidedAll = (r: Pick<Readiness, "holds">): boolean => !r.holds.includes("undecided");
 
+/** What a hold is about, by name: of `untold` the places of the code, else what was accepted without seeing it. */
+export const heldNames = (r: Pick<Readiness, "unviewed" | "told">, hold: string): string[] =>
+  hold === "untold" ? (r.told?.untold ?? []) : r.unviewed;
+
 /**
  * What is said in place of «ready to merge» once everything is accepted — the head, `twinfork status`, the status line;
  * undefined — ready, or the count itself says what is left.
  */
-export function holdWord(r: Pick<Readiness, "holds" | "unviewed">): string | undefined {
+export function holdWord(r: Pick<Readiness, "holds" | "unviewed" | "told">): string | undefined {
   if (!decidedAll(r)) return undefined;
   // Places the screen cannot prove stand in files not decided: the count says them, as it says those files.
   const hold = r.holds.find((h) => h !== "undecided" && h !== "unproven");
-  return hold ? HOLD_WORDS[hold].head(r.unviewed.length) : undefined;
+  return hold ? HOLD_WORDS[hold].head(heldNames(r, hold).length) : undefined;
 }

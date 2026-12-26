@@ -78,6 +78,9 @@ const STYLE_FILE = /\.(?:css|pcss|scss|sass|less)$/;
 /** A style a component takes by its import (`styles.card`), not by a class of the whole app. */
 const MODULE_STYLE = /\.module\.\w+$/;
 
+/** A test or a story of a component: it runs beside the app, not in it. */
+const BESIDE_APP = /\.(?:test|spec|stories|story|cy)\.[cm]?[jt]sx?$|(?:^|\/)__tests__\//;
+
 /** What runs on the way: the names of a file, and the exports they go out by; null — any of them. */
 interface Ran {
   locals: readonly string[];
@@ -131,6 +134,9 @@ class Walk {
       // The app's entry stands above its pages. What leads to none of them — a story, a test, code nobody takes — is run by none.
       else if (this.index.leadsToRoutes(file) || (!first && !this.index.hasRoutes))
         this.top(screen);
+      // It starts something of its own, with other modules in it, and no page of an app is read: the app's start, its routes
+      // written in a way this does not read. Beside an app that is read it is a script (a seed, a sign-in of the tests).
+      else if (!this.index.readsPages && this.index.starts(file)) this.untold.add("no-routes");
       else if (first) this.untold.add("unused");
       return;
     }
@@ -292,6 +298,11 @@ class Index {
     return this.v.routes.some((r) => !r.api && !r.layout);
   }
 
+  /** A page of an app is read, a server's own pages aside: they say nothing of how the app beside them writes its routes. */
+  get readsPages(): boolean {
+    return this.v.routes.some((r) => !r.api && !r.layout && !r.server);
+  }
+
   drawing = (file: string): readonly RouteDef[] => this.byFile.get(file) ?? [];
   serving = (file: string): readonly RouteDef[] => this.servers.get(file) ?? [];
   users = (file: string): ReadonlyArray<{ by: string; edge: ImportEdge }> =>
@@ -350,6 +361,15 @@ class Index {
   /** By imports the file leads to one that defines routes: it is the app's entry, or stands between. */
   leadsToRoutes(file: string): boolean {
     return this.leads(file, (f) => this.defining.has(f));
+  }
+
+  /** As it loads it calls something, and takes modules for it: an entry. A test and a story do so too, and are none. */
+  starts(file: string): boolean {
+    return (
+      !!this.v.graph.nodes.get(file)?.imports.length &&
+      !BESIDE_APP.test(file) &&
+      !!this.module(file)?.statements.some((s) => s.starts)
+    );
   }
 
   private leads(file: string, to: (f: string) => boolean): boolean {

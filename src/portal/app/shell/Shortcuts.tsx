@@ -8,7 +8,7 @@ import { Fragment, useSyncExternalStore } from "react";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Kbd } from "@/components/ui/kbd";
 import { type KeyId, keyCaps } from "../../../compare/keytable.js";
-import { KEY_WORDS, type KeyGroup, type KeyWord } from "../../../text/key-words.js";
+import { KEY_WORDS, type KeyGroup, type KeyWord, PAGE_PRESSES } from "../../../text/key-words.js";
 import { ZOOM_KEYS } from "../../../text/zoom-words.js";
 import { useHelpKey } from "./fold-keys";
 import { shortcuts as store } from "./shortcuts-state";
@@ -66,13 +66,13 @@ function Group({ title }: { title: KeyGroup }) {
   );
 }
 
-/** The zoom's chords and gestures (src/text/zoom-words.ts): the caps as drawn, ⌘ standing for Ctrl off a Mac too. */
-function ZoomGroup() {
+/** Chords, gestures and presses that are no keys of the table: the caps as drawn, ⌘ standing for Ctrl off a Mac too. */
+function Presses({ title, rows }: { title: string; rows: typeof ZOOM_KEYS }) {
   return (
-    <section data-key-group="Zoom">
-      <h3 className="mb-1 text-meta font-normal text-muted-foreground">Zoom</h3>
+    <section data-key-group={title}>
+      <h3 className="mb-1 text-meta font-normal text-muted-foreground">{title}</h3>
       <ul className="m-0 list-none p-0">
-        {ZOOM_KEYS.map((row) => (
+        {rows.map((row) => (
           <li
             key={row.label}
             data-key-row={row.label}
@@ -113,11 +113,14 @@ export function ShortcutsSheet() {
         <div className="mt-3 grid gap-x-10 gap-y-4 md:grid-cols-2">
           <div className="flex flex-col gap-4">
             <Group title="Versions and view" />
-            <ZoomGroup />
+            <Presses title="Zoom" rows={ZOOM_KEYS} />
             <Group title="Scenarios" />
             <Group title="Panels" />
           </div>
-          <Group title="Items" />
+          <div className="flex flex-col gap-4">
+            <Group title="Items" />
+            <Presses title="On the page" rows={PAGE_PRESSES} />
+          </div>
         </div>
         <p className="mt-4 text-meta leading-snug text-muted-foreground">
           Keys do nothing while the cursor is in a text field. Most of them work with focus on the

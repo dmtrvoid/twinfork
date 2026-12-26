@@ -21,19 +21,14 @@ import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
 import { cn } from "@/lib/utils";
 import { capOf } from "../../../../compare/keytable.js";
+import { isQuestion } from "../../../../review/notes.js";
 import {
   describeSubject,
   isEntry,
   objectionSends,
   type Piece,
 } from "../../../../review/subject.js";
-import {
-  effectAt,
-  isQuestion,
-  objectionAt,
-  taskText,
-  verdictOf,
-} from "../../../../review/thread.js";
+import { effectAt, objectionAt, taskText, verdictOf } from "../../../../review/thread.js";
 import type { EffectRef, ReviewItem, SayInput, Subject } from "../../../../review/types.js";
 import { BRANCH_UID } from "../../../../review/uid.js";
 import {
@@ -46,6 +41,7 @@ import {
 } from "../../../../text/review-words.js";
 import { FoldToggle } from "../../shell/FoldToggle";
 import { folds, useFold } from "../../shell/folds";
+import { usePageChange } from "../auto-lens";
 import { drop, escTop, raise } from "../esc-order";
 import { decides } from "../fresh-press";
 import { Change, headline } from "../headline";
@@ -57,7 +53,7 @@ import { composerTargetOf, fileSubjectOf, hereOf, isBranch } from "./comment-sub
 import { useReturnWhy } from "./DecisionBar";
 import { askedPatch, cameBackPatch, isFix, remarkInput, useDraft } from "./draft";
 import { useSay } from "./ItemActions";
-import { useDecision } from "./state";
+import { useCount, useDecision } from "./state";
 
 /** The keys that save the box (its `onKey`: Enter, also with ⌘ or Ctrl; Shift+Enter is a new line), as `aria-keyshortcuts` says them. */
 const SAVE_KEYS = "Enter Control+Enter Meta+Enter";
@@ -85,6 +81,8 @@ function SendBack() {
   const { actions } = useCompare();
   const d = useDecision();
   const why = useReturnWhy();
+  // Told as changes, the sending stands in the head, by the count of what it sends (ToldDecision.tsx).
+  if (useCount().told) return null;
   return (
     <Button
       variant={d?.conflict ? "pri" : "soft"}
@@ -298,7 +296,9 @@ function ComposerBox({ place }: { place: Place }) {
   const { state, actions } = useCompare();
   const inLens = place === "lens";
   const card = typeof place === "object" ? place.card : null;
-  const lensOpen = !!lensEntry(state);
+  // The line of a change the page shows by itself holds the box as its lens would.
+  const onPage = usePageChange() !== null;
+  const lensOpen = !!lensEntry(state) || onPage;
   // The asks are heard by the lens's box while a lens is open, else by the panel's: the one always drawn.
   const asks = !card && inLens === lensOpen;
   const cards = useHosts();
@@ -308,15 +308,17 @@ function ComposerBox({ place }: { place: Place }) {
   const [draft, change] = useDraft();
   const { text, asked, seen, parked } = draft;
   const selected = hereOf(state);
+  // Told as changes, a comment on one is written in its card: the box speaks to the whole branch, whatever stands lit on the
+  // site — unless an item of Twinfork's own list asked for it.
+  const told = !!useCount().told;
+  const here = told ? null : selected;
   // The words stay with the item they were begun about, however the box was opened (by its line
   // too, where no ask names the item): the first word typed fixes the target to the item selected then. A selection
   // moved afterwards — a frame's J, the list rebuilt by a snapshot — changes neither the addressee nor the title.
   // With nothing in front the words are the whole branch's, and stay so.
   const setText = (next: string) =>
     change(
-      next.trim() && !asked
-        ? { text: next, asked: composerTargetOf(null, selected) }
-        : { text: next },
+      next.trim() && !asked ? { text: next, asked: composerTargetOf(null, here) } : { text: next },
     );
   const setAsked = (asked: ComposerTarget | null) => change({ asked });
   // «Make it a fix»: the words end in «?» and the person wants them done, not answered.
@@ -336,7 +338,8 @@ function ComposerBox({ place }: { place: Place }) {
     change({ seen: selected });
     const moved = lastSelected.current !== selected;
     lastSelected.current = selected;
-    if (moved && !text.trim() && asked && asked.item !== selected) return setAsked(null);
+    if (moved && !text.trim() && asked && asked.item !== selected && !(told && isBranch(asked)))
+      return setAsked(null);
     const back = cameBackPatch(draft, selected);
     if (back) change(back);
   }, [selected, text, asked, parked]);
@@ -357,7 +360,7 @@ function ComposerBox({ place }: { place: Place }) {
     actions.takeComposer(ask.n);
   }, [ask?.n, asks]);
 
-  const target = composerTargetOf(asked, selected);
+  const target = composerTargetOf(asked, here);
   // The box about the selected item stands in its card when that card is drawn here; the rest at the foot.
   const inCard =
     !lensOpen && !isBranch(target) && !!selected && target.item === selected && cards.has(selected);
@@ -417,15 +420,18 @@ function ComposerBox({ place }: { place: Place }) {
           <button
             type="button"
             className="flex min-w-0 flex-1 cursor-text items-center gap-1.5 self-stretch rounded-l-xl pl-2.5 text-left text-ui text-muted-foreground outline-none focus-visible:outline-2 focus-visible:outline-ring"
-            aria-keyshortcuts={capOf("remark")}
+            aria-keyshortcuts={told ? undefined : capOf("remark")}
             onClick={unfold}
           >
             <span className="min-w-0 flex-1 truncate">
-              {selected ? COMPOSER.line : COMPOSER.lineBranch}
+              {here ? COMPOSER.line : COMPOSER.lineBranch}
             </span>
-            <Kbd variant="quiet" aria-hidden>
-              {capOf("remark")}
-            </Kbd>
+            {/* C is the open change's then. */}
+            {!told && (
+              <Kbd variant="quiet" aria-hidden>
+                {capOf("remark")}
+              </Kbd>
+            )}
           </button>
           <SendBack />
         </div>
@@ -521,7 +527,7 @@ function ComposerBox({ place }: { place: Place }) {
         }}
       >
         <div className="flex min-w-0 shrink-0 items-center gap-1.5">
-          {!objection && (selected || branch) ? (
+          {!objection && (selected || branch) && !(told && branch) ? (
             <ScopeChips
               here={selected}
               isFile={subject?.kind === "file" && !branch && target.item === selected}

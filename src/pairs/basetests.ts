@@ -63,6 +63,7 @@ import { runCommand } from "../proc.js";
 import type { PairLife } from "../proxy/registry.js";
 import { Serial } from "../serial.js";
 import type { Pair } from "../types.js";
+import { pnpmFolder, withPnpm } from "./pnpm.js";
 import { errorCause, pgInstance, runtime } from "./steps.js";
 import { type TestsGraph, testsGraph } from "./tests-graph.js";
 import { readTestsMode } from "./tests-mode.js";
@@ -402,6 +403,7 @@ export class BaseTestsRunner extends EventEmitter<{ change: [string] }> {
       // 3. the copy's own dependencies, every round: what `install` reads is its business
       const { env, ports } = await this.env(pair, config);
       held = ports;
+      let pnpm: string | undefined;
       const exec = async (command: string, onStage: RunStage, extra?: Record<string, string>) => {
         signal.throwIfAborted();
         stage = onStage;
@@ -411,7 +413,7 @@ export class BaseTestsRunner extends EventEmitter<{ change: [string] }> {
         const limit = AbortSignal.any([signal, AbortSignal.timeout(COMMAND_LIMIT_MS)]);
         const r = await runCommand(command, {
           cwd: dir,
-          env: { ...env, ...extra },
+          env: withPnpm({ ...env, ...extra }, pnpm),
           signal: limit,
           onLine: (l) => {
             out.push(l);
@@ -438,7 +440,12 @@ export class BaseTestsRunner extends EventEmitter<{ change: [string] }> {
           );
         }
       };
-      if (config.install) await must(config.install, "install");
+      /** For the code the copy now holds: which pnpm it asks for is a part of it. */
+      const install = async () => {
+        pnpm = await pnpmFolder(dir, env, signal, say);
+        if (config.install) await must(config.install, "install");
+      };
+      await install();
       // 4. a fresh database for the tests — before every run of a file, so one file's rows are not the next one's (and the
       //    branch's version of a file does not run on what base's version of it left). Migrate and seed run once per code of
       //    the copy: what they left is kept as a template, the next runs take a copy of it; the pass on base's code (6)
@@ -551,7 +558,7 @@ export class BaseTestsRunner extends EventEmitter<{ change: [string] }> {
         const asked = controlAsked(judgement);
         say(`$ pass on base ${base.slice(0, 7)}: control ${asked.join(", ") || "none"}`);
         await resetTo(base);
-        if (config.install) await must(config.install, "install");
+        await install();
         for (const f of files.filter((x) => asked.includes(x.path))) {
           const r = await runOne(f, "a");
           control.set(f.path, r);
@@ -664,7 +671,7 @@ export class BaseTestsRunner extends EventEmitter<{ change: [string] }> {
       this.mainRoot,
       config,
       { ...rt, tag: `${pair.hash}-tests` },
-      databaseService(this.mainRoot, config),
+      databaseService(this.mainRoot, config, rt.dir),
     );
     if (rt.dbPort) repointToTestsDatabase(env, rt.dbPort);
     return { env, ports };

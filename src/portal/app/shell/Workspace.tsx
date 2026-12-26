@@ -17,14 +17,14 @@ export function Workspace({
 }: {
   /** The review sidebar is drawn; it reads the open review from the address. Off — a narrow window, the agent's window. */
   sidebar?: boolean;
-  /** The agent's built-in window (`/review/<branch>`, ReviewWindow.tsx): narrow whatever its width. */
+  /** The agent's built-in window (`/review/<branch>`, ReviewWindow.tsx): narrow by its width, as any window. */
   agent?: boolean;
   children: ReactNode;
 }) {
   const wide = useIsWide();
   // The shell's keys (B, T, F, ?) are heard wherever the workspace is drawn.
   useShellKeys();
-  const narrow = isNarrow(agent, wide);
+  const narrow = isNarrow(wide);
   const info = useMemo(() => ({ narrow, wide, agent, sidebar }), [narrow, wide, agent, sidebar]);
   return (
     <WorkspaceContext.Provider value={info}>

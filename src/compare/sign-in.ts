@@ -8,16 +8,38 @@
 // it are not compared», and over such a page that would be false. A page this does not recognise says nothing, as before.
 import type { Snapshot } from "./protocol.js";
 
+/** An `<input>` of a page, as either reader has it: a node of a snapshot, or a tag of a server's HTML. */
+export interface InputField {
+  type?: string;
+  autocomplete?: string;
+  visible: boolean;
+}
+
 const USER_TYPES = new Set(["text", "email", "tel", "search", ""]);
 
-export function signInPage(snapshot: Snapshot | null | undefined): boolean {
-  if (!snapshot) return false;
-  const fields = snapshot.nodes.filter((n) => n.tag === "input" && n.visible);
-  const passwords = fields.filter((n) => n.attrs.type?.toLowerCase() === "password");
+/** Exactly one visible password field, and it is not for a new password. */
+function onePassword(fields: readonly InputField[]): boolean {
+  const passwords = fields.filter((f) => f.visible && f.type?.toLowerCase() === "password");
   const [only] = passwords;
   if (passwords.length !== 1 || !only) return false;
-  if (only.attrs.autocomplete?.toLowerCase().split(/\s+/).includes("new-password")) return false;
-  return fields.some((n) => USER_TYPES.has((n.attrs.type ?? "text").toLowerCase()));
+  return !only.autocomplete?.toLowerCase().split(/\s+/).includes("new-password");
+}
+
+/**
+ * The rule itself, over the input fields of a page. Two readers: the snapshot (`signInPage`) and the HTML a version's
+ * server answers, before any page is opened (`signInHtml`, src/web-service.ts).
+ */
+export const signInFields = (fields: readonly InputField[]): boolean =>
+  onePassword(fields) &&
+  fields.some((f) => f.visible && USER_TYPES.has((f.type ?? "text").toLowerCase()));
+
+const inputsOf = (snapshot: Snapshot): InputField[] =>
+  snapshot.nodes
+    .filter((n) => n.tag === "input")
+    .map((n) => ({ type: n.attrs.type, autocomplete: n.attrs.autocomplete, visible: n.visible }));
+
+export function signInPage(snapshot: Snapshot | null | undefined): boolean {
+  return !!snapshot && signInFields(inputsOf(snapshot));
 }
 
 const CONTROL_TAGS = new Set(["a", "button", "select", "textarea"]);
@@ -32,14 +54,8 @@ const GATE_CONTROLS_MAX = 8;
  * is on it and the other is not: a page the review cannot see behind (`diffSnapshots`).
  */
 export function signInGate(snapshot: Snapshot | null | undefined): boolean {
-  if (!snapshot) return false;
+  if (!snapshot || !onePassword(inputsOf(snapshot))) return false;
   const visible = snapshot.nodes.filter((n) => n.visible);
-  const passwords = visible.filter(
-    (n) => n.tag === "input" && n.attrs.type?.toLowerCase() === "password",
-  );
-  const [only] = passwords;
-  if (passwords.length !== 1 || !only) return false;
-  if (only.attrs.autocomplete?.toLowerCase().split(/\s+/).includes("new-password")) return false;
   const controls = visible.filter(
     (n) =>
       CONTROL_TAGS.has(n.tag) || (n.tag === "input" && n.attrs.type?.toLowerCase() !== "hidden"),

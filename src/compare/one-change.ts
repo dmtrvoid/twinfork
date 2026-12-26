@@ -7,9 +7,9 @@
 import { matches } from "../branchmap/templates.js";
 import type { MapFile } from "../branchmap/types.js";
 import { isPackageFile } from "../data/locate.js";
-import type { FrontFacts } from "../data/types.js";
+import type { FrontFacts, WrittenPlace } from "../data/types.js";
 import { type OnePage, resultOf, wordsOf } from "../review/signature.js";
-import type { Side } from "../types.js";
+import { SIDES, type Side } from "../types.js";
 import { type AnchorIndex, anchorKey } from "./anchor.js";
 import type { ElementEntry, Entry, Visit } from "./list.js";
 import type { DiffItem, ItemKind } from "./types.js";
@@ -65,6 +65,19 @@ export interface ElementCode {
   line: number;
   /** The component: «ExpenseForm». */
   name: string;
+  /**
+   * By what of the component's own markup the element is on the page, in each version that has it: null — not told there; none for
+   * one that has it — its page has not said yet. Absent — saved before it was asked.
+   */
+  by?: Partial<Record<Side, DrawnBy | null>>;
+}
+
+/** The way from a component down to an element it draws: what of its markup leads there, as the page tells it. */
+export interface DrawnBy {
+  /** The components on the way, the one the element is nearest to first: `<ArticleGrid>` of a page, for a picture in it. */
+  via: string[];
+  /** The markup of the component's file nearest around the element (the column from 0): its own, or of what it stands in. */
+  at?: { line: number; column?: number };
 }
 
 /**
@@ -91,6 +104,84 @@ export function codeOfNode(
     own ??= code;
   }
   return own;
+}
+
+/** A version's page as its elements' code is read: what React says of it, and which node stands in which. */
+export interface PageRead {
+  front: Pick<FrontFacts, "comps" | "owner" | "places">;
+  nodes: ReadonlyArray<{ parent: number }>;
+}
+
+/** The code of an item's element (`codeOfNode`), of the branch first, with the way down to it in each version that has it. */
+export function codeOfElement(
+  item: Pick<DiffItem, Side>,
+  pages: Record<Side, PageRead | null>,
+  changed: (served: string) => boolean,
+): ElementCode | null {
+  const side: Side = item.branch !== undefined ? "branch" : "base";
+  const [node, page] = [item[side], pages[side]];
+  const code = node === undefined || !page ? null : codeOfNode(page.front, node, changed);
+  if (!code) return null;
+  const by: NonNullable<ElementCode["by"]> = {};
+  for (const at of SIDES) {
+    const [there, read] = [item[at], pages[at]];
+    if (there !== undefined && read) by[at] = drawnBy(read.front, read.nodes, there, code);
+  }
+  return { ...code, by };
+}
+
+/**
+ * By what of the markup of `code` the page has the element `node` (`DrawnBy`); null — `code` does not draw it there. A Server
+ * Component leaves no place of its own tag on the page, only its name on the way: both are told, the code says the rest
+ * (src/branchmap/beside.ts).
+ */
+export function drawnBy(
+  front: Pick<FrontFacts, "comps" | "owner" | "places">,
+  parents: ReadonlyArray<{ parent: number }>,
+  node: number,
+  code: Pick<ElementCode, "file" | "name">,
+): DrawnBy | null {
+  const via: string[] = [];
+  let c = front.owner[node] ?? -1;
+  for (let comp = front.comps[c]; ; comp = front.comps[c]) {
+    // None left, or a loop of parents.
+    if (!comp || via.length > front.comps.length) return null;
+    if (comp.name === code.name && comp.src?.file === code.file) break;
+    via.push(comp.name);
+    c = comp.parent;
+  }
+  const written = writtenIn(front.places, code.file);
+  for (let n = node, steps = 0; n >= 0 && steps <= parents.length; steps++) {
+    const at = written.get(n);
+    if (at) return { via, at };
+    n = parents[n]?.parent ?? -1;
+  }
+  return { via };
+}
+
+type Written = ReadonlyMap<number, NonNullable<DrawnBy["at"]>>;
+/** The list asks of each of its elements, of a page of thousands: the places of a snapshot are read once a file. */
+const WRITTEN = new WeakMap<readonly WrittenPlace[], Map<string, Written>>();
+
+/** Which tag of `file` begins at each node of the page; of several, the inner one: it is written after the outer. */
+function writtenIn(places: readonly WrittenPlace[] | undefined, file: string): Written {
+  if (!places) return new Map();
+  const files = WRITTEN.get(places) ?? new Map<string, Written>();
+  WRITTEN.set(places, files);
+  const known = files.get(file);
+  if (known) return known;
+  const out = new Map<number, NonNullable<DrawnBy["at"]>>();
+  for (const { line, column, nodes, file: of } of places) {
+    if (of !== file) continue;
+    const at = { line, ...(column === undefined ? {} : { column }) };
+    for (const n of nodes) {
+      const had = out.get(n);
+      if (!had || line > had.line || (line === had.line && (column ?? 0) > (had.column ?? 0)))
+        out.set(n, at);
+    }
+  }
+  files.set(file, out);
+  return out;
 }
 
 /** One page an element's change was seen on, and what it showed there. */
@@ -294,7 +385,12 @@ export function upsertPage(pages: PageResult[], r: PageResult): PageResult[] {
 
 /** The same code to the line (or both none): nothing new to take. */
 const sameLine = (a: ElementCode | null | undefined, b: ElementCode | null): boolean =>
-  a === b || (!!a && !!b && sameCode(a, b) && a.line === b.line);
+  a === b ||
+  (!!a &&
+    !!b &&
+    sameCode(a, b) &&
+    a.line === b.line &&
+    JSON.stringify(a.by) === JSON.stringify(b.by));
 
 /**
  * `from` joined into `into` — `into`'s identity and way there, the pages of both (the live one's result is
@@ -316,7 +412,7 @@ export function joinEntries(into: ElementEntry, from: ElementEntry): ElementEntr
     keys: live.keys,
     item: live.item,
     live: into.live || from.live,
-    code: into.code ?? from.code ?? null,
+    code: live.code ?? into.code ?? from.code ?? null,
     on: joinPages(into, from, live === from),
     ...(namedKey !== undefined ? { namedKey } : {}),
     ...(live.shown
@@ -364,6 +460,22 @@ export function joinSame(
   return { entries: out, moved };
 }
 
+/** One version redrew its page and has not told of it yet: till then the element stands there where it stood. */
+export function withWay(
+  code: ElementCode,
+  had: ElementCode | null | undefined,
+  item: Pick<DiffItem, Side>,
+): ElementCode {
+  if (!sameCode(code, had)) return code;
+  const by: NonNullable<ElementCode["by"]> = {};
+  for (const s of SIDES)
+    if (item[s] !== undefined) {
+      const way = code.by?.[s] === undefined ? had?.by?.[s] : code.by[s];
+      if (way !== undefined) by[s] = way;
+    }
+  return { ...code, by };
+}
+
 /**
  * The React facts of the snapshots on screen came — the code of the live elements is known now, and each
  * takes it. One joined to the item of another page by its element and change alone (`unsure`) stays there when the
@@ -379,7 +491,8 @@ export function recode(
   const own: ElementEntry[] = [];
   const split: Record<string, string> = {};
   for (const e of entries) {
-    const code = isElement(e) && e.live ? keys.codeOf(e.item) : undefined;
+    const now = isElement(e) && e.live ? keys.codeOf(e.item) : undefined;
+    const code = isElement(e) && now ? withWay(now, e.code, e.item) : now;
     if (!isElement(e) || code === undefined) {
       out.push(e);
       continue;
@@ -391,7 +504,7 @@ export function recode(
     const { unsure: _u, ...confirmed } = e;
     const page = e.shown?.page ?? e.page;
     if (oneChange({ ...changeOf(e), page, code }, changeOf(e), keys) === "same") {
-      out.push(confirmed);
+      out.push({ ...confirmed, code });
       continue;
     }
     // Other code than the item's: the change here is an item of its own, found here now.

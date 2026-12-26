@@ -12,19 +12,22 @@ import { existsSync, readFileSync } from "node:fs";
 import { createServer, type Server, type ServerResponse } from "node:http";
 import { extname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
-import { ADAPTERS } from "../adapters/registry.js";
+import { connectLines, findAdapter } from "../adapters/registry.js";
 import type { AgentSession } from "../adapters/types.js";
 import { testsProof } from "../basetests/proof.js";
 import { BranchMaps } from "../branchmap/service.js";
 import { parseChoice } from "../compare/device-choice.js";
 import { loadConfig } from "../config/load.js";
 import { listBranches } from "../git/branches.js";
-import { branchCommits, branchKnown, branchTip, localName, mainRef } from "../git/index.js";
+import { branchCommits, branchKnown, branchTip, headOf, localName, mainRef } from "../git/index.js";
 import { type BaseTestsRunner, keyOf } from "../pairs/basetests.js";
 import { readDevice, writeDevice } from "../pairs/device-setting.js";
 import { LimitError } from "../pairs/manager.js";
 import { Places } from "../places/service.js";
 import { openUrl, tailFile } from "../proc.js";
+import { toldAsReasons, toldOf } from "../reasons/telling.js";
+import { isOwnSubject } from "../review/commit-words.js";
+import { folderKept, switchToMain } from "../review/merge.js";
 import { reviewRoutes } from "../review/routes.js";
 import { dropSelfAccept } from "../review/self-accept.js";
 import { Reviews } from "../review/service.js";
@@ -42,10 +45,12 @@ import {
 import { scenarioDirs } from "../scenarios/dirs.js";
 import type { ReplayHub } from "../scenarios/replay-hub.js";
 import { scenarioRoutes } from "../scenarios/routes.js";
-import { stateDir } from "../state.js";
+import { branchHash, stateDir } from "../state.js";
+import { reviewAddress, reviewAddressNow } from "../text/review-address.js";
 import { type Pair, SIDES, type Side, STEP_IDS, type StepId } from "../types.js";
 import { updateAvailable } from "../update/check.js";
 import { packageVersion } from "../version.js";
+import { AwaitedTellings } from "./awaited.js";
 import { branchmapRoutes } from "./branchmap-routes.js";
 import { appLink, chatOf } from "./chat.js";
 import { type CompareServices, compareRoutes, portalOrigin } from "./compare-routes.js";
@@ -55,9 +60,11 @@ import { mapWrites } from "./map-writes.js";
 import { noiseRoutes } from "./noise-routes.js";
 import { placesRoutes } from "./places-routes.js";
 import { pointRoutes } from "./points-routes.js";
+import { reasonsRoutes } from "./reasons-routes.js";
 import { followRounds } from "./round.js";
 import { summaryRoutes } from "./summary-routes.js";
 import { rootMeta } from "./token.js";
+import { askedOf, Turns } from "./turns.js";
 import { startAgent, wakeStateOf } from "./wake.js";
 
 /** The built React app (dist/portal/app next to the compiled server). */
@@ -101,6 +108,10 @@ export interface PortalOptions {
    * CLI. Without one the portal makes its own — the page gets it either way.
    */
   token?: string;
+  /** Opens a link on this machine (`openUrl`); a test puts its own, to see the address without a browser. */
+  openUrl?: (url: string) => Promise<boolean>;
+  /** How often the processes of the agents at work are looked at (`AGENT_LOOK_MS`); a test looks sooner. */
+  agentLookMs?: number;
 }
 
 /**
@@ -139,6 +150,13 @@ function serveApp(
   );
 }
 
+/** How often the processes of the agents at work are looked at: a syscall each. */
+const AGENT_LOOK_MS = 5_000;
+
+/** The pid a request names; null — none, or no process of one's own: 0 and below name groups of processes to `kill`. */
+const pidOf = (pid: unknown): number | null =>
+  Number.isSafeInteger(pid) && Number(pid) > 1 ? Number(pid) : null;
+
 export function createPortal(
   manager: ManagerPort,
   meta: { repo: string; root: string },
@@ -148,6 +166,9 @@ export function createPortal(
   const installed = packageVersion();
   const token = opts.token ?? newToken();
   const compare = opts.compare;
+  const openLink = opts.openUrl ?? openUrl;
+  /** Gone once the branch is told or its review is removed — made anew (`review --recreate`), it is still to be told. */
+  const awaited = new AwaitedTellings();
   const clients = new Set<ServerResponse>();
   const broadcast = (event: string, data: unknown) => {
     const msg = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
@@ -168,13 +189,43 @@ export function createPortal(
   manager.on("removed", (hash) =>
     sayOf(hash, "removed", { hash, ...(discarding.has(hash) ? { discarded: true } : {}) }),
   );
-  /** Every scenario plays in the open compare screens (as `twinfork replay` does). */
+  /**
+   * Every scenario plays in the open compare screens (as `twinfork replay` does) — unless the branch is told as reasons. Asked
+   * again as a screen takes the run: an agent tells its branch after the review is up, and the run waiting since then would
+   * stop the show of the change the review opens on.
+   */
   const playScenarios = (hash: string) => {
-    const run = opts.replays.create(hash);
+    const untold = () => {
+      const pair = manager.get(hash);
+      return !pair || !toldAsReasons(meta.root, pair);
+    };
+    if (!untold()) return;
+    const run = opts.replays.create(hash, undefined, untold);
     broadcast("replay", { hash, id: run.id });
   };
 
   const sessions = new Map<string, AgentSession>();
+  const turns = new Turns(sessions);
+  /** The branches whose review gave the agent something since a turn last began there (`askedOf`). */
+  const given = new Set<string>();
+  const sayTurn = (branch: string) => broadcast("sessions", { branches: [branch] });
+  const sayTelling = (hashes: string[]) => {
+    for (const hash of hashes) broadcast("reasons", { hash });
+  };
+  /** An agent of the branch was heard; `sure` — it was an agent, and not perhaps the person. */
+  const heardOn = (branch: string, sure: boolean) => {
+    if (turns.heardOn(branch, Date.now(), sure)) sayTurn(branch);
+    const hash = branchHash(branch);
+    if (awaited.heard(hash, Date.now())) sayTelling([hash]);
+  };
+  /** The session is over: its turn is, what it promised to tell is not told by it, and the branch has it no more. */
+  const sessionGone = (id: string) => {
+    const was = sessions.get(id)?.branch;
+    turns.forget(id, Date.now());
+    sessions.delete(id);
+    sayTelling(awaited.gone(id, Date.now()));
+    if (was) sayTurn(was);
+  };
   const agentState = (agent: string) => join(stateDir(meta.root, "adapters"), agent);
   const wakeAs = (p: Pair) => wakeStateOf(sessions.values(), p.branch, agentState);
   // «accept such edits by themselves» is gone — its file is put away
@@ -183,12 +234,21 @@ export function createPortal(
   const reviews = new Reviews({
     root: meta.root,
     scenarioDirs: (p) => scenarioDirs(p, meta.root),
+    told: (p) => toldOf(meta.root, p),
+    agentWaits: (p) => wakeAs(p) === "waiting",
     // Only a discard asks: the branch is deleted already.
     removePair: (hash) => {
       discarding.add(hash);
       return manager.remove(hash).finally(() => discarding.delete(hash));
     },
   });
+  /** Why a turn that begins on the branch now does. */
+  const askedOn = async (branch: string) => {
+    const sent = given.delete(branch);
+    const pair = manager.get(branchHash(branch));
+    const store = pair && (await reviews.look(pair).catch(() => undefined));
+    return askedOf(sent, store?.get() ?? null);
+  };
   const branchmaps = compare
     ? new BranchMaps({
         root: meta.root,
@@ -220,6 +280,10 @@ export function createPortal(
     ? new Places({ placesOf: (p) => branchmaps.places(p), broadcast })
     : null;
   manager.on("removed", (hash) => places?.forget(hash));
+  const recreating = new Set<string>();
+  manager.on("removed", (hash) => {
+    if (!recreating.has(hash)) awaited.drop(hash);
+  });
   // The round: a new commit of the branch, the pair up on it (src/round/round.ts decides).
   followRounds(manager, {
     root: meta.root,
@@ -228,6 +292,13 @@ export function createPortal(
     broadcast,
     play: playScenarios,
     mapNow: maps.now,
+  });
+  // A new commit of the branch says its agent is at work — unless Twinfork made it (a Send).
+  manager.on("tip", (p, { to }) => {
+    void headOf(meta.root, to).then(
+      ({ subject }) => isOwnSubject(subject) || heardOn(p.branch, false),
+      () => {},
+    );
   });
   // A pair found up at the keeper's start says no «change» — the map of its round is the keeper's
   // to write now, as for a pair that comes up (`compute-map`), not at the first frame's report. One on an older commit is
@@ -358,7 +429,13 @@ export function createPortal(
           seenAt: Date.now(),
           ...(chat ? { chat } : {}),
         };
+        const was = sessions.get(s.id)?.branch;
+        // It is here: what is left of a process of it that was killed must not end it at the next look.
+        if (turns.isGone(s.id)) turns.forget(s.id, Date.now());
         sessions.set(s.id, s);
+        // An agent puts its session anew each turn: the pages hear only of one that came to a branch.
+        if (was !== s.branch)
+          broadcast("sessions", { branches: was ? [was, s.branch] : [s.branch] });
         send(res, 200, s);
       },
     },
@@ -367,7 +444,35 @@ export function createPortal(
       method: "DELETE",
       path: "/api/sessions/:id",
       handler: ({ res, params }) => {
-        sessions.delete(params.id ?? "");
+        const id = params.id ?? "";
+        sessionGone(id);
+        send(res, 200, {});
+      },
+    },
+    // The session's turn: a prompt began it, a stop was held and the agent goes on, it ended.
+    {
+      method: "PUT",
+      path: "/api/sessions/:id/turn",
+      handler: async ({ req, res, params }) => {
+        const body = (await readJson(req)) as Record<string, unknown>;
+        const { state } = body;
+        if (state !== "began" && state !== "goes-on" && state !== "ended")
+          return send(res, 400, { error: "state — began, goes-on or ended" });
+        const id = params.id ?? "";
+        // Never ahead of the keeper's own clock: a turn is not claimed past its limit.
+        const at = Math.min(typeof body.at === "number" ? body.at : Infinity, Date.now());
+        const pid = pidOf(body.pid);
+        const waits = body.waits === true;
+        // A session of no branch yet too: its first turn began on main, and the branch is told in it.
+        sayTelling(awaited.turn(id, state, at, { waits, pid }));
+        const branch = sessions.get(id)?.branch;
+        if (!branch) return send(res, 404, { error: "no session" });
+        let news = true;
+        if (state === "ended") news = turns.end(id, at, waits, pid);
+        else if (state === "goes-on" && turns.has(id)) turns.heard(id, Date.now(), pid);
+        // A held stop of a turn nobody announced (the keeper started since): it is known from here on.
+        else news = turns.begin(id, at, await askedOn(branch), pid);
+        if (news) sayTurn(branch);
         send(res, 200, {});
       },
     },
@@ -388,14 +493,21 @@ export function createPortal(
         if (typeof body.branch !== "string" || !body.branch) {
           return send(res, 400, { error: "branch required" });
         }
-        await started(res, () =>
-          manager.create({
-            branch: body.branch as string,
-            mode: body.mode === "recreate" ? "recreate" : "reuse",
-            stop: typeof body.stop === "string" ? body.stop : undefined,
-            ...(body.committed === true ? { committed: true } : {}),
-          }),
-        );
+        const branch = body.branch;
+        const recreate = body.mode === "recreate";
+        await started(res, async () => {
+          if (recreate) recreating.add(branchHash(branch));
+          try {
+            return await manager.create({
+              branch,
+              mode: recreate ? "recreate" : "reuse",
+              stop: typeof body.stop === "string" ? body.stop : undefined,
+              ...(body.committed === true ? { committed: true } : {}),
+            });
+          } finally {
+            recreating.delete(branchHash(branch));
+          }
+        });
       },
     },
     { method: "GET", path: pair, handler: ({ res, pair }: PairCtx) => send(res, 200, pair) },
@@ -408,12 +520,14 @@ export function createPortal(
       root: meta.root,
       broadcast,
       storeOf: (p) => reviews.storeOf(p),
+      told: (p) => toldOf(meta.root, p),
       look: (p) => reviews.look(p),
       written: (p) => maps.written(p.hash),
       ...(branchmaps ? { unsee: (p: Pair) => branchmaps.unsee(p) } : {}),
       returnWork: async (p, o) => {
         const woke = wakeAs(p);
         const done = await reviews.returnWork(p, o);
+        given.add(p.branch);
         // Nobody listens and the session ended: the comments are in the branch now, continue it —
         // and say if that failed (an expired login, say), the person types the command instead.
         const agent = woke === "start" ? await startAgent(p.branch, agentState) : null;
@@ -423,34 +537,69 @@ export function createPortal(
       agentOf: (p) => {
         const on =
           [...sessions.values()].some((x) => x.branch === p.branch) || wakeAs(p) !== "none";
-        if (on) return { on, connect: [] };
-        // What this machine still lacks for an agent to show up; nothing lacks — how to install it at all.
-        const root = fileURLToPath(new URL("../..", import.meta.url));
-        const lacks = ADAPTERS.flatMap((a) => a.check?.(root) ?? []);
+        const turn = turns.of(p.branch, Date.now());
+        const last = turn ? undefined : turns.stoppedOn(p.branch);
+        const stopped = last && { stopped: { ...last, start: wakeAs(p) === "start" } };
+        if (on) return { on, connect: [], ...(turn ? { turn } : {}), ...stopped };
         return {
           on,
-          connect: lacks.length ? lacks : ADAPTERS.flatMap((a) => a.install?.(root) ?? []),
+          ...stopped,
+          connect: connectLines(fileURLToPath(new URL("../..", import.meta.url)), p.branch),
         };
+      },
+      answered: async (p) => {
+        heardOn(p.branch, true);
+        await reviews.absorbAgent(p);
       },
       hasChat: (p) => chatOf(sessions.values(), p.branch) !== null,
       openChat: async (p) => {
         const link = chatOf(sessions.values(), p.branch);
-        return link ? openUrl(link) : false;
+        return link ? openLink(link) : false;
       },
       // A refusal of a round not checked names the review's compare screen, on the origin the portal is reached at —
       // to the command line; a page of the portal (it sends an Origin, the guard let only its own in) is that screen.
-      merge: (p, force, req, seen, checked) =>
-        reviews.merge(
+      merge: async (p, force, req, { seen, checked, without }) => {
+        const done = await reviews.merge(
           p,
           force,
           req.headers.origin === undefined ? `${portalOrigin(req)}/pair/${p.hash}/compare` : null,
           seen,
           req.headers.origin !== undefined,
           checked,
-        ),
+          without,
+        );
+        if (done.ok && done.agentTold) given.add(p.branch);
+        // The merge is done whatever git answers of it now: the next tick asks again.
+        if (done.ok) await manager.lookAtMain(p.hash).catch(() => {});
+        return done;
+      },
+      uncommitted: (p) => reviews.uncommitted(p),
+      // The review stands on the commit before the answer: the merge that follows asks of it.
+      commitWork: async (p, of, message) => {
+        const done = await reviews.commitWork(p, of, message);
+        await manager.lookAtTip(p.hash);
+        return done;
+      },
+      folderKept: () => folderKept(meta.root),
+      switchToMain: () => switchToMain(meta.root),
       discard: (p) => reviews.discard(p),
     }),
     ...summaryRoutes({ reviews }),
+    ...reasonsRoutes({
+      root: meta.root,
+      awaited: {
+        since: (hash) => awaited.of(hash)?.since,
+        // Promised — the one who promised; else it is waited for only because a session is on the branch.
+        stopped: (p) => {
+          const one = awaited.of(p.hash);
+          if (!one) return turns.idleSince(p.branch);
+          // Another session took the branch over: it may tell it in that one's place.
+          if (one.stopped === undefined || turns.busy(p.branch, one.by?.session)) return undefined;
+          return Math.max(one.stopped, turns.stoppedOn(p.branch)?.at ?? 0);
+        },
+        told: (hash) => awaited.drop(hash),
+      },
+    }),
     ...pointRoutes(manager),
     ...branchmapRoutes(branchmaps, maps.written),
     ...placesRoutes(meta.root, places && compare ? { places, proxies: compare.proxies } : null),
@@ -469,6 +618,34 @@ export function createPortal(
         const file = join(pair.sides[side].logs, `${name}.log`);
         res.writeHead(200, { "content-type": "text/plain; charset=utf-8" });
         res.end(tailFile(file, 2000).join("\n"));
+      },
+    },
+    // The review in the system's browser, on the whole screen: the agent's window is too narrow for two versions. The
+    // address is the keeper's own — nothing of the request is in it.
+    // `twinfork review --reasons-follow` — an agent's own word, as its code is done: the explanation of the branch comes
+    // next. No session says so (a chat without the plugin, another agent), and the window would call the review ready.
+    {
+      method: "POST",
+      path: `${pair}/awaited`,
+      handler: async ({ req, res, pair }: PairCtx) => {
+        const by = (await readJson(req).catch(() => null)) as Record<string, unknown> | null;
+        const session = typeof by?.session === "string" ? by.session : "";
+        awaited.add(pair.hash, Date.now(), session ? { session, pid: pidOf(by?.pid) } : null);
+        broadcast("reasons", { hash: pair.hash });
+        send(res, 200, { awaited: true });
+      },
+    },
+    {
+      method: "POST",
+      path: `${pair}/open`,
+      handler: async ({ req, res, pair }: PairCtx) => {
+        // The one thing taken from the request: a yes to «now», which picks between two addresses of the keeper's own.
+        const body = (await readJson(req).catch(() => null)) as { now?: unknown } | null;
+        const now = body?.now === true;
+        const address = now ? reviewAddressNow : reviewAddress;
+        if (!(await openLink(address(portalOrigin(req), pair.branch))))
+          return send(res, 500, { error: "the system's opener did not start" });
+        send(res, 200, { opened: true });
       },
     },
     act("stop", ({ pair }) => manager.stop(pair.hash)),
@@ -606,5 +783,17 @@ export function createPortal(
   const keepDrafts = setInterval(() => void reviews.restoreGone(), DRAFT_CHECK_MS);
   keepDrafts.unref();
   server.on("close", () => clearInterval(keepDrafts));
+  // An agent that was killed says nothing: its process is looked at, and the open screens are told.
+  const lookAtAgents = setInterval(() => {
+    for (const id of turns.gone()) {
+      // What its own hook would have done: its file says when it ended, and it can be continued.
+      const agent = sessions.get(id)?.agent;
+      if (agent) findAdapter(agent)?.sessionGone?.(agentState(agent), id, Date.now());
+      sessionGone(id);
+    }
+    sayTelling(awaited.sweep(Date.now()));
+  }, opts.agentLookMs ?? AGENT_LOOK_MS);
+  lookAtAgents.unref();
+  server.on("close", () => clearInterval(lookAtAgents));
   return server;
 }

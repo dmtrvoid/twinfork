@@ -5,6 +5,7 @@
 // text, a line break the parser reads as the end of a statement or a comment's mark inside a template are no special
 // cases. The keeper's side only: the portal's bundle reaches edit-touches.ts, which gets the result as data.
 import { parseSync } from "oxc-parser";
+import { pinnedDiff } from "../git/diff-text.js";
 import { runGit } from "../git/index.js";
 import { type Ran, RETYPED, UNREAD, type Versions } from "./edit-touches.js";
 import type { DiffFile } from "./types.js";
@@ -470,7 +471,7 @@ async function kindsChanged(
 ): Promise<Set<string> | null> {
   let raw: string;
   try {
-    raw = (await runGit(root, ["diff", "--raw", "-z", "--no-abbrev", "-M", base, branch])).stdout;
+    raw = (await runGit(root, pinnedDiff("--raw", "-z", "--no-abbrev", "-M", base, branch))).stdout;
   } catch {
     return null;
   }

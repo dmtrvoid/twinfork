@@ -3,23 +3,29 @@
 // person's scenarios, one commit into the branch), and the branch's end — Merge or Discard.
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { agentRev } from "../agent-files.js";
 import { archiveBranchState } from "../branch-state.js";
-import { fileAtTip, localName, mainRef, resolveSha, worktrees } from "../git/index.js";
+import { codeChanges, fileAt, localName, mainRef, resolveSha, worktrees } from "../git/index.js";
 import { HttpError } from "../http-error.js";
 import type { ScenarioDirs } from "../scenarios/dirs.js";
 import { ScenarioStore } from "../scenarios/store.js";
 import { type SummaryPreview, summarize, summaryPreview } from "../summary/summary.js";
-import { unviewedList } from "../text/hold-words.js";
+import { untoldPieces, unviewedList } from "../text/hold-words.js";
 import {
   BRANCH_NOTES,
+  COMMIT_WORK,
   DISCARD_WORD,
   EARLIER,
   MERGE_REFUSAL,
+  type MergeRefusalWords,
+  mergeRefusals,
   NOT_COMPARED,
   OBJECTION,
+  OWN_LIST,
   QUIET,
   RECHECK,
   REFACTORING,
+  resultCommitted,
   SUMMARY_WORD,
 } from "../text/review-words.js";
 import { UNSHOWN } from "../text/unshown-words.js";
@@ -42,8 +48,10 @@ function mainIntent(file: string): string | null {
 import { dbDownTimes, dbLife, type Pair } from "../types.js";
 import { branchReviewNow, readBranchReview, stateAtTip } from "./branch-review.js";
 import { checkedAccept } from "./by-eye.js";
+import type { Told } from "./changes.js";
 import { type CommitFiles, commitToBranch } from "./commit.js";
-import { feedbackSubject, mergeSubject, resultSubject } from "./commit-words.js";
+import { feedbackSubject, mergeSubject, resultSubject, workMessage } from "./commit-words.js";
+import { commitWork, leftOut } from "./commit-work.js";
 import { codeChangesOf, notCheckedOf } from "./counting.js";
 import { type FeedbackContext, renderFeedback, TASKS } from "./feedback.js";
 import { mainChangesOf } from "./main-changes.js";
@@ -58,17 +66,31 @@ import {
   refuse,
   restoreBranch,
 } from "./merge.js";
+import { writeMergeNews } from "./merge-news.js";
+import { toBranch } from "./notes.js";
 import { readiness } from "./readiness.js";
 import { takeBackByItself } from "./refactoring.js";
 import { reviewedCodeRefusal } from "./reviewed-code.js";
 import { ReviewStore } from "./store.js";
 import { isTask } from "./subject.js";
-import type { Readiness } from "./types.js";
+import { branchCommentsOwed, unanswered } from "./thread.js";
+import type { DecisionCount, Readiness, ReviewFile, UncommittedWork } from "./types.js";
+import { checkedByTick } from "./unshown-rows.js";
+
+/** What «Send back to agent» asks for besides the comments: main taken into the branch, the reviewed work committed. */
+export interface ReturnAsk {
+  updateFromMain?: boolean;
+  commit?: boolean;
+}
 
 export interface ReviewsDeps {
   /** Main checkout of the reviewed repo. */
   root: string;
   scenarioDirs(pair: Pair): ScenarioDirs;
+  /** What the branch is told as now (reasons/telling.ts); null — nobody told it. */
+  told(pair: Pair): Told | null;
+  /** Does a session of the agent wait on the branch right now: a merge reaches it. Not given — nobody is known to. */
+  agentWaits?(pair: Pair): boolean;
   /** Remove the pair (processes, data, worktrees) after a discard. */
   removePair(hash: string): Promise<void>;
 }
@@ -94,12 +116,17 @@ export function notReady(r: Readiness, round: number): string {
     ...(r.files.partPages ? [QUIET.pagesToLook(r.files.partPages)] : []),
     ...(toLook ? [QUIET.toLook(toLook)] : []),
     ...(notChecked ? [QUIET.notChecked(notChecked)] : []),
-    ...(r.objections || (!left && !recheck && !r.notes && !r.unviewed.length)
+    ...(r.objections || (!r.told && !left && !recheck && !r.notes && !r.unviewed.length)
       ? [OBJECTION.count(r.objections)]
       : []),
     ...(recheck ? [RECHECK.refusal(recheck, round)] : []),
     // A comment on the whole branch this round waits for the agent's commit.
-    ...(r.notes ? [BRANCH_NOTES.held(r.notes)] : []),
+    ...(r.notes ? [BRANCH_NOTES.held(r.notes, r.onChanges)] : []),
+    // A word of the person's on Twinfork's own list, under the changes.
+    ...(r.told && r.open.length ? [OWN_LIST.held(r.open.length)] : []),
+    ...(r.told?.untold.length
+      ? [`${untoldPieces(r.told.untold.length)}: ${r.told.untold.join(", ")}`]
+      : []),
     ...(r.unviewed.length ? [`${unviewedList(r.unviewed.length)} ${r.unviewed.join(", ")}`] : []),
   ];
   return left ? parts.join(" · ") : `Not ready: ${parts.join(" · ")}`;
@@ -116,11 +143,21 @@ export function unprovenRefusal(r: Pick<Readiness, "unproven">, where: string | 
   return [UNSHOWN.refusal(places.length, where), ...places].join("\n");
 }
 
+/** The branch's review file about to be written over, if it is this branch's; one that does not read is kept as a copy first. */
+function overwritten(store: ReviewStore, branch: string, text: string | null): ReviewFile | null {
+  if (text === null) return null;
+  const read = readBranchReview(text, branch);
+  if (read.kind === "broken") store.keepUnread(text);
+  return read.kind === "mine" ? read.review : null;
+}
+
 /** A refusal of the review's own rules as the route answers it: a 409, its code next to the words. */
 const refused = (no: MergeRefused) => new HttpError(409, no.reason, no.code);
 
 export class Reviews {
   private stores = new Map<string, Promise<ReviewStore>>();
+  /** By branch, the files the agent was last asked to commit: others left out are another question. */
+  private askedToCommit = new Map<string, string>();
 
   constructor(private deps: ReviewsDeps) {}
 
@@ -238,14 +275,16 @@ export class Reviews {
 
   private async absorbInto(store: ReviewStore, branch: string): Promise<void> {
     const checkout = (await worktrees(this.deps.root)).find((w) => w.branch === branch);
-    const { tip, copy } = await branchReviewNow(this.deps.root, branch, checkout);
-    for (const theirs of [tip, copy]) if (theirs) store.absorb(theirs);
+    const { tip, copy, unreadable } = await branchReviewNow(this.deps.root, branch, checkout);
+    store.absorb(...[tip, copy].filter((c) => c !== null));
+    store.noteAgentFile(unreadable);
   }
 
   /** `.twinfork/intent.md` of the branch, else of the main checkout (not the template an older `init` left there). */
   private async intent(pair: Pair): Promise<string | null> {
     const file = join(this.deps.root, INTENT_PATH);
-    return (await fileAtTip(this.deps.root, pair.branch, INTENT_PATH)) ?? mainIntent(file);
+    const at = agentRev(this.deps.root, pair, INTENT_PATH);
+    return (await fileAt(this.deps.root, at, INTENT_PATH)) ?? mainIntent(file);
   }
 
   /** What «Summary» would send, without sending it (nothing leaves the machine here, nothing is written). */
@@ -276,20 +315,23 @@ export class Reviews {
    * «Send back to agent»: one commit into the branch with what the agent needs; `updateFromMain` —
    * «Ask the agent to update from main»: `feedback.md` asks it to take main in.
    */
-  async returnWork(pair: Pair, opts: { updateFromMain?: boolean } = {}): Promise<{ sha: string }> {
+  async returnWork(pair: Pair, opts: ReturnAsk = {}): Promise<{ sha: string }> {
     await this.absorbAgent(pair);
     const store = await this.storeOf(pair);
     const scenarioStore = new ScenarioStore(this.deps.scenarioDirs(pair));
     const { scenarios, files } = scenarioStore.forBranch();
     const intent = await this.intent(pair);
     const round = store.round();
+    const told = this.deps.told(pair);
     const ctx: FeedbackContext = {
       intent,
       base: pair.sides.base.sha,
       branch: pair.sides.branch.sha,
       scenarios,
+      told,
     };
     const update = opts.updateFromMain ? { update: await this.mainNow(pair) } : {};
+    const left = opts.commit ? (await this.leftOut(pair)).files : [];
     // A conflict the last merge met says what main changed in those files since the base.
     const conflict = store.get().conflict;
     const mainChanges = conflict
@@ -302,14 +344,15 @@ export class Reviews {
     const out: CommitFiles = {
       [STATE_PATH]: (current) => {
         said = { round: store.round(), at: store.clock() };
-        const mine = current === null ? null : readBranchReview(current, pair.branch);
-        if (mine?.kind === "mine") store.absorb(mine.review);
-        return `${JSON.stringify(store.get(), null, 2)}\n`;
+        const theirs = overwritten(store, pair.branch, current);
+        if (theirs) store.absorb(theirs);
+        return `${JSON.stringify(toBranch(store.get(), said), null, 2)}\n`;
       },
       [FEEDBACK_PATH]: () =>
         renderFeedback(store.get(), {
           ...ctx,
           ...update,
+          ...(left.length ? { commit: left } : {}),
           ...(mainChanges ? { mainChanges } : {}),
           acceptsUnreadable: store.draftUnreadable,
         }),
@@ -320,7 +363,7 @@ export class Reviews {
     if (store.get().items.some((i) => isTask(i.subject))) {
       out[TASKS.path] = () => renderFeedback(store.get(), ctx, TASKS);
     }
-    const r = readiness(store.get());
+    const r = readiness(store.get(), told);
     const done = await commitToBranch(
       this.deps.root,
       pair.branch,
@@ -329,9 +372,48 @@ export class Reviews {
     );
     // The branch has the recordings now and is their only source: the local copies go,
     // and only after the commit — a failed one leaves them where they were.
-    store.returned(said.round, said.at);
+    // Only the commit was asked for: no comment went out, and the commit of what was seen opens no round to answer them in.
+    const now = store.get();
+    const owes = now.items.some((i) => unanswered(i) > 0) || branchCommentsOwed(now) > 0;
+    if (!left.length || owes) store.returned(said.round, said.at);
+    if (left.length) this.askedToCommit.set(pair.branch, left.join("\0"));
     scenarioStore.releaseSent(files);
     return { sha: done.sha };
+  }
+
+  /** The files of the snapshot on screen the branch does not have (commit-work.ts); none — the review shows a commit. */
+  private async leftOut(pair: Pair): Promise<{ tip: string; files: string[] }> {
+    const tip = await resolveSha(this.deps.root, `refs/heads/${pair.branch}`);
+    const at = pair.sides.branch.sha;
+    return { tip, files: pair.snapshot ? await leftOut(this.deps.root, at, tip) : [] };
+  }
+
+  /** What stands between the review and its merge when its work is not committed; null — nothing of it is left out. */
+  async uncommitted(pair: Pair): Promise<UncommittedWork | null> {
+    const { tip, files } = await this.leftOut(pair);
+    if (!files.length) return null;
+    const own = await codeChanges(this.deps.root, pair.sides.base.sha, tip);
+    const askedFor = this.askedToCommit.get(pair.branch)?.split("\0");
+    const ofAsked = askedFor !== undefined && files.every((f) => askedFor.includes(f));
+    const asked = ofAsked && askedFor.length === files.length;
+    return {
+      of: pair.sides.branch.sha,
+      tip,
+      files,
+      rest: own.length > 0,
+      message: workMessage(pair.branch, this.deps.told(pair), await this.intent(pair)),
+      ...(asked ? { asked } : ofAsked ? { leftOut: true as const } : {}),
+    };
+  }
+
+  /**
+   * «Commit it myself»: the work the review shows goes into the branch as one commit. `of` — the snapshot the person's dialog
+   * named; the review on another one by now — refused, nothing is committed.
+   */
+  async commitWork(pair: Pair, of: string, message: string): Promise<{ sha: string }> {
+    if (!pair.snapshot || pair.sides.branch.sha !== of)
+      throw new HttpError(409, COMMIT_WORK.movedOn, "new-commit");
+    return { sha: await commitWork(this.deps.root, pair.branch, of, message) };
   }
 
   /** Main as it is now, with what the keeper last found it holds that the branch does not. */
@@ -357,6 +439,8 @@ export class Reviews {
     pair: Pair,
     rev: string,
     seen?: string,
+    words?: MergeRefusalWords,
+    without?: readonly string[],
   ): Promise<void> {
     const no = await reviewedCodeRefusal(
       this.deps.root,
@@ -365,6 +449,8 @@ export class Reviews {
       rev,
       pair,
       seen,
+      words,
+      without,
     );
     if (no) throw refused(no);
   }
@@ -378,8 +464,11 @@ export class Reviews {
    * after it is a new commit (refused, forced or not, whether the pair has come up on it or not). Both checks read the
    * commit that is merged, so a commit that comes in between them does not go either. No `seen` (the command line,
    * which has no screen) — the round that was reviewed, as before; `fromPage` — asked from the page: no `seen` is refused.
-   * Every refusal carries a code and its next step, and every one is known before the final
-   * review is committed into the branch — a refused merge leaves nothing behind: not in the branch, not in main.
+   * `without` — files of the reviewed work not committed: «Merge without them» takes the branch's commit as it is, and only
+   * while exactly those are left out.
+   * Every refusal carries a code and its next step, and every one the state of git can give is known before the final
+   * review is committed into the branch — such a merge leaves nothing behind. What fails only after it (git could not make
+   * the merge commit, a commit came in between) leaves main as it was and the review's commit in the branch: its words say so.
    */
   async merge(
     pair: Pair,
@@ -388,24 +477,30 @@ export class Reviews {
     seen?: string,
     fromPage = false,
     checked: readonly string[] = [],
+    without: readonly string[] = [],
   ): Promise<MergeResult> {
     await this.absorbAgent(pair);
     const store = await this.storeOf(pair);
     const root = this.deps.root;
+    const told = this.deps.told(pair);
     let rev = await resolveSha(root, `refs/heads/${pair.branch}`);
     // A dialog of the page that did not know the commit it stood on (no pair yet) cannot say what was seen: not let
     // through silently — the usual way on, close it and open it again (`seen` is known then). The command line has no screen.
     if (fromPage && seen === undefined) {
       throw refused(refuse("new-commit", MERGE_REFUSAL.newCommit(rev.slice(0, 7))));
     }
-    await this.mustBeReviewedCode(store, pair, rev, seen);
+    await this.mustBeReviewedCode(store, pair, rev, seen, undefined, without);
     // «I checked these N myself» of the dialog: each such file is accepted with the note «checked by the person» before
-    // anything else is read — the final review committed below says it. Only files that wait on such places.
+    // anything else is read — the final review committed below says it. Only files that wait on such places, and never one
+    // the person has an open comment on: that is their last word on it.
     if (checked.length) {
-      const waiting = new Set(readiness(store.get()).unproven.map((f) => f.id));
+      const { unproven } = readiness(store.get(), told);
+      const waiting = new Set(
+        checkedByTick(unproven, store.get().items, store.round()).map((f) => f.id),
+      );
       for (const id of checked) if (waiting.has(id)) store.say(id, checkedAccept());
     }
-    const r = readiness(store.get());
+    const r = readiness(store.get(), told);
     if (!force && r.holds.includes("not-compared")) {
       throw refused(
         refuse("not-compared", where === null ? NOT_COMPARED.here : NOT_COMPARED.refusal(where)),
@@ -421,28 +516,65 @@ export class Reviews {
     // checkout in the middle of a merge or a rebase is `commitToBranch`'s own refusal, before it writes.
     const stuck = await mergeRefusal(root, pair.branch, OWN_FILES, rev);
     if (stuck) return this.refusedMerge(store, stuck);
+    /** The commit of the final review; undefined — none was made (no items, or the branch has it already). */
+    let resultCommit: string | undefined;
     if (store.get().items.length) {
-      rev = (
-        await commitToBranch(
-          root,
-          pair.branch,
-          { [STATE_PATH]: `${JSON.stringify(store.get(), null, 2)}\n` },
-          resultSubject(r.decisions),
-        )
-      ).sha;
+      const { sha } = await commitToBranch(
+        root,
+        pair.branch,
+        {
+          [STATE_PATH]: (current) => {
+            overwritten(store, pair.branch, current);
+            return `${JSON.stringify(toBranch(store.get()), null, 2)}\n`;
+          },
+        },
+        resultSubject(r.decisions),
+      );
+      if (sha !== rev) resultCommit = sha;
+      rev = sha;
     }
+    // From here on a refusal no longer means that nothing changed.
+    const words = resultCommit
+      ? mergeRefusals(resultCommitted(pair.branch, resultCommit))
+      : MERGE_REFUSAL;
     // The final review was committed on top of whatever the tip was then: check it once more.
-    await this.mustBeReviewedCode(store, pair, rev, seen);
+    await this.mustBeReviewedCode(store, pair, rev, seen, words, without);
     const result = await mergeBranch(root, pair.branch, {
       message: mergeSubject(pair.branch, r.decisions),
       drop: OWN_FILES,
       rev,
+      words,
     });
-    if (!result.ok) return this.refusedMerge(store, result);
+    if (!result.ok)
+      return this.refusedMerge(store, { ...result, ...(resultCommit ? { resultCommit } : {}) });
+    const agentTold = await this.tellMerged(pair, result.sha, r.decisions);
     // The review is done with: the draft is archived under the commit that was merged, and the
     // branch (it lives on) is read from its own file, the final review.
     await store.archive(rev);
-    return result;
+    return agentTold ? { ...result, agentTold } : result;
+  }
+
+  /**
+   * The merge left as news for the sessions of the branch (merge-news.ts); true — one of them waits and hears it now. Asked
+   * before the news is there: the session that hears it stops waiting. The merge is done: what fails here only goes unsaid.
+   */
+  private async tellMerged(pair: Pair, sha: string, d: DecisionCount): Promise<boolean> {
+    try {
+      const { accepted, total, unseen } = d;
+      const main = localName(await mainRef(this.deps.root));
+      const waits = this.deps.agentWaits?.(pair) ?? false;
+      const at = Date.now();
+      writeMergeNews(this.deps.root, {
+        ...{ branch: pair.branch, main, sha, at, accepted, total },
+        ...(unseen ? { unseen } : {}),
+      });
+      return waits;
+    } catch (e) {
+      console.error(
+        `twinfork: ${pair.branch}: the agent is not told of the merge: ${(e as Error).message}`,
+      );
+      return false;
+    }
   }
 
   /** A merge refused by git: a conflict is remembered — the next «Send back to agent» says what to solve. */
@@ -461,7 +593,7 @@ export class Reviews {
    */
   archive(pair: Pair, tip: string): ArchivedReview | null {
     this.stores.delete(pair.branch);
-    return archiveReview(this.deps.root, pair.branch, tip);
+    return archiveReview(this.deps.root, pair.branch, tip, this.deps.told(pair));
   }
 
   /**

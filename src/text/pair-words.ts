@@ -3,13 +3,9 @@
 // used to say «no review yet» (the review's items start when the keeper opens the review's first round — a moment after the pair is up — not with the pair). A leaf:
 // the shapes of the pair and its steps are restated here.
 
-type Side = "base" | "branch";
-interface StepLike {
-  id: string;
-  state: string;
-  error?: string;
-  tail: string[];
-}
+import { type Side, type StepLike, startFault } from "./start-fault.js";
+import { START_WORDS } from "./start-words.js";
+
 interface PairLike {
   status: string;
   sides: Record<Side, { steps: StepLike[]; logs: string; ports?: Record<string, number> }>;
@@ -17,21 +13,12 @@ interface PairLike {
 
 const quote = (branch: string) => (/^[\w./@-]+$/.test(branch) ? branch : `'${branch}'`);
 
-/** The first step that failed, the base's before the branch's: the one the pair stopped at. */
-function failedStep(pair: PairLike): { side: Side; step: StepLike; logs: string } | undefined {
-  for (const side of ["base", "branch"] as const) {
-    const step = pair.sides[side].steps.find((s) => s.state === "failed");
-    if (step) return { side, step, logs: pair.sides[side].logs };
-  }
-  return undefined;
-}
-
 /** The cause as the portal's step shows it: the step's error, else the last line of its tail. */
 const causeOf = (s: StepLike) => s.error ?? s.tail.at(-1) ?? "no output";
 
 /** The lines that end a failed start: which step of which version, why, where the log is, how to run it again. */
 export function failedStartLines(pair: PairLike, branch: string, portal?: string): string[] {
-  const at = failedStep(pair);
+  const at = startFault(pair.sides);
   const again = `twinfork review ${quote(branch)}`;
   if (!at) {
     return [
@@ -42,7 +29,8 @@ export function failedStartLines(pair: PairLike, branch: string, portal?: string
   const who = at.side === "base" ? "the base version" : "the branch version";
   return [
     `Failed: step ${at.step.id} of ${who} — ${causeOf(at.step)}`,
-    `  Log: ${at.logs}/${at.step.id}.log`,
+    `  Log: ${pair.sides[at.side].logs}/${at.step.id}.log`,
+    ...(at.whose === "setup" ? [START_WORDS.terminal(at.both)] : []),
     `  Run again after the fix: ${again}${portal ? ` · or restart the step in the portal: ${portal}` : ""}`,
   ];
 }

@@ -1,8 +1,10 @@
 // What the person's open comment on an item is about («Send back to agent» and the panel's Comments
 // filter): the words, and — when it was written at a row of the lens (`LENS_WORDS.about`) — the change inside it names,
 // with that change's number in the lens and the changes with no comment. One reading for the dialog and the panel.
+
+import { isQuestion } from "../../../../review/notes.js";
 import { type Part, partsOf } from "../../../../review/signature.js";
-import { isQuestion, owed } from "../../../../review/thread.js";
+import { owed } from "../../../../review/thread.js";
 import type { ReviewItem } from "../../../../review/types.js";
 import { splitAbout } from "../../../../text/lens-words.js";
 

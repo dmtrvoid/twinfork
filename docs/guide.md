@@ -3,8 +3,8 @@
 The whole of what the [README](../README.md) only outlines: installation in detail, every step of a review, the review screen, the commands, `config.yml`, tasks from other tools and the agents.
 
 ## Requirements and installation
-Two ways to install: **from npm** (the main one) — `npm install -g twinfork@0.1.0-beta.4`, or without
-installing, `npx twinfork@0.1.0-beta.4`; **from a clone** (for development) — see “Development” in the [README](../README.md#development)
+Two ways to install: **from npm** (the main one) — `npm install -g twinfork@0.1.0-beta.5`, or without
+installing, `npx twinfork@0.1.0-beta.5`; **from a clone** (for development) — see “Development” in the [README](../README.md#development)
 (`npm ci`, `npm run build`, `npm link`).
 
 - macOS, Node 22+ and git. macOS is the only platform the first version is built and checked on.
@@ -16,7 +16,7 @@ installing, `npx twinfork@0.1.0-beta.4`; **from a clone** (for development) — 
 
 The commands below write `npx twinfork`. After a global install or `npm link` that finds the installed
 copy (and the Claude Code hooks need such an install: they call `npx --no-install twinfork`). Without
-one, name the version, as above: `npx twinfork@0.1.0-beta.4`. A pre-release version is not picked by a
+one, name the version, as above: `npx twinfork@0.1.0-beta.5`. A pre-release version is not picked by a
 range such as `twinfork@^0.1.0`; the exact version always is.
 
 ```bash
@@ -45,7 +45,9 @@ taken when the review starts, after each agent turn and by “Show latest” —
 index and the files of the folder stay as they are. Edits nobody committed or snapshotted yet (your own, an
 agent's without the plugin) are named at the top of the review panel within seconds — “Not committed:
 index.html changed · 12 s ago” — with “Show latest” (the snapshot now) and “Always show latest” (a new
-snapshot whenever the edits have been quiet for 5 s); “Back to the commit” leaves the work out. There are at most four live reviews; the portal
+snapshot whenever the edits have been quiet for 5 s). An edit left half way — a JS or TS file that does not
+parse, an import of what is not there — is not taken: the previous version stays, the panel says what is broken, and
+“Show it anyway” shows it as it is. “Back to the commit” leaves the work out. There are at most four live reviews; the portal
 offers to start a fifth by stopping the oldest.
 
 `npx twinfork` also says what the agents on this machine still lack to show up in the portal (the
@@ -164,6 +166,10 @@ overwrites it and keeps the old one as `config.yml.bak` (the next overwrite keep
    the folder where the branch is checked out (an agent's worktree), or `git show
    <branch>:.twinfork/feedback.md`. An agent with the plugin is told by the plugin; any other agent
    is told by the block for `AGENTS.md` (see “Agents”) or by you — point it at that file.
+   A merge reaches an agent with the plugin too: a waiting session tells you in one line what was merged and which branch
+   its folder is on; one that was not waiting hears it once, when it next waits or starts again. No agent is started for a merge.
+   The waiting is a background command of the agent's session, and it ends with the session: a session that was closed or killed is
+   not said to be waiting.
    When nobody listens and the agent's Claude Code session has ended, the button says “Send back and
    start agent”: Twinfork then runs `claude --resume` for that session, in its folder, in the
    permission mode the session had (never a wider one; a session that asks before every edit is not
@@ -188,15 +194,22 @@ overwrites it and keeps the old one as `config.yml.bak` (the next overwrite keep
 10. **Merge or Discard.**
     - Merge — `git merge --no-ff` of exactly the commit that was checked: new code in the branch
       after the check is refused with the commit's name until the review comes up on it and it is
-      checked. The review files (`.twinfork/state.json`, `feedback.md`,
-      `tasks.md`, `intent.md`, `scenarios/`) do not get into main and do not hinder a second merge. On a
-      conflict — a refusal with an explanation, the conflict goes to the agent in `feedback.md`.
+      checked. Nothing under `.twinfork/` gets into main, the branch's `config.yml` included: main keeps its own
+      files there, and a conflict in them does not hinder the merge. On a conflict in the
+      code — a refusal with an explanation, the conflict goes to the agent in `feedback.md`.
       `merge` also refuses while the round was not compared on screen (“Not compared yet”) and while
       decisions are not made; only these two are passed by `--force` in the CLI and by “Merge
-      anyway” in the portal. It never passes a new commit, a review of a snapshot of uncommitted
-      work (commit it first; the review comes up on the commit), a branch already in main or set
+      anyway” in the portal. It never passes a new commit, work not committed, a branch already in main or set
       back to main, nor a main that is dirty or in the middle of an operation. A refusal changes
       nothing, and says the next step.
+    - The review looked at work not committed: the merge dialog names its files. “Ask the agent to commit” writes the
+      request into `feedback.md`, and the dialog goes on when the commit comes. “Commit it myself” makes one commit by
+      your git identity, with exactly the code the review showed and the agent's `.twinfork/` files, under a message you can
+      change; what was edited after the review stays in the folder. “Merge without it” leaves out a file the branch's
+      commits do not have. With the work committed as it was seen the review stays as it is: no new round, every accept in place.
+    - Main checked out in no folder — your agent works in the only one: the merge moves main by itself (git 2.38 or
+      newer), the folder stays on its branch with everything uncommitted in it. After it “Switch folder to main” does
+      `git switch main` there; git refuses it rather than overwrite a file you edited.
     - `--no-verify` is on the merge commit (and on Twinfork's other commits into the branch): the
       project's git hooks do not run on them.
     - Discard — `git branch -D` after a confirmation in the portal (the CLI asks none). Both say how
@@ -212,9 +225,12 @@ overwrites it and keeps the old one as `config.yml.bak` (the next overwrite keep
 The panel of the comparison screen has up to four tabs: **Decide** (what is still open),
 **Comments** (items whose comment waits for the agent), **Round N** (from round 2: what that round brought — new,
 changed, gone, the code it touched) and **All**.
-- **The lens** opens by itself on the item you select (Z, or its “Lens” button, closes it and opens it again): the element in both
+- **The lens** opens by itself on the item you select when it shows it clearly larger than the page does; a larger one stays on
+  the page, its decision on a line under the site (Z, or its “Lens” button, closes it and opens it again): the element in both
   versions in a band under the site — side by side, swipe or stacked, with zoom; its rows are the changes inside the element.
-  While it is open, the page above is a picture of itself; a click or a scroll there closes the lens and brings the live page back.
+  While it is open, the page above is a picture of itself; the wheel scrolls it, a click there closes the lens and
+  brings the live page back. To open a change from the page, click its number or ⌘ + click (Ctrl + click off a Mac) the outlined place;
+  a plain click goes to the site.
 - **A value item in several rows of a list** (the same field changed on two cards) reads as a group inside the item: one
   sentence made from its chain, the exemplar row with its own cause and what follows in it, a chip per row (“like it”,
   or what follows there instead; the rows the answer kept — “same”), a row entered by its chip or J (back — the crumb or
@@ -249,6 +265,7 @@ npx twinfork init --questions       # what init found and asks, as JSON; nothing
 npx twinfork init --yes --answer=<id>=<value>   # write it with these answers, defaults for the rest
 npx twinfork review [branch]        # start base and the branch, open the portal
 npx twinfork review --url [branch] [--session=<id>]   # the narrow window's address, no browser
+npx twinfork review --reasons-follow   # an agent's word, as its code is done: its reasons come next, the review's window waits for them
 npx twinfork replay [branch]        # play all scenarios in the open comparison screen
 npx --no-install twinfork reply <id> taken|done "…"|answer "…"     # the agent's answer on an item (in the branch's checkout)
 npx twinfork tasks import [--branch <b>] [<file>|-]   # tasks set in Drawbridge / Agentation into a branch
@@ -258,10 +275,11 @@ npx twinfork discard [branch]       # a reviewed branch: git branch -D, prints t
 npx twinfork stop [branch]          # stop the review's processes; worktrees and data stay
 npx twinfork stop --all             # stop every pair and the keeper (no terminal needed); nothing is deleted
 npx twinfork clean [branch]         # remove the review's processes, Postgres data and worktrees; the review itself (items, decisions, comments, earlier states, scenarios, pages seen) moves to .twinfork/state/reviews/archive/ — nothing is deleted; --all — every review and the background process
+npx twinfork reset [--yes]          # remove Twinfork from this repository: reviews, decisions, comments, scenarios, config — deleted, not archived; it lists them and asks first (--yes: does not). Commits stay as they are. The next `npx twinfork` is a first run
 npx twinfork review <branch> --restore   # bring the newest archived review of the branch back, then start it
 npx twinfork plugin                 # print how to install the Claude Code plugin
 npx twinfork update [--check|--skip]  # a newer version: look (--check), install it (stops this repository's reviews first), or say no to it (--skip)
-npx twinfork adapter claude-code stop|statusline|session-start|session-end   # internal: the Claude Code plugin calls it
+npx twinfork adapter claude-code prompt|stop|statusline|session-start|session-end   # internal: the Claude Code plugin calls it
 ```
 
 A review lives until it is explicitly stopped or removed (from the CLI or by a button in the
@@ -279,14 +297,19 @@ The plugin has no logic of its own, so its hooks run the new version at once; up
 `claude plugin update twinfork` when the release notes mention it.
 
 ## config.yml
-`.twinfork/config.yml` is the only thing a review reads; it is committed with the project. `init` and
-the first `npx twinfork` write it from what they detect; a draft that lacks something they cannot
+`.twinfork/config.yml` is the only thing a review reads. It is a local file of the main folder, out of git: Twinfork's own
+`.twinfork/.gitignore` ignores everything there but the files a review commits with its branch, so an agent's `git add -A`
+does not take it and a switch of branches leaves it where it is. To share it with a team, commit it to main yourself:
+`git add -f .twinfork/config.yml`. A branch that has local files in git (an older Twinfork did not ignore them) is freed of
+them by a commit Twinfork makes when its review starts; the files stay in the folder.
+
+`init` and the first `npx twinfork` write it from what they detect; a draft that lacks something they cannot
 work out (a service's start command, say) is written with a “NOT FINISHED” note on top listing what
 to add, and the command exits with 2.
 
 ```yaml
 version: 1
-install: npm ci                    # or null
+install: npm ci                    # or null; `pnpm` is the version the project names, through npx if yours is another
 database:                          # or null
   env: DATABASE_URL                # the variable the app reads the address from
   url: postgres://app@localhost:5432/app   # a sample: name and user are reused, no password
@@ -312,10 +335,22 @@ login:                             # REQUIRED key: the test user, or null when t
   path: /login                     # opened by Twinfork when the app shows guests its pages; `/#/login` works too.
                                    # A sign-in form drawn over any page is filled where it stands
   user: tester
-  password: test                   # a test password: the file is committed
+  password: test                   # a test password: the file is plain text
+  create: npx --no-install tsx .twinfork/test-user.ts   # optional: makes this user in the review's databases, after the seed
 random: same                       # optional; both versions draw one randomness (ids match), `native` — each its own
+reasons: on                        # optional, on by default; `off` — the agent is not asked to tell the branch as reasons
 ```
 
+- The two databases start as one. Base's is migrated, seeded and given the user of `login.create`; the branch gets a copy of it, so
+  ids, dates and generated values match, and runs `migrate` on the copy for its new migrations. The branch fills a database of
+  its own when it changed an old migration, the seed or something the seed reads, when `migrate` empties the database, or when its
+  migrations do not run on filled tables; the journal of the step says why. While base has not filled its database, the branch waits.
+- `login.create` runs after the seed, in the folder of the version that fills its database, with the database's address in the environment. The files of
+  `.twinfork/` it names are brought there. It needs `database`: a user is made only in the databases Twinfork makes. Databases kept from
+  an earlier review do not have the user: `npx twinfork review --recreate`.
+- With `login: null`, when the first page of both versions is a sign-in form, `npx twinfork review` says so once they are up and tells
+  the agent how to make that user; the `Stop` hook repeats it when it already knows. A sign-in the app goes to in the browser (a
+  client-side router) is not seen this early: the review's screen says it.
 - A project that is only files — an `index.html`, styles, scripts, no framework and no server — needs no start
   command: `static: <folder>` in place of `command` and Twinfork serves that folder itself, uncached
   (`site: { static: ., portEnv: PORT }`). `init` writes it when it finds an `index.html` at the top (or in
@@ -330,10 +365,17 @@ random: same                       # optional; both versions draw one randomness
   “The project holds port N for every version”, starts the second version again after the first, and if the first
   keeps the port, says the two cannot run side by side. `init` proposes the shift when it sees such a variable
   (`*_MCP_PORT`, `*_INSPECTOR_PORT`, `*_DEV_*_PORT`).
+- `reasons` — the reasons mode, on when the key is absent: the branch's agent tells the branch as reasons in
+  `.twinfork/reasons.json` (the item of “Review in Twinfork” below), and the review shows them above the list and
+  accepts the branch reason by reason. To turn it off for the project, write `reasons: off`: the Claude Code plugin
+  stops asking its agent for the file (neither in the block it gives the session nor at each commit), and the review
+  shows the list of changes as before, whatever `.twinfork/reasons.json` a branch has. Only `on` and `off` are taken. It is read
+  at each ask, so a running review follows the switch without a restart; `.twinfork/agents-block.md`, written by `init`
+  for other agents, keeps the item — take it out of their instructions yourself.
 - Overwriting with `init --yes --force` keeps what was there as `config.yml.bak`, then `.bak.2`, `.bak.3` …
-- The file is code like any other: a change of `.twinfork/config.yml` on a branch is listed under “Off the
-  page” and holds the merge until you look at it (“✓ Looked, accept”). The Claude Code `Stop` hook
-  reads the config of the main checkout, not the branch's.
+- Everything under `.twinfork/` is Twinfork's own, not the project's code: a branch that changes `config.yml` there opens
+  no round, restarts nothing and has no item for it, and the merge leaves the change out. Both versions, and the
+  Claude Code `Stop` hook, go by the config of the main folder.
 
 ## Tasks from other tools
 Twinfork does not set tasks itself: you point at an element and write what to do in a tool you
@@ -381,6 +423,20 @@ another agent paste it yourself — Twinfork does not touch these files:
 This branch is reviewed in Twinfork: base and branch are compared element by element in a browser.
 To keep the list of changes accurate:
 
+- Work on a branch, never on the main branch: Twinfork compares a branch with main, and work on main is shown nowhere.
+  If this folder is on the main branch, create a branch before the first edit: `git switch -c <short-name-of-the-work>`.
+- When the code of a change is done, start its review before you write the files below:
+  `npx --no-install twinfork review --reasons-follow` (the flag says that your reasons come next: the review waits for them).
+  It starts both versions and, once they are up, prints the review's address: show it to the person then (in the Claude
+  desktop app open it in the Browser pane with preview_start). The page shows what is still being prepared and how to open the review.
+- The review shows pages behind a sign-in only when `login:` in `.twinfork/config.yml` names a user. If it is `null` and the
+  pages you changed need a sign-in, both versions stop at the sign-in page and your change is not shown: once the review is
+  up, do «When the app is behind a sign-in» of the plugin's `/twinfork-open` (the file `adapters/claude-code/commands/twinfork-open.md`
+  in the Twinfork package; `npx --no-install twinfork plugin` prints the package's folder).
+- Of `.twinfork/`, commit with a change only what this block asks for: `intent.md`, `reasons.json`, `scenarios/` and your
+  answers (`state.json`). The rest there — `config.yml`, a script it runs (`test-user.*`), `agents-block.md` — is how the
+  project is started, not a part of your change: local files of the main folder, out of git. Never add them to the branch;
+  they are read from the main folder for every branch.
 - Put `data-testid` on meaningful interactive elements and blocks: buttons, form fields,
   navigation links, cards and list rows, modal dialogs. Name them by meaning
   (`task-submit`, `task-card`), stable, without numbers or random parts.
@@ -389,9 +445,50 @@ To keep the list of changes accurate:
 - Do not use generated ids (`useId`, uuid) as the only anchor for tests and styles.
 - Describe the branch intent in `.twinfork/intent.md` and commit it with the branch (create the file if it is not there):
   sections `## What changes` and `## What must not change`. Twinfork quotes it in the comments it sends back.
+- Tell the branch as reasons in `.twinfork/reasons.json` and commit it with the branch: one reason is one change the
+  person accepts or rejects (a new screen, a new button, a changed rule). For each reason name its code by file and the
+  branch's lines — the code that carries the meaning (`"role": "main"`) and what it only needs (a type member, a list entry, a
+  `case`, a title: `"role": "supporting"`), tests as `"role": "test"`; every changed line of the branch belongs to a reason.
+  Code that only opens a way to other code (an `export`, an import, a registration) belongs to the reason of the code that
+  uses it, not of the code it exports.
+  A new feature — a thing the app had none of before (a new screen, a new mode, a new exercise) — is one reason with
+  `parts`, not a reason per piece of it: each part is what the person sees apart (a screen of it, a button, a rule that
+  shows), with its own `code` and its place — `look` when it is on the screen the reason's steps end on, a `scenario` of
+  its own when it is elsewhere. The person takes the feature whole as a first version, or part by part. A change to what
+  was there before is a reason of its own, even when the feature needs it.
+  A block of a screen replaced by another — not edited: what the person sees there now is something else — has `parts` too:
+  what stands there now, each thing with its own `look` on that screen, from the large to the small, and what is gone when
+  nothing took its place. Name a part by what it is to the person ("the pot in the middle"), never by its tag or file.
+  Each reason, and each part, also has `decisions` — what the person did not decide and could want to know about before
+  accepting. Two kinds: a thing nobody asked for, the ask would be met without it; and a choice — the ask needed some answer
+  here and you picked it: a number, a threshold, a limit, a default, an order, a rule of who or what is counted; or a thing
+  that was there before and is gone or works otherwise. Only what a person using the app would meet; not style, names of
+  functions, file layout, tests. One decision a line, the most important first, at most 14 words, in the app's words. Name
+  the value itself: "shows at most 8 items", not "limits the list". `code` — the lines that hold it, as a reason's; none
+  when the thing is gone and no line says so:
+  `"decisions": [{ "what": "shows at most 8 items", "code": [{ "file": "src/a.ts", "lines": "14" }] }]`.
+  A decision of a part stands with the part, not with the reason too. Decided nothing — no `decisions`.
+  Then run the app, walk to the reason yourself from its first screen and write the steps you took as its `scenario` (the
+  scenario steps below; where the change needs an input — a mask, a limit — the value that shows it), ending where the change
+  is to be seen, and `look` — the element to look at there, named so that it is the only one on that screen: if its words are
+  also another element's there (a tab and a heading, a button and a title), name it by its `testid` or inside its block
+  (`within`). Name an element in a step or a `look` only by words that stay as they are when the app is used — never a
+  counter, a score, a progress, a time or a date: if its whole name carries them, name it by a heading inside it
+  (`within`) or by its `testid`:
+  `{ "version": 1, "reasons": [{ "name": "<in the app's words>", "what": "<one sentence>", "where": "<how to get there>",
+  "code": [{ "file": "src/a.ts", "lines": "12-30", "role": "main" }], "scenario": { "start": "/", "steps": [...], "look": {...} } }] }`;
+  a reason with parts: `"parts": [{ "name": "…", "what": "…", "code": [...], "look": {...} }, { "name": "…", "code": [...],
+  "scenario": { "start": "/", "steps": [...], "look": {...} } }]` — its own `code` then only what no part owns.
+  Twinfork checks that every piece of the diff is in a reason and plays each scenario in both versions; past the step whose
+  element base lacks, it goes on in the branch alone. Before you commit it, run `npx --no-install twinfork replay --reasons`
+  with the review open: it names the changed lines no reason has and plays each reason's steps in the review exactly as the
+  person's button will — fix every step it stops on (your own browser may find a button by a part of its name; the review
+  does not) — and looks where the steps end for each `look`, the reason's and its parts': fix every one it does not find, the
+  person cannot open that part.
 - For every visible change that takes steps to reach (open a modal, go through a form step,
-  pick a tab), write a scenario `.twinfork/scenarios/<name>.json` — when the review opens,
-  Twinfork plays it by itself in both versions and stands on its last step, so end it on the change:
+  pick a tab), write a scenario `.twinfork/scenarios/<name>.json` — when the review opens
+  on a branch not told by `.twinfork/reasons.json`, Twinfork plays it by itself in both versions and stands on its last
+  step (on a told branch “Play all” does), so end it on the change:
   `{ "version": 1, "name": "<name>", "start": "/path", "source": "agent", "steps": [...] }`.
   Steps: `{ "type": "click", "target": {...} }` (`"count": 2` — a double click; `"at": { "x": 0.9, "y": 0.5 }` — a
   point as shares of the element), `{ "type": "input", "target": {...}, "value": "…" }` (a field; a `<select>` takes the
@@ -431,6 +528,8 @@ To keep the list of changes accurate:
   already shell-quoted): `npx --no-install twinfork reply <id> taken` before the change,
   `npx --no-install twinfork reply <id> done "what changed"` after, for a question —
   `npx --no-install twinfork reply <id> answer "the answer"` (do not touch code). Leave “Accepted” alone.
+  “Take it out” is an order: put exactly the lines it names back as in base, touch nothing else; if another change needs them,
+  leave them and answer which one. Of a decision of yours it means: make that one thing as in base, the rest of the change stays.
   Commit your changes with `.twinfork/state.json`; do not edit that file by hand.
 ```
 
@@ -438,17 +537,24 @@ To keep the list of changes accurate:
 - the `SessionStart` hook — in a repository with `.twinfork/config.yml` gives the session the block
   above as its context, so it need not be pasted into `CLAUDE.md`, and shows the session on its
   branch in “Branches” before any change; the `SessionEnd` hook takes it away;
+- the `UserPromptSubmit` hook — tells a running Twinfork that the agent began to work on the branch, and the `Stop` hook that it
+  finished. It runs in the background, adds nothing to the prompt, and does nothing in a repository without
+  `.twinfork/config.yml`. A plugin installed before it was there gets it with `claude plugin update twinfork`;
 - `/twinfork-feedback` — reads `.twinfork/feedback.md`, works item by item, answers through
   `npx --no-install twinfork reply`;
 - the `Stop` hook — once per new commit of the branch or new snapshot of its folder. The first time in a
-  session it asks the agent to open the review window (`/review/<branch>`) in the built-in browser; later
+  session it asks the agent to open the review window (`/review/<branch>`) in the built-in browser first, before
+  it writes anything else: the window shows what is being prepared and how to open the review once it is ready; later
   it only says the open window shows the change as a new round. Either way the agent stops and leaves the
   next word to the person — comments from the review or the next request in the chat, on the same branch
-  (work in small steps in one session is rounds of one review). Before that it asks the
+  (work in small steps in one session is rounds of one review). When the session left uncommitted work on the
+  main branch instead, the hook tells the agent, once for each state of that work, to move it to a branch
+  (`git switch -c …`) and finish again — the review then comes up as usual; what was uncommitted before the session is left alone. After the window it asks the
   agent for a scenario (`.twinfork/scenarios/<name>.json`, `"source": "agent"`) of each edit of the
   commit that shows only after an action — a dialog, a tab, a form step: Twinfork replays it in both
   versions, a scenario stopped at a step says where and why, one that reaches no change is an item
-  “no change”. For that it starts the
+  “no change”. (On a branch told as reasons they do not play by themselves: the reason in focus plays its own steps; “Play all”
+  and `twinfork replay` play them.) For that it starts the
   Twinfork daemon and the branch's review itself (`create` in `reuse` mode) if they are not there
   yet — the first end of a turn with any change in a new branch, committed or not, starts a full review.
   At the full limit of live reviews the hook stays silent: the person lifts that limit, the agent
@@ -459,9 +565,14 @@ To keep the list of changes accurate:
   agent's worktree: a change of the config on the branch does not reach it;
 - `/twinfork-open` — starts the review of the current branch (`npx twinfork review`) and says the portal's
   address, when the `Stop` hook has not done it or the person asks for it now. In a project without
-  `.twinfork/config.yml` it sets the project up first, in the chat: it tells what `init --questions`
-  found and asks one question, «Standard install» (every default) or «Configure»; the server a front falls
-  back to, if any, it looks up in the repository and asks the person to confirm — no terminal;
+  `.twinfork/config.yml` it sets the project up first, without a question: every default is taken, and the
+  agent says what it wrote. It asks only what has no default — the server a front falls back to, looked up
+  in the repository, for the person to confirm. When the app is behind a sign-in, it makes a user
+  of the review's own once the review is up: a script in `.twinfork/`, run by `login.create`. Nothing is taken from the
+  project's accounts. Where that cannot be done (an outside sign-in service, a code sent by mail, no Postgres), it says so;
+  If the project does not start, the agent fixes `.twinfork/config.yml` itself and starts again, three
+  tries at most, and says in one line what it changed; the project's own files stay as they are, and a
+  password, a key or a program to install it asks the person for;
 - `/twinfork-stop` — `npx twinfork stop --all`: every review and the keeper stopped, nothing deleted;
 - `/twinfork-statusline` — offers a status line (`npx --no-install twinfork adapter claude-code
   statusline`, e.g. “Twinfork ✓ 3/9 · ✎ 2”) for `~/.claude/settings.json`; the plugin cannot set
@@ -493,10 +604,13 @@ branch by default). The source of truth is the file in the branch.
 - It does not edit the code of the project under review: only `.twinfork/` goes into the
   repository. Everything is controlled by environment variables and command arguments. If the
   project cannot start without code edits, Twinfork says so and stops.
-- It does not touch your running dev servers and database: a review has its own ports and its own
+- It does not touch your running dev servers and Postgres: a review has its own ports and its own
   Postgres servers. An address of your own Postgres in the project's environment — a URL or a list
   of them, `DB_HOST` + `DB_PORT` (also on 5433 and beside `DB_CONNECTION=pgsql`), a libpq string, JSON
   with a host and a port — is pointed at the review's server, or the step stops and names the variable.
+  Half of an address, such as `DB_HOST=localhost` with no port, does not say whether it is a Postgres: with
+  `database: null` in the config and no sign of another database, the step stops and asks you to say which it
+  is — `database:` for a Postgres, `DB_CONNECTION: mysql` in `services.<name>.env` for another one.
   One address is not seen: one written in the project's code, not in its environment.
 - A database other than Postgres is not isolated. When the project shows one — a MySQL, MariaDB,
   MongoDB, SQL Server or Oracle driver among the `dependencies` of `package.json`, a `mysql://` or

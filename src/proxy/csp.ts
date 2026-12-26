@@ -9,6 +9,8 @@
 // its nonce: the proxy puts that nonce on its tag, the policy is not changed and the tag obeys it.
 // What still stops the agent is said to the person as the likely reason the version is silent.
 
+import { attribute } from "../text/html-tag.js";
+
 /** The directive that governs `<script>` elements, most specific first. */
 const SCRIPT_DIRECTIVES = ["script-src-elem", "script-src", "default-src"];
 
@@ -81,24 +83,6 @@ export function blocksAgentScript(
 }
 
 // --- <meta http-equiv="Content-Security-Policy"> ---------------------------------------
-
-const ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'" };
-
-function decodeEntities(value: string): string {
-  return value.replace(/&(?:#(\d+)|#x([0-9a-f]+)|([a-z]+));/gi, (whole, dec, hex, name) => {
-    if (dec || hex) return String.fromCodePoint(Number.parseInt(dec ?? hex, dec ? 10 : 16));
-    return ENTITIES[String(name).toLowerCase()] ?? whole;
-  });
-}
-
-/** The value of attribute `name` in the text of a tag, or null: any quotes, any case, any order. */
-function attribute(tag: string, name: string): string | null {
-  const re = /([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
-  for (const m of tag.matchAll(re)) {
-    if (m[1]?.toLowerCase() === name) return decodeEntities(m[2] ?? m[3] ?? m[4] ?? "");
-  }
-  return null;
-}
 
 /**
  * The policies a page sets with `<meta http-equiv="Content-Security-Policy">` in front of the agent —

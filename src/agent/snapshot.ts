@@ -4,6 +4,7 @@
 // JPEG. Only what can be on screen is copied (a page of 2 600 elements drawn whole took 716 ms, its window ~140 ms); the copy's
 // animations and transitions are off (a row fading in would start over and be drawn invisible); what a control holds (a
 // box ticked, an option chosen, a field's text) is carried over; Twinfork's own overlay is left out — the picture is the page.
+// The fonts the page has loaded go with it: the picture has no way to the page's own (`fontsOf`).
 // What cannot be drawn this way is left blank: a canvas another origin tainted, a video, a frame inside the page, an image its
 // server does not give again. Measured on the demo and two projects: 50–150 ms, 70–150 KB.
 import { OVERLAY_ID } from "./capture.js";
@@ -14,9 +15,9 @@ const DRAW_LIMIT_MS = 1500;
 const SKIP = new Set(["script", "noscript", "template"]);
 
 /** The data address of the image at `url`, as the page gets it; none — it cannot be had again. */
-async function dataOf(url: string): Promise<string> {
+async function dataOf(url: string, credentials: RequestCredentials = "include"): Promise<string> {
   try {
-    const blob = await (await fetch(url, { credentials: "include" })).blob();
+    const blob = await (await fetch(url, { credentials })).blob();
     return await new Promise<string>((ok) => {
       const r = new FileReader();
       r.onload = () => ok(typeof r.result === "string" ? r.result : "");
@@ -26,6 +27,103 @@ async function dataOf(url: string): Promise<string> {
   } catch {
     return "";
   }
+}
+
+type Face = { rule: CSSFontFaceRule; base: string };
+
+/** Sheets of another origin already asked for, by address. */
+const farSheets = new Map<string, Promise<CSSStyleSheet | null>>();
+
+/** A sheet the page may not read (a font service's), asked for again as text: null — its server does not let it be had so. */
+function farSheet(href: string): Promise<CSSStyleSheet | null> {
+  const had = farSheets.get(href);
+  if (had) return had;
+  const asked = (async () => {
+    try {
+      const r = await fetch(href, { credentials: "omit" });
+      if (!r.ok) return null;
+      const sheet = new CSSStyleSheet();
+      sheet.replaceSync(await r.text());
+      return sheet;
+    } catch {
+      return null;
+    }
+  })();
+  farSheets.set(href, asked);
+  return asked;
+}
+
+/** Every `@font-face` of a sheet, those of the sheets it imports too, with the address its files are named from. */
+async function facesOf(rules: CSSRuleList, base: string): Promise<Face[]> {
+  const found = Array.from(rules).map(async (r): Promise<Face[]> => {
+    if (r instanceof CSSFontFaceRule) return [{ rule: r, base }];
+    if (r instanceof CSSImportRule) return r.styleSheet ? facesIn(r.styleSheet) : [];
+    return "cssRules" in r ? facesOf(r.cssRules as CSSRuleList, base) : [];
+  });
+  return (await Promise.all(found)).flat();
+}
+async function facesIn(sheet: CSSStyleSheet): Promise<Face[]> {
+  const base = sheet.href ?? document.baseURI;
+  let rules: CSSRuleList | undefined;
+  try {
+    rules = sheet.cssRules;
+  } catch {
+    rules = sheet.href ? (await farSheet(sheet.href))?.cssRules : undefined;
+  }
+  return rules ? facesOf(rules, base) : [];
+}
+
+/** A family's name as the sheet and the browser both have it. */
+const familyOf = (s: string) => s.replace(/["']/g, "").trim().toLowerCase();
+/** A weight as a number or two, whichever way it is said. */
+const weightOf = (s: string) =>
+  (s || "400")
+    .replace(/normal/g, "400")
+    .replace(/bold/g, "700")
+    .trim();
+const rangeOf = (s: string) => (s || "U+0-10FFFF").replace(/\s+/g, "").toLowerCase();
+
+/** Font files already read, by address: every picture of the page needs the same ones. */
+const fontFiles = new Map<string, Promise<string>>();
+
+/** The `@font-face` rules of the fonts the page has loaded, their files inside them. */
+async function fontsOf(): Promise<string> {
+  const loaded = new Set(
+    Array.from(document.fonts)
+      .filter((f) => f.status === "loaded")
+      .map((f) =>
+        [familyOf(f.family), weightOf(f.weight), f.style, rangeOf(f.unicodeRange)].join("|"),
+      ),
+  );
+  if (!loaded.size) return "";
+  const sheets = [...Array.from(document.styleSheets), ...document.adoptedStyleSheets];
+  const faces = (await Promise.all(sheets.map(facesIn))).flat();
+  const rules = faces.map(async ({ rule, base }) => {
+    const of = (p: string) => rule.style.getPropertyValue(p);
+    const key = [
+      familyOf(of("font-family")),
+      weightOf(of("font-weight")),
+      of("font-style") || "normal",
+      rangeOf(of("unicode-range")),
+    ].join("|");
+    const src = /url\(\s*["']?([^"')]+)["']?\s*\)/.exec(of("src"))?.[1];
+    if (!loaded.has(key) || !src) return "";
+    const at = new URL(src, base).href;
+    const file =
+      fontFiles.get(at) ??
+      (at.startsWith("data:") ? Promise.resolve(at) : dataOf(at, "same-origin"));
+    fontFiles.set(at, file);
+    const data = await file;
+    if (!data) {
+      fontFiles.delete(at);
+      return "";
+    }
+    const rest = ["font-family", "font-weight", "font-style", "font-stretch", "unicode-range"]
+      .map((p) => (of(p) ? `${p}:${of(p)};` : ""))
+      .join("");
+    return `@font-face{${rest}src:url("${data}");}`;
+  });
+  return (await Promise.all(rules)).join("");
 }
 
 const px = (v: string) => Number.parseFloat(v) || 0;
@@ -110,6 +208,9 @@ function copyOf(root: Element, w: number, h: number, pending: Promise<unknown>[]
       el !== document.body &&
       el !== document.documentElement;
     if (scrolled) style += "isolation:isolate;";
+    // A cell's limits are in the width it has. Again on top of it they squeeze the column: a table does not hold a width in
+    // percent to `max-width`, the usual way to cut a long title, and the copy has that width in pixels.
+    if (cs.display === "table-cell") style += "min-width:0;max-width:none;";
     c.setAttribute("style", `${style}animation:none!important;transition:none!important;`);
     if (tag === "img") {
       const src = (el as HTMLImageElement).currentSrc;
@@ -157,20 +258,32 @@ function backgroundOf(): string {
   return "#ffffff";
 }
 
-async function draw(scale: number): Promise<string | null> {
+/** The page copied by `copy`, scrolled for it or as it stands (picture-scroll.ts). */
+export type Taken = <T>(copy: () => T) => T;
+
+async function draw(scale: number, taken: Taken): Promise<string | null> {
   const w = innerWidth;
   const h = innerHeight;
   const pending: Promise<unknown>[] = [];
-  const root = copyOf(document.documentElement, w, h, pending);
+  const { root, x, y } = taken(() => ({
+    root: copyOf(document.documentElement, w, h, pending),
+    x: scrollX,
+    y: scrollY,
+  }));
   if (!root) return null;
-  await Promise.all(pending);
+  const [fonts] = await Promise.all([fontsOf().catch(() => ""), ...pending]);
+  if (fonts) {
+    const style = document.createElement("style");
+    style.textContent = fonts;
+    root.prepend(style);
+  }
   root.setAttribute("xmlns", "http://www.w3.org/1999/xhtml");
   // The scroll as a margin, not a transform: a transform would hold the page's fixed elements (a dialog, a bar) and move them
   // with the content; a margin moves the content only, the fixed ones stay where the window has them.
   const st = (root as HTMLElement).style;
   st.margin = "0";
-  st.marginTop = `${-scrollY}px`;
-  st.marginLeft = `${-scrollX}px`;
+  st.marginTop = `${-y}px`;
+  st.marginLeft = `${-x}px`;
   const xml = new XMLSerializer().serializeToString(root);
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}"><foreignObject x="0" y="0" width="${w}" height="${h}">${xml}</foreignObject></svg>`;
   const img = new Image();
@@ -197,13 +310,16 @@ async function draw(scale: number): Promise<string | null> {
  * The window drawn as a JPEG data address at `scale` of its CSS pixels (the portal shows it at that size or smaller); null —
  * it could not be drawn in time or at all, the lens goes on without it.
  */
-export async function drawWindow(scale: number): Promise<string | null> {
+export async function drawWindow(
+  scale: number,
+  taken: Taken = (copy) => copy(),
+): Promise<string | null> {
   let timer = 0;
   const late = new Promise<null>((ok) => {
     timer = window.setTimeout(() => ok(null), DRAW_LIMIT_MS);
   });
   try {
-    return await Promise.race([draw(scale).catch(() => null), late]);
+    return await Promise.race([draw(scale, taken).catch(() => null), late]);
   } finally {
     clearTimeout(timer);
   }

@@ -5,7 +5,7 @@ import type { MapFile } from "../branchmap/types.js";
 import { AnchorIndex } from "../compare/anchor.js";
 import { diffSnapshots } from "../compare/diff.js";
 import { type Entry, isElement, mergePage, mergeVisit, type Visit } from "../compare/list.js";
-import { codeOfNode } from "../compare/one-change.js";
+import { codeOfElement } from "../compare/one-change.js";
 import { type OwnCode, ownCodeNodes } from "../compare/own-code.js";
 import type { Snapshot } from "../compare/protocol.js";
 import { differences, placeKey, placesOf } from "../compare/second-look.js";
@@ -60,7 +60,13 @@ export function judge(base: Opened, branch: Opened, code: Code): Judged | { unre
       const side: Side = item.branch !== undefined ? "branch" : "base";
       const [node, front] = [item[side], facts[side]];
       if (node === undefined || front?.react !== "dev") return null;
-      return codeOfNode(front, node, (served) => changed(served) !== undefined);
+      const of = ({ snapshot, facts: known }: Opened) =>
+        known && { front: known, nodes: snapshot.nodes };
+      return codeOfElement(
+        item,
+        { base: of(base), branch: of(branch) },
+        (served) => changed(served) !== undefined,
+      );
     },
     routeOf: () => null,
   });

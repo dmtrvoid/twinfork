@@ -60,6 +60,8 @@ const PRINT: { [K in keyof Required<SnapNode>]: ((n: SnapNode) => string) | null
   // From `aria-label`, placeholder, alt and title (`attrs`) and from other nodes' texts (a label
   // element, `aria-labelledby`).
   label: null,
+  // As `label`; no comparison reads it, only the search for an element by its name.
+  called: null,
   text: (n) => n.text,
   tail: (n) => n.tail ?? "",
   // The beginning of what `tail` hashes: a change in it changes `tail`.

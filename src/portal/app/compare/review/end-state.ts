@@ -23,10 +23,13 @@ export function endStateOf(o: {
   comments: number;
   /** Everything said went back to the agent and waits for it (`allOut`). */
   returned: boolean;
+  /** Told as changes: the two ways on stand in the head (ToldDecision.tsx), no card says them once more. */
+  told?: boolean;
 }): EndState | null {
   if (isOver(o.liveness)) return o.liveness;
   if (!o.canDecide || o.total === 0) return null;
-  if (o.ready && !o.conflict) return "complete";
+  if (o.ready && !o.conflict) return o.told ? null : "complete";
   if (o.unseen > 0 || o.recheck > 0 || o.comments === 0) return null;
-  return o.returned ? "sent" : "comments";
+  if (o.returned) return "sent";
+  return o.told ? null : "comments";
 }

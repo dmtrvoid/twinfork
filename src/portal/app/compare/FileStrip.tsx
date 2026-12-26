@@ -4,9 +4,10 @@
 // is the screen's one subject: the panel draws its row selected and the comment box speaks about it (`state.openFile`).
 import { useEffect, useState } from "react";
 import type { CodeFile, CodeLine } from "../../../review/code.js";
+import { branchWord } from "../../../text/older-words.js";
 import { FILE_STRIP } from "../../../text/review-words.js";
-import { Hunk } from "./code-hunk";
-import { drop, escTop, raise } from "./esc-order";
+import { Hunks, SidesHead } from "./code-hunk";
+import { useEscCloses } from "./hooks";
 import { useCompare } from "./model";
 import { fileGroupOf } from "./panel/off-page-files";
 
@@ -42,20 +43,7 @@ export function FileStrip() {
     };
   }, [path, actions]);
 
-  useEffect(() => {
-    if (path === null) return;
-    raise("code");
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || e.defaultPrevented || escTop() !== "code") return;
-      e.preventDefault();
-      actions.openFile(null);
-    };
-    window.addEventListener("keydown", onKey);
-    return () => {
-      window.removeEventListener("keydown", onKey);
-      drop("code");
-    };
-  }, [path, actions]);
+  useEscCloses("code", path !== null, () => actions.openFile(null));
 
   if (path === null) return null;
   const span = file ? lineSpan(file.hunks) : null;
@@ -114,18 +102,8 @@ export function FileStrip() {
           <p className="p-3 text-meta text-muted-foreground">{FILE_STRIP.noLines}</p>
         ) : (
           <>
-            <div className="sticky top-0 z-1 grid grid-cols-2 border-b bg-background text-caption text-muted-foreground">
-              <span className="border-r px-2 py-0.5">● base</span>
-              <span className="px-2 py-0.5">● branch</span>
-            </div>
-            {file.hunks.map((h) => (
-              <div
-                key={`${file.path}:${h[0]?.base ?? 0}:${h[0]?.branch ?? 0}`}
-                className="border-b"
-              >
-                <Hunk lines={h} unified={false} wrap />
-              </div>
-            ))}
+            <SidesHead branch={branchWord(state.pair?.older)} />
+            <Hunks hunks={file.hunks} />
           </>
         )}
       </div>

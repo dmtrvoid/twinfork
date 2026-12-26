@@ -29,6 +29,7 @@ import { heardKey } from "../../shell/layers";
 import { TOOL_WITH_WORD, TOOL_WORD, WORD_YIELDS } from "../chrome-parts";
 import { useLeaveGuard } from "../leave-guard";
 import { type CompareActions, useCompare } from "../model";
+import { pressChangeKey } from "../panel/reason-mode";
 import { layer, toggleRecording, touchFiles, useLayer } from "./runs";
 
 const clock = (ms: number) => {
@@ -48,21 +49,26 @@ function useNow(on: boolean): number {
   return now;
 }
 
-/** R starts and stops recording (the key table: not while typing, not with a modifier). */
+/**
+ * R starts and stops recording (the key table: not while typing, not with a modifier) — unless it is the open change's, whose
+ * way it shows (panel/reason-mode.ts).
+ */
 export function useRecordHotkey(actions: CompareActions) {
   const { state } = useCompare();
   const recording = state.recording !== null;
   const ready = state.status === "ready";
+  const hash = state.view?.hash;
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (heardKey(e) !== "record") return;
+      if (pressChangeKey("record", hash)) return e.preventDefault();
       if (!ready && !recording) return;
       toggleRecording(actions, recording);
       e.preventDefault();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [actions, recording, ready]);
+  }, [actions, recording, ready, hash]);
 }
 
 /**

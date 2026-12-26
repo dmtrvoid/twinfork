@@ -4,14 +4,25 @@ import { acceptedWords } from "../../../../review/commit-words.js";
 import { decidedAll } from "../../../../review/readiness.js";
 import type { Readiness } from "../../../../review/types.js";
 import { counted } from "../../../../text/labels.js";
-import { DECISION, RECHECK } from "../../../../text/review-words.js";
+import { DECISION, RECHECK, TOLD_COUNT } from "../../../../text/review-words.js";
 
-/** The dialog's question: what the merge is held by, or that it is free to go. */
-export function mergeTitle(r: Readiness, branch: string, round: number): string {
+/**
+ * The dialog's question: what the merge is held by, or that it is free to go. `onlyComments` — whatever is not accepted has a
+ * comment of the person's the agent has not answered: there is nothing for the person to decide.
+ */
+export function mergeTitle(
+  r: Readiness,
+  branch: string,
+  round: number,
+  onlyComments = false,
+): string {
   const d = r.decisions;
   if (decidedAll(r)) return `Merge ${branch} into main?`;
-  if (!r.open.length) return RECHECK.title(d.recheck, round);
+  if (r.told) return d.open ? TOLD_COUNT.mergeTitle(d.open) : TOLD_COUNT.mergeComments;
+  // Nothing open and nothing to recheck: a comment on the whole branch holds it.
+  if (!r.open.length) return d.recheck ? RECHECK.title(d.recheck, round) : TOLD_COUNT.mergeComments;
   if (d.accepted === d.total) return `Merge with open objections (${r.objections})?`;
+  if (onlyComments && !d.recheck) return TOLD_COUNT.mergeComments;
   return `Merge with ${counted(d.open, "decision", "decisions")} not made?`;
 }
 

@@ -1,4 +1,4 @@
-// «↺ Reset DBs» in the toolbar, before «Record scenario» (an icon). The menu lists the
+// «↺ Reset DBs» in the toolbar, before «Play» and «Record» (an icon). The menu lists the
 // points both versions hold — «after seeds» (auto) and the person's own, with their time; a click resets BOTH
 // databases at once, no second question; «+ Save point now…» names a new one. The answer is one line at the bottom
 // of the screen. Hidden when the project has no database. A narrow window has the same menu from its «⋯»

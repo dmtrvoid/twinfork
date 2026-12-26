@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { lastRemark } from "../../../../review/thread.js";
 import { shellQuote } from "../../../../shell.js";
+import { noteAbout } from "../../../../text/comment-words.js";
 import { HOLD_WORDS, unviewedList } from "../../../../text/hold-words.js";
 import { BRANCH_NOTES, DECISION, END, NOT_TAKEN } from "../../../../text/review-words.js";
 import { STATUS_WORD } from "../../../../text/shell-words.js";
@@ -23,7 +24,7 @@ import { endStateOf, isOver } from "./end-state";
 import { isHeld } from "./merge-standing";
 import { NoteWithdraw } from "./NoteWithdraw";
 import { PathList } from "./PathList";
-import { type Count, notesOfBranch, toRework, useCount, useReviewView } from "./state";
+import { type Count, notesOfBranch, toRework, useCount, useNotTaken, useReviewView } from "./state";
 
 /** A button of the card: the width and size are the card's, the rest is the caller's. */
 const Btn = (p: ComponentProps<typeof Button>) => <Button className="w-full" size="24" {...p} />;
@@ -43,14 +44,15 @@ function completeCopy({ standing, accepted, total, blind }: Count) {
 export function EndCard() {
   const { state, actions } = useCompare();
   const view = useReviewView();
+  const notTaken = useNotTaken();
   const count = useCount();
   const { pairs } = usePairs();
   const hash = state.view?.hash ?? state.pair?.hash;
   const pair = hash ? pairs.get(hash) : undefined;
   const known = pair ?? state.pair;
   const rework = useMemo(() => toRework(view), [view]);
-  // This round's comments on the whole branch are comments of the round too.
-  const { now: notes, withdrawn } = notesOfBranch(view);
+  // This round's comments on the whole branch and on its changes are comments of the round too.
+  const { owed: notes, withdrawn } = notesOfBranch(view);
   const onItems = rework.redo.length + rework.questions.length + rework.objected.length;
   const comments = onItems + notes.length;
   const { byEye, blind } = count;
@@ -60,10 +62,11 @@ export function EndCard() {
     ready: count.decided,
     conflict: view?.conflict ?? 0,
     total: count.total,
-    unseen: count.unseen,
+    unseen: count.told ? count.told.open.length : count.unseen,
     recheck: count.recheck,
     comments,
     returned: view?.sent ?? false,
+    told: !!count.told,
   });
   if (!kind || !view || !hash) return null;
   const open = (k: "merge" | "return" | "discard" | "summary") => () =>
@@ -83,7 +86,7 @@ export function EndCard() {
     complete: completeCopy(count),
     comments: { glyph: "✎", title: END.comments.title(comments), text: END.comments.text },
     // One word for one state — while nobody has taken it, «saved», as the dialog and the head say.
-    sent: view.notTaken
+    sent: notTaken
       ? {
           glyph: "↑",
           title: NOT_TAKEN.cardTitle(comments),
@@ -153,7 +156,7 @@ export function EndCard() {
                 </span>
                 <span className="flex flex-wrap items-baseline gap-x-2 text-caption text-muted-foreground">
                   <span className="min-w-0 flex-1 truncate">
-                    {BRANCH_NOTES.title} · round {n.round}
+                    {n.change ? noteAbout(n.change) : BRANCH_NOTES.title} · round {n.round}
                   </span>
                   <NoteWithdraw note={n} />
                 </span>

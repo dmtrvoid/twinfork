@@ -1,25 +1,37 @@
 // Routes of the review, mounted by the portal under /api/pairs/:hash. Thin: the store decides,
 // this validates the body, answers, and tells every open page when the review changed.
-//   GET  review          { review, readiness, loadError?, lost? } (loadError — why the saved review was not used; lost —
-//                        its draft was on disk and is gone); writes
-//                        nothing (a GET needs no token, any page can send it)
+//   GET  review          { review, readiness, loadError?, lost?, agentFileUnreadable? } (loadError — why the saved review was
+//                        not used; lost — its draft was on disk and is gone; agentFileUnreadable — the agent's copy in the
+//                        branch does not read); writes nothing (a GET needs no token, any page can send it)
 //   POST review/seen     {upsert?, files?, gone?, drop?, moved?, seenOn?, opened?} → { review, readiness }; `opened` —
 //                        the branch commit whose page the tab compared (the round is opened)
 //   POST review/say      {item, type, text?, question?, note?, part?, batch?} → { message }; `batch` — an accept sent
 //                        with others: 409 on a critical test item
+//                        comment on a change of a branch told as reasons: {item: <the branch>, type: "remark", text, reason:
+//                        <its key>, change?: {name, part?}, lines? | decision?}; the accept of the change goes with it
 //                        objection to an Effect: {item: <root>, type: "objection", effect, text?};
 //                        its withdrawal: {item, type: "withdraw", re: <objection id>}
+//   POST reasons/accept  {keys, on, unseen?} the person accepts changes of a branch told as reasons, or takes that back: by the keys
+//                        of the changes and of their parts → { review, readiness }
 //   POST review/start-over   {} every accept and remark of the person is taken back, the items are counted as new
 //                        → { review, readiness }; 409 on an older commit
-//   POST review/return   {updateFromMain?} the branch goes back to the agent → whatever `returnWork`
+//   POST review/return   {updateFromMain?, commit?} the branch goes back to the agent → whatever `returnWork`
 //                        answers; `updateFromMain` — it is asked to take main in too
 //   GET  review/wake     { state: "waiting" | "none" } who would pick up what «Send back» sends (WakeState)
+//                        ; `agent.turn` — its turn running on the branch now (`AgentTurn`), `agent.stopped` — or how the last one there ended
+//                        (`AgentStopped`)
+//   POST review/answered the agent wrote an answer in its checkout (`twinfork reply`): the keeper reads it there now →
+//                        { ok }; nothing of the request is read — a body has no way into the review
 //   GET  review/chat     { chat: boolean } a session of the branch has a chat to go back to («↩ Chat»)
 //   POST review/chat     {} the keeper opens that chat in its app → { opened: true }; 404 — no such chat now
 //   GET  review/code     ?path=a&path=b → { files } the edit of those files, base..branch from git
 //   POST review/decide-log  one line of the «Decide» journal (src/compare/decide-log.ts `DecideLine`) → { ok }: appended
 //                        to `reviews/<folder>.decide.jsonl` next to the draft; never the review itself
-//   POST merge           {force?, seen?, checked?}
+//   POST merge           {force?, seen?, checked?, without?}
+//   GET  merge/work      the reviewed work not committed (`UncommittedWork`), or null
+//   POST merge/work      {of, message} that work committed by Twinfork → {sha}
+//   GET  merge/folder    the folder a merge leaves where it is (main open nowhere), or null
+//   POST merge/folder    that folder goes to main
 //   POST discard
 // A pair on an older commit (`Pair.older`) — `seen` writes nothing, `say`, `return` and `merge` answer 409.
 import { appendFileSync, mkdirSync } from "node:fs";
@@ -28,16 +40,19 @@ import { dirname } from "node:path";
 import { z } from "zod";
 import { decideLogPath } from "../branch-state.js";
 import { HttpError } from "../http-error.js";
+import { REASON_KEY } from "../reasons/key.js";
 import { type PairCtx, type Route, readJson, send } from "../router.js";
 import { ensureTwinforkDir } from "../state.js";
 import { olderRefusal } from "../text/older-words.js";
-import type { Pair, Returned, WakeState } from "../types.js";
+import type { AgentStopped, AgentTurn, Pair, Returned, WakeState } from "../types.js";
+import { changesOf, followed, type Told } from "./changes.js";
 import { codeOf } from "./code.js";
 import { mergedAway } from "./list-ready.js";
 import { readiness } from "./readiness.js";
 import { RemarkGroupSchema, SubjectSchema } from "./schema.js";
+import type { ReturnAsk } from "./service.js";
 import type { ReviewStore, SayInput, SeenUpdate } from "./store.js";
-import type { Subject } from "./types.js";
+import type { KeptFolder, MergeAsk, Subject, Switched, UncommittedWork } from "./types.js";
 
 export interface ReviewRoutesDeps {
   /** Main checkout of the reviewed repo. */
@@ -54,27 +69,38 @@ export interface ReviewRoutesDeps {
   written?(pair: Pair): Promise<void>;
   /** «Start over»: the branch map forgets the pages opened, with what was found on them (`BranchMaps.unsee`). None — no map. */
   unsee?(pair: Pair): Promise<void>;
+  /** What the branch is told as now, by its agent or by a model; null — nobody told it, or the project's mode is off. */
+  told(pair: Pair): Told | null;
   /** Write the round's remarks into the branch; the pair keeper does it. */
-  returnWork(pair: Pair, opts: { updateFromMain?: boolean }): Promise<Returned>;
+  returnWork(pair: Pair, opts: ReturnAsk): Promise<Returned>;
+  /** The reviewed work not committed, and that work committed on the person's word. */
+  uncommitted(pair: Pair): Promise<UncommittedWork | null>;
+  commitWork(pair: Pair, of: string, message: string): Promise<{ sha: string }>;
   /** Is an agent session listening for the comments of this branch. */
   wakeState(pair: Pair): Promise<WakeState>;
   /**
    * Can an agent take a remark of this branch — a session of it is open, listens, or one that ended can be continued —, and the
-   * lines that say how to connect one when not (the same as `twinfork init` prints). Absent — not known.
+   * lines that say how to connect one when not (the same as `twinfork init` prints); `turn` — it is at work now, `stopped` — it is known
+   * to have stopped. Absent — not known.
    */
-  agentOf?(pair: Pair): { on: boolean; connect: string[] };
+  agentOf?(pair: Pair): {
+    on: boolean;
+    connect: string[];
+    turn?: AgentTurn;
+    stopped?: AgentStopped;
+  };
+  /** Read the agent's answers of the branch now, the uncommitted copy in its checkout too. */
+  answered(pair: Pair): Promise<void>;
   /** «↩ Chat»: is there a chat of the branch's agent to go back to. */
   hasChat(pair: Pair): boolean;
   /** Open it in the agent's app; false — none, or the opener could not start. */
   openChat(pair: Pair): Promise<boolean>;
   /** `req` — the request it came in: where the review's compare screen opens is said by its socket (a refusal names it). */
-  merge(
-    pair: Pair,
-    force: boolean,
-    req: IncomingMessage,
-    seen?: string,
-    checked?: readonly string[],
-  ): Promise<unknown>;
+  merge(pair: Pair, force: boolean, req: IncomingMessage, how: MergeAsk): Promise<unknown>;
+  /** The project's folder a merge would leave on its branch, main being open nowhere; null — main is open in a folder. */
+  folderKept(): Promise<KeptFolder | null>;
+  /** That folder goes to main: the person's press after the merge. */
+  switchToMain(): Promise<Switched>;
   discard(pair: Pair): Promise<unknown>;
 }
 
@@ -96,6 +122,25 @@ const item = z.string({ error: "item id required in “item”" });
 /** One change inside the item the word is about — a mark on a row of the lens (`OnPart`, types.ts). */
 const part = z.string().optional();
 
+/** The lines of a change a comment is about (`LinesAt`, types.ts). */
+const LinesAtSchema = z.object({
+  file: z.string(),
+  side: z.enum(["base", "branch"]),
+  from: z.number().int(),
+  to: z.number().int(),
+});
+
+/** A press takes a change with its parts: no more keys than that. */
+const AcceptBody = z.object({
+  keys: z
+    .array(z.string().regex(REASON_KEY), { error: "keys — the keys of a change and of its parts" })
+    .min(1)
+    .max(64),
+  on: z.boolean({ error: "on — true or false" }),
+  /** Accepted without seeing it: its way did not lead to it, or it has none. */
+  unseen: z.boolean().optional(),
+});
+
 const SayBody = z.discriminatedUnion(
   "type",
   [
@@ -107,6 +152,11 @@ const SayBody = z.discriminatedUnion(
       fix: z.boolean().optional(),
       re: z.string().optional(),
       group: RemarkGroupSchema.optional(),
+      reason: z.string().regex(REASON_KEY, { error: "reason — a reason's key" }).optional(),
+      change: z.object({ name: z.string(), part: z.string().optional() }).optional(),
+      lines: LinesAtSchema.optional(),
+      decision: z.string().optional(),
+      take: z.boolean().optional(),
     }),
     z.object({
       item,
@@ -143,12 +193,21 @@ const MergeBody = z.object({
   force: z.boolean().optional(),
   /** «I checked these N myself»: the files whose places the person checked (`Readiness.unproven` ids). */
   checked: z.array(z.string().max(4096)).max(1000).optional(),
+  /** «Merge without them»: the files of the reviewed work not committed that stay out. */
+  without: z.array(z.string().max(4096)).optional(),
   seen: z
     .string()
     .regex(/^[0-9a-f]{7,64}$/i)
     .optional(),
 });
-const ReturnBody = z.object({ updateFromMain: z.boolean().optional() });
+const ReturnBody = z.object({
+  updateFromMain: z.boolean().optional(),
+  commit: z.boolean().optional(),
+});
+const CommitBody = z.object({
+  of: z.string().regex(/^[0-9a-f]{40,64}$/),
+  message: z.string().trim().min(1).max(5000),
+});
 
 /** A line of the «Decide» journal: its class and time checked, the rest kept as the screen wrote it. */
 const DecideLineBody = z.looseObject({
@@ -173,14 +232,17 @@ export function reviewRoutes(deps: ReviewRoutesDeps): Route<PairCtx>[] {
   const { broadcast } = deps;
   /** What the screen is told of a review: the review, where it stands, why the saved one was not used. */
   const snapshot = (store: ReviewStore, pair: Pair) => {
-    const review = store.get();
-    const r = readiness(review);
+    const told = deps.told(pair);
+    // The screen knows each change by the key it has now.
+    const review = followed(store.get(), changesOf(told));
+    const r = readiness(review, told);
     return {
       review,
       // A branch merged away is not «ready to merge» — the screen and `twinfork status` say «merged».
       readiness: mergedAway(pair) ? { ...r, ready: false } : r,
       ...(store.loadError ? { loadError: store.loadError } : {}),
       ...(store.lost ? { lost: true } : {}),
+      ...(store.agentFileUnreadable ? { agentFileUnreadable: store.agentFileUnreadable } : {}),
     };
   };
   // One subscription per store, however many requests ask for it.
@@ -237,7 +299,18 @@ export function reviewRoutes(deps: ReviewRoutesDeps): Route<PairCtx>[] {
         const { item, ...rest } = await body(ctx, SayBody);
         const input: SayInput = rest.type === "remark" ? { ...rest, text: rest.text ?? "" } : rest;
         const store = await storeOf(ctx.pair);
-        send(ctx.res, 200, { message: store.say(item, input) });
+        const told = input.type === "remark" && input.reason ? deps.told(ctx.pair) : null;
+        send(ctx.res, 200, { message: store.say(item, input, told) });
+      },
+    },
+    {
+      method: "POST",
+      path: "/api/pairs/:hash/reasons/accept",
+      handler: async (ctx) => {
+        const { keys, on, unseen } = await body(ctx, AcceptBody);
+        const store = await storeOf(ctx.pair);
+        store.acceptChanges(keys, on, deps.told(ctx.pair), unseen);
+        send(ctx.res, 200, snapshot(store, ctx.pair));
       },
     },
     {
@@ -256,9 +329,9 @@ export function reviewRoutes(deps: ReviewRoutesDeps): Route<PairCtx>[] {
       path: `${review}/return`,
       handler: async (ctx) => {
         latest(ctx.pair);
-        const { updateFromMain } = await body(ctx, ReturnBody);
+        const ask = await body(ctx, ReturnBody);
         await storeOf(ctx.pair); // so the keeper's changes of the review are broadcast
-        send(ctx.res, 200, await deps.returnWork(ctx.pair, { updateFromMain }));
+        send(ctx.res, 200, await deps.returnWork(ctx.pair, ask));
       },
     },
     {
@@ -294,6 +367,15 @@ export function reviewRoutes(deps: ReviewRoutesDeps): Route<PairCtx>[] {
         }),
     },
     {
+      method: "POST",
+      path: `${review}/answered`,
+      handler: async (ctx) => {
+        await storeOf(ctx.pair); // so what the keeper reads is broadcast
+        await deps.answered(ctx.pair);
+        send(ctx.res, 200, { ok: true });
+      },
+    },
+    {
       method: "GET",
       path: `${review}/chat`,
       handler: (ctx) => send(ctx.res, 200, { chat: deps.hasChat(ctx.pair) }),
@@ -313,9 +395,34 @@ export function reviewRoutes(deps: ReviewRoutesDeps): Route<PairCtx>[] {
       path: "/api/pairs/:hash/merge",
       handler: async (ctx) => {
         latest(ctx.pair);
-        const { force, seen, checked } = await body(ctx, MergeBody);
-        send(ctx.res, 200, await deps.merge(ctx.pair, force === true, ctx.req, seen, checked));
+        const { force, seen, checked, without } = await body(ctx, MergeBody);
+        const how = { seen, checked, without };
+        send(ctx.res, 200, await deps.merge(ctx.pair, force === true, ctx.req, how));
       },
+    },
+    {
+      method: "GET",
+      path: "/api/pairs/:hash/merge/work",
+      handler: async ({ res, pair }) => send(res, 200, { work: await deps.uncommitted(pair) }),
+    },
+    {
+      method: "POST",
+      path: "/api/pairs/:hash/merge/work",
+      handler: async (ctx) => {
+        latest(ctx.pair);
+        const { of, message } = await body(ctx, CommitBody);
+        send(ctx.res, 200, await deps.commitWork(ctx.pair, of, message));
+      },
+    },
+    {
+      method: "GET",
+      path: "/api/pairs/:hash/merge/folder",
+      handler: async ({ res }) => send(res, 200, { stays: await deps.folderKept() }),
+    },
+    {
+      method: "POST",
+      path: "/api/pairs/:hash/merge/folder",
+      handler: async ({ res }) => send(res, 200, await deps.switchToMain()),
     },
     {
       method: "POST",

@@ -9,8 +9,11 @@ import type { ResultLine } from "../scenarios/replay-types.js";
 import { ELEMENT_HIDDEN, NO_OPTION, ONE_VERSION } from "../text/one-version-words.js";
 import { ASKED_AGAIN_MS, LANDING_MS, QUEUE_SETTLE_MS, STEP_TIMEOUT_MS } from "../text/rules.js";
 import { SIDES, type Side } from "../types.js";
+import type { Anchor } from "./anchor.js";
+import type { CodeOf } from "./change-numbers.js";
 import { type Command, performIn } from "./engine.js";
-import type { AgentMessage } from "./protocol.js";
+import type { ByCode, Place } from "./look-entry.js";
+import type { AgentMessage, Sight } from "./protocol.js";
 import { type RunGoal, Runner, type RunnerHost, type RunOutcome } from "./runner.js";
 import {
   type AskedAgain,
@@ -34,6 +37,28 @@ export interface PlayItem {
    * opened for a task), nothing to look at.
    */
   source?: ScenarioSource;
+  /**
+   * Once the branch's change is reached (the branch did a step whose element base lacks), play the rest in the branch
+   * alone: the steps of a reason go on inside the new feature (an answer, a form) where base has nothing to follow.
+   * Absent — the scenario ends where it reached the change, as an agent's file does.
+   */
+  beyond?: true;
+  /**
+   * The way to a change of a branch told as reasons: shown on the site itself, no player's strip. Played whole — the quick
+   * show; step by step — the slow one: each step is pointed at before it is taken (showing.ts), by the session's clock.
+   */
+  show?: true;
+  /** Elements named to be looked at where the steps end: whether each is there goes into the verdict (`ResultLine.looks`). */
+  looks?: { name: string; look: Anchor; code?: CodeOf }[];
+  /** The place of the change the way is to. The steps done and the place not on screen — it was not reached. */
+  place?: Anchor;
+  /** The change's own lines: its place is what they made on the page, when `place` names nothing there. */
+  code?: CodeOf;
+  /**
+   * The agent tries its telling out (`twinfork replay --reasons`): what came of it is told to the agent alone. The screen's verdict
+   * on the change is of the way the person was shown, and stays.
+   */
+  trial?: true;
 }
 
 /** The end of a scenario queue: every verdict and the list recounted. */
@@ -81,6 +106,10 @@ export interface QueueView {
 export const playsSteps = (q: Pick<QueueView, "active" | "current">): boolean =>
   q.active && !!q.current?.steps.length;
 
+/** A change's way is shown slowly: each step pointed at before it is taken. */
+export const showsSlowly = (q: Pick<QueueView, "active" | "current" | "mode">): boolean =>
+  q.active && !!q.current?.show && q.mode === "step";
+
 /** The steps a route runs: the jump and what memory needs, or the whole chain. */
 function plan(route: Route): { steps: TrailStep[]; via: "jump" | "steps" } {
   if (!route.jump) return { steps: route.steps, via: "steps" };
@@ -125,6 +154,20 @@ export interface ReplayHost extends RunnerHost {
    * (a version is missing or its snapshot is not of where the steps led).
    */
   differs(): boolean | null;
+  /** Whether the element is drawn on screen now, in either version. */
+  drawn(look: Place): boolean;
+  /**
+   * What this code made on the page on screen, the first down it; null — nothing; undefined — whose a difference is, is being told.
+   * `late` — it is waited for no more: of what is told.
+   */
+  madeBy(code: CodeOf, late: boolean): ByCode | null | undefined;
+  /**
+   * The element is brought into view in each version, and looked at there: `sight` tells what came of it. `anew` — a new look;
+   * else the one going on is only aimed again, if what is on screen now says to look elsewhere.
+   */
+  bring(look: Place, anew: boolean): Command[];
+  /** Whether the person sees the element last brought; null — not told yet. It is always told in the end. */
+  sight(): Sight | null;
   /** An agent's scenario passed and its end was looked at: `same` — nothing differs there. */
   ended(item: PlayItem, same: boolean): void;
   now(): number;
@@ -146,7 +189,13 @@ interface Queue {
    * An agent's scenario passed — its end is looked at from `from` (the list had
    * QUEUE_SETTLE_MS to follow the last step) and no later than `until`; the queue goes on after.
    */
-  looking: { from: number; until: number } | null;
+  looking: {
+    from: number;
+    until: number;
+    looked: NonNullable<ResultLine["looks"]>;
+  } | null;
+  /** The way of a change is walked: its place is looked for until `until`, and then the verdict is told (`PlayItem.place`). */
+  placing: { until: number; line: ResultLine } | null;
 }
 
 /**
@@ -176,6 +225,29 @@ function reachedAt(s: Extract<RouteStatus, { state: "stopped" }>): ResultLine["r
   if (!gone && !option) return null;
   return { at: s.at, detail: ONE_VERSION.reached(step, option) };
 }
+
+/** A run that went on in the branch alone after the change (`PlayItem.beyond`): where it reached it, and how much followed. */
+function beyondAt(o: Extract<RunOutcome, { kind: "steps-done" }>): ResultLine["reached"] | null {
+  const step = o.alone === undefined ? undefined : o.steps[o.alone];
+  if (o.alone === undefined || !step) return null;
+  const said = ONE_VERSION.reached(describeStep(step.step), false);
+  return { at: o.alone, detail: ONE_VERSION.beyond(said, o.steps.length - 1 - o.alone) };
+}
+
+/** Every step was done, and the place the agent named is not found: it is elsewhere, or named by what the page does not have. */
+const NO_PLACE = "every step done, but the place it names was not found on the page";
+/** It is in the page, and the person does not see it: a list the last step opened lies over it, a box that holds it is closed. */
+const UNSEEN_PLACE =
+  "every step done, but the place it names is not seen: the page covers it or keeps it closed";
+
+/** The steps done, what the look at the change's place says of it. */
+function seenAs(line: ResultLine, sight: Sight, byCode: ByCode | undefined): ResultLine {
+  if (sight === "seen") return byCode ? { ...line, byCode } : line;
+  return { ...line, ok: false, detail: sight === "hidden" ? UNSEEN_PLACE : NO_PLACE };
+}
+
+/** Every step was done, and what it was all for is not there. */
+const NOT_THERE = "route done, but the change is not on screen";
 
 /** Differences of an answer the keeper compares each time it sees the request. */
 const ANSWERS = new Set(["api-shape", "api-status", "api-headers"]);
@@ -217,6 +289,10 @@ export class Replay {
    * once it is over, however it ends: outside a scenario the answers are real.
    */
   private answering = false;
+  /** The element brought into view to be looked at; null — none is. */
+  private seeing: Place | null = null;
+  /** The words of a place name nothing where the steps ended: what its code made is looked for until `until`; null — they may yet. */
+  private coding: { until: number; place: ByCode | null } | null = null;
 
   constructor(private host: ReplayHost) {
     this.runner = new Runner(host);
@@ -271,6 +347,12 @@ export class Replay {
     return this.runner.stepping;
   }
 
+  /** The slow show stands before a step: the step, its number among the change's own (the start page is none) and how many. */
+  get showsNext(): { at: number; of: number; step: TrailStep } | null {
+    const p = showsSlowly(this.queueView) ? this.runner.pausedAt : null;
+    return p && { at: p.at, of: p.of - 1, step: p.step };
+  }
+
   /** The entry a route is on its way to: the list keeps it while it is missing. */
   get pinned(): string | null {
     return this.landing?.uid ?? (this.runner.goal?.kind === "entry" ? this.runner.goal.uid : null);
@@ -291,10 +373,10 @@ export class Replay {
   playScenarios(items: PlayItem[], mode: "all" | "step", auto = false): Command[] {
     const lifted = this.stop();
     if (!items.length) return lifted;
-    const names = new Set(items.map((i) => i.name));
+    const names = new Set(items.flatMap((i) => (i.trial ? [] : [i.name])));
     // A single replay keeps the other scenarios' last verdicts; a full queue starts afresh.
     this.verdicts =
-      items.length > 1
+      names.size > 1
         ? {}
         : Object.fromEntries(Object.entries(this.verdicts).filter(([n]) => !names.has(n)));
     this.summary = null;
@@ -310,6 +392,7 @@ export class Replay {
       results: [],
       settleUntil: null,
       looking: null,
+      placing: null,
     };
     return [...lifted, ...this.playCurrent(), ...this.update()];
   }
@@ -323,14 +406,33 @@ export class Replay {
     this.shown = null;
     this.answering = item.steps.some((s) => s.type === "answer");
     const trail = [gotoStep(item.start), ...item.steps.map((step) => ({ step, urlAfter: "" }))];
-    const goal: RunGoal = { kind: "scenario", name: item.name, index: q.index, of: q.items.length };
+    const goal: RunGoal = {
+      kind: "scenario",
+      name: item.name,
+      index: q.index,
+      of: q.items.length,
+      ...(item.beyond ? { beyond: true as const } : {}),
+    };
     return this.runner.start(goal, trail, "steps", q.mode, this.host.now());
   }
 
   /** Step mode: the next step; `rest` — the remaining ones without pausing. */
   next(rest = false): Command[] {
     const now = this.host.now();
+    if (rest) this.quicken();
     return [...(rest ? this.runner.finish(now) : this.runner.next(now)), ...this.update()];
+  }
+
+  /** The slow show takes the step it pointed at; `lacking` — the versions that have no such element (`Runner.next`). */
+  showStep(lacking: readonly Side[]): Command[] {
+    return [...this.runner.next(this.host.now(), lacking), ...this.update()];
+  }
+
+  /** The slow show is the quick one from here on. */
+  private quicken() {
+    if (!this.queue || !showsSlowly(this.queueView)) return;
+    this.queue.mode = "all";
+    this.shown = null;
   }
 
   /** Step mode: play on through the trail step `target` (0 is the start page), pause after it. */
@@ -351,9 +453,12 @@ export class Replay {
     const goal = this.runner.goal;
     this.runner.cancel();
     this.landing = null;
+    this.seeing = null;
+    this.coding = null;
     const q = this.queue;
     const item = q?.items[q.index];
-    if (q && item && goal?.kind === "scenario") {
+    // Its place still being looked for is on the way too: nobody has seen it.
+    if (q && item && (goal?.kind === "scenario" || q.placing)) {
       this.verdict(item, {
         name: item.name,
         ok: false,
@@ -397,7 +502,7 @@ export class Replay {
   update(): Command[] {
     const o = this.runner.take();
     // An agent's scenario's end is looked at before the view: the queue may go on to the next one.
-    const out: Command[] = [...(o ? this.outcome(o) : []), ...this.look()];
+    const out: Command[] = [...(o ? this.outcome(o) : []), ...this.look(), ...this.placed()];
     // After the outcome: a queue may already be playing its next scenario. The view changes
     // only when something did — every agent message passes here during a run.
     const goal = this.runner.goal;
@@ -437,7 +542,16 @@ export class Replay {
     const item = q?.items[q.index];
     if (!q || !item) return [];
     const ms = this.host.now() - q.t0;
-    const reached = o.kind === "stopped" ? reachedAt(o.status) : null;
+    const reached = o.kind === "stopped" ? reachedAt(o.status) : beyondAt(o);
+    if (item.place && (o.kind !== "stopped" || reached)) {
+      this.view = { goal: o.goal, status: { state: "done", via: "steps" } };
+      const line = { name: item.name, ok: true, steps: item.steps.length, ms };
+      q.placing = {
+        until: this.host.now() + LANDING_MS,
+        line: reached ? { ...line, reached } : line,
+      };
+      return this.lift();
+    }
     if (reached) {
       this.view = { goal: o.goal, status: { state: "done", via: "steps" } };
       this.verdict(item, { name: item.name, ok: true, steps: item.steps.length, ms, reached });
@@ -459,7 +573,7 @@ export class Replay {
     const lifted = this.lift();
     if ((o.kind !== "stopped" || reached) && item.source === "agent") {
       const now = this.host.now();
-      q.looking = { from: now + QUEUE_SETTLE_MS, until: now + LANDING_MS };
+      q.looking = { from: now + QUEUE_SETTLE_MS, until: now + LANDING_MS, looked: [] };
       return lifted;
     }
     return [...lifted, ...this.advance(q)];
@@ -486,15 +600,91 @@ export class Replay {
     if (!q || !l || !item) return [];
     const now = this.host.now();
     if (now < l.from) return [];
+    // One after another: the page is scrolled to each.
+    for (let x = item.looks?.[l.looked.length]; x; x = item.looks?.[l.looked.length]) {
+      const { cmds, sight, byCode } = this.find(x.look, x.code, l.until);
+      if (!sight) return cmds;
+      l.looked.push({
+        name: x.name,
+        found: sight === "seen" && !byCode,
+        ...(sight === "hidden" ? { hidden: true as const } : {}),
+        ...(byCode && sight !== "absent" ? { byCode } : {}),
+      });
+    }
     const differs = this.host.held() ? null : this.host.differs();
     if (differs === null && now < l.until) return [];
     q.looking = null;
+    const line = item.looks && q.results.pop();
+    if (line) this.verdict(item, { ...line, looks: l.looked });
     if (differs !== null) this.host.ended(item, !differs);
     return this.advance(q);
   }
 
+  /**
+   * Whether the person sees the place: by its words, and when these name nothing by the end of the wait — by what its own code
+   * made on the page (`byCode`). The one answer to «where is this change»: the card, the lens and the show go by it.
+   */
+  private find(
+    look: Anchor,
+    code: CodeOf | undefined,
+    until: number,
+  ): { cmds: Command[]; sight: Sight | null; byCode?: ByCode } {
+    if (!this.coding) {
+      const named = this.see(look, until);
+      if (named.sight !== "absent" || !code) return named;
+      this.coding = { until: this.host.now() + LANDING_MS, place: null };
+    }
+    const c = this.coding;
+    const late = this.host.now() >= c.until;
+    // Drawn anew with other words meanwhile (a count came), it is another item of the list; gone for a moment — the same one still.
+    if (code && (!c.place || (!late && !this.host.drawn(c.place)))) {
+      const made = this.host.held() ? undefined : this.host.madeBy(code, late);
+      if (!c.place && made === undefined && !late) return { cmds: [], sight: null };
+      c.place = made ?? c.place;
+    }
+    if (!c.place) {
+      this.coding = null;
+      return { cmds: [], sight: "absent" };
+    }
+    const { cmds, sight } = this.see(c.place, c.until);
+    if (sight) this.coding = null;
+    return { cmds, sight, byCode: c.place };
+  }
+
+  /**
+   * Whether the person sees the element: waited for until `until`, once drawn — brought into view in both versions and looked at
+   * there. A snapshot's box alone is no sight: the element may be under a list of the app's own, or screens away.
+   */
+  private see(look: Place, until: number): { cmds: Command[]; sight: Sight | null } {
+    const late = this.host.now() >= until;
+    const anew = this.seeing !== look;
+    if (anew && !this.host.drawn(look)) return { cmds: [], sight: late ? "absent" : null };
+    // What differs in it says where to look in a tall one: the list catches up first.
+    if (this.host.held() && !late) return { cmds: [], sight: null };
+    const cmds = anew || !late ? this.host.bring(look, anew) : [];
+    this.seeing = look;
+    const sight = cmds.length ? null : this.host.sight();
+    if (!sight) return { cmds, sight };
+    this.seeing = null;
+    // Drawn anew under the look (another document came): looked for again, while there is time.
+    return { cmds, sight: sight === "absent" && !late ? null : sight };
+  }
+
+  /** The way of a change is walked: it is shown once the person sees its place, and not reached when it is not seen in its time. */
+  private placed(): Command[] {
+    const q = this.queue;
+    const item = q?.items[q.index];
+    const p = q?.placing;
+    if (!q || !item?.place || !p) return [];
+    const { cmds, sight, byCode } = this.find(item.place, item.code, p.until);
+    if (!sight) return cmds;
+    q.placing = null;
+    this.verdict(item, seenAs(p.line, sight, byCode));
+    return this.advance(q);
+  }
+
   private verdict(item: PlayItem, line: ResultLine) {
-    this.verdicts = { ...this.verdicts, [item.name]: line };
+    if (!item.trial) this.verdicts = { ...this.verdicts, [item.name]: line };
     this.shown = null;
     this.queue?.results.push(line);
   }
@@ -536,7 +726,7 @@ export class Replay {
                 of: steps.length,
                 side: "both",
                 reason: "not-found",
-                detail: "route done, but the change is not on screen",
+                detail: NOT_THERE,
                 steps: steps.map((t) => describeStep(t.step)),
               }
             : { state: "done", via: l.via },

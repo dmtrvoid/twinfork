@@ -1,7 +1,8 @@
 // The strip over the review list about the work not committed in the branch's folder:
 // - the folder has work the review does not show (`Pair.uncommitted`, on any review — the commit's or a snapshot's):
 //   «Not committed: index.html changed · 12 s ago», «Show latest» (the snapshot now — the same start as a new commit's,
-//   `reviewTip`) and «Always show latest» (`Pair.followEdits`: the keeper takes the quiet edits itself);
+//   `reviewTip`) and «Always show latest» (`Pair.followEdits`: the keeper takes the quiet edits itself — whole ones; an
+//   edit left half way is named here instead, with «Show it anyway»);
 // - the review is a snapshot and nothing is newer: «Not committed · snapshot 20:14», «Back to the commit» (the tip as
 //   committed) and «Always show latest» / «Stop following».
 // The pair restarts only on a press, or with «Always show latest» on.
@@ -37,29 +38,35 @@ export function SnapshotStrip({ className }: { className?: string }) {
     // The limit of live reviews: the person decides which to stop on the status screen.
     if ((await actions.reviewTip(opts)).state === "limit") navigate(`/pair/${hash}`);
   };
+  // Only what holds «Always show latest» back is said: without it the person takes the work by hand, whole or not.
+  const broken = following ? work?.broken : undefined;
   const showLatest = () => void act(UNCOMMITTED.failed, () => start());
   const follow = (on: boolean) =>
     void act(UNCOMMITTED.failed, async () => {
       await actions.followEdits(on);
-      // On: the latest is shown now, the quiet edits after it.
-      if (on && work) await start();
+      // On: the latest is shown now, the quiet edits after it — an edit left half way is not.
+      if (on && work && !work.broken) await start();
     });
   const back = () => void act(UNCOMMITTED.failed, () => start({ committed: true }));
 
   // Newer work in the folder: a card in the colour of «changed»; the review on a snapshot of it — a quiet strip.
   const snapshot = pair.snapshot;
-  const title = work
-    ? UNCOMMITTED.title(UNCOMMITTED.files(work.files, work.count), ago(now - work.at))
-    : SNAPSHOT.title(clock(snapshot?.at ?? 0));
-  const text = following
-    ? work
-      ? UNCOMMITTED.following
-      : SNAPSHOT.text(snapshot?.files ?? 0, true)
-    : !work
-      ? SNAPSHOT.text(snapshot?.files ?? 0, false)
-      : snapshot
-        ? UNCOMMITTED.onSnapshot(clock(snapshot.at))
-        : UNCOMMITTED.onCommit;
+  const title = broken
+    ? UNCOMMITTED.brokenTitle
+    : work
+      ? UNCOMMITTED.title(UNCOMMITTED.files(work.files, work.count), ago(now - work.at))
+      : SNAPSHOT.title(clock(snapshot?.at ?? 0));
+  const text = broken
+    ? UNCOMMITTED.broken(broken)
+    : following
+      ? work
+        ? UNCOMMITTED.following
+        : SNAPSHOT.text(snapshot?.files ?? 0, true)
+      : !work
+        ? SNAPSHOT.text(snapshot?.files ?? 0, false)
+        : snapshot
+          ? UNCOMMITTED.onSnapshot(clock(snapshot.at))
+          : UNCOMMITTED.onCommit;
   return (
     <div
       data-testid={work ? "uncommitted-line" : "snapshot-strip"}
@@ -83,8 +90,13 @@ export function SnapshotStrip({ className }: { className?: string }) {
         </div>
         <div className="mt-1 flex flex-wrap gap-1.5">
           {work ? (
-            <Button variant="pri" size="22" disabled={busy} onClick={showLatest}>
-              {busy ? UNCOMMITTED.taking : UNCOMMITTED.show}
+            <Button
+              variant={broken ? "soft" : "pri"}
+              size="22"
+              disabled={busy}
+              onClick={showLatest}
+            >
+              {busy ? UNCOMMITTED.taking : broken ? UNCOMMITTED.showAnyway : UNCOMMITTED.show}
             </Button>
           ) : (
             <Button variant="soft" size="22" disabled={busy} onClick={back}>

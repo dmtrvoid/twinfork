@@ -61,6 +61,8 @@ export type Finding = Base &
         listenHost?: string;
         cwd: string;
       }
+    /** A process that serves no HTTP by its name (`worker` of a Procfile): a review does not start it, `init` says so. */
+    | { kind: "background" }
     /** The env var carrying the Postgres URL, with a sample value when one is known. */
     | { kind: "database-env"; name: string; url?: string }
     /** A sample Postgres URL without a known var name, e.g. built from docker-compose. */

@@ -21,46 +21,52 @@ import { decides } from "../fresh-press";
 import { press } from "../key-hint";
 import { POINT_MS, useCanAccept, useCanDecide, useCompare } from "../model";
 import { askCritical } from "../panel/critical-ask";
+import { useSiteDecision } from "../panel/reason-mode";
 import { playOne } from "../scenarios/runs";
 import { HintAt, useHeldHere } from "./KeyHint";
 import { POINTED } from "./pointed";
+import { type About, attempt, lineOf, useRefusal } from "./refusal";
 import { acceptedIn, hasConversation, type Mark, markIn, openIn, useReviewView } from "./state";
 import { useUnseen } from "./unseen";
 
 /**
  * `say` with a busy flag and the error as text, for the buttons that write to the review. `next`:
- * an accept goes on to the next item nobody has looked at (actions.accept).
+ * an accept goes on to the next item nobody has looked at (actions.accept). `about` — what the buttons are of (the item,
+ * a group's members, a row of «Just accepted»): a key's refusal about one of them is said in the same line as the
+ * buttons' own.
  */
-export function useSay() {
+export function useSay(...about: readonly About[]) {
   const { actions } = useCompare();
   const can = useCanDecide();
   // Neither version answers — every accept button is off (`canAccept`); `held` is its hint.
   const accepts = useCanAccept();
-  const [error, setError] = useState<string | null>(null);
+  const own = lineOf("press", useId());
+  const error = useRefusal(own, ...about);
   const [busy, setBusy] = useState(false);
   const say = async (id: string, input: SayInput, next = false): Promise<boolean> => {
-    setError(null);
     setBusy(true);
-    try {
-      if (next && input.type === "accept") await actions.accept(id);
-      else await actions.say(id, input);
-      return true;
-    } catch (e) {
-      setError((e as Error).message);
-      return false;
-    } finally {
-      setBusy(false);
-    }
+    const taken = await attempt(own, () =>
+      next && input.type === "accept" ? actions.accept(id) : actions.say(id, input),
+    );
+    setBusy(false);
+    return taken;
   };
-  return { say, error, busy, can, accepts, held: accepts ? undefined : PAUSED_ACCEPT_HINT };
+  return {
+    say,
+    error,
+    busy,
+    can,
+    accepts,
+    held: accepts ? undefined : PAUSED_ACCEPT_HINT,
+  };
 }
 
 /**
  * A list of writes, one after another, stopping at the first the review refuses (its error is `error`) — «Accept
  * all», a group's rule and its exceptions. false — it stopped.
  */
-export function useSayEach() {
-  const { say, error, busy, can, accepts, held } = useSay();
+export function useSayEach(...about: readonly About[]) {
+  const { say, error, busy, can, accepts, held } = useSay(...about);
   const sayEach = async (calls: readonly Call[]): Promise<boolean> => {
     for (const c of calls) if (!(await say(c.uid, c.input))) return false;
     return true;
@@ -80,7 +86,10 @@ export function useGroupSay(elements: readonly string[]) {
   const members = [
     ...new Set(elements.map((uid) => wordsGoTo(state.review?.review, state.selection, uid))),
   ];
-  const { sayEach, busy, error, can, accepts, held } = useSayEach();
+  // A on the group is said here too.
+  const { sayEach, busy, error, can, accepts, held } = useSayEach(
+    ...members.map((uid) => lineOf("item", uid)),
+  );
   const open = openIn(view, members);
   const taken = acceptedIn(view, members);
   const accept = () => sayEach(acceptCalls(open));
@@ -92,17 +101,19 @@ export function useGroupSay(elements: readonly string[]) {
 
 /**
  * A or C
- * pressed in a site's frame only points at the selected item's «✓ Accept» / «✎ Comment» (state.decisionPoint) — the
- * focus is never moved to a decision button by a page. The pointer goes with another item under the panel and after
+ * pressed in a site's frame only points at the «✓ Accept» / «✎ Comment» of the selected item, or of the open change of a branch
+ * told as reasons (state.decisionPoint) — the focus is never moved to a decision button by a page. The pointer goes with another
+ * item or change under the panel and after
  * `POINT_MS`; a decision written or the composer opening takes it away in the store.
  */
 export function useDecisionPoint() {
   const { state, actions } = useCompare();
   const point = state.decisionPoint;
   const item = state.selection?.uid ?? null;
+  const change = useSiteDecision()?.id ?? null;
   useEffect(() => {
-    if (point && point.item !== item) actions.pointDecision(null);
-  }, [point, item, actions]);
+    if (point && point.item !== item && point.item !== change) actions.pointDecision(null);
+  }, [point, item, change, actions]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: each request (its `n`) has a time of its own
   useEffect(() => {
     if (!point) return;
@@ -111,8 +122,8 @@ export function useDecisionPoint() {
   }, [point?.n]);
 }
 
-/** The panel points at this button now (state.decisionPoint): the site's A or C for this item. */
-function usePointed(kind: DecisionKey, item: string | undefined): boolean {
+/** The screen points at this button now (state.decisionPoint): the site's A or C for this item, or this change. */
+export function usePointed(kind: DecisionKey, item: string | undefined): boolean {
   const point = useCompare().state.decisionPoint;
   return item !== undefined && point?.kind === kind && point.item === item;
 }
@@ -383,7 +394,7 @@ export function NoChangeActions({
 }) {
   const { actions } = useCompare();
   const view = useReviewView();
-  const { say, error, busy } = useSay();
+  const { say, error, busy } = useSay(lineOf("item", id));
   if (!view) return null;
   const item = view.byId.get(id);
   const accepted = markIn(view, id).verdict === "accepted";
@@ -433,7 +444,7 @@ export function ItemActions({
 }) {
   const { actions } = useCompare();
   const view = useReviewView();
-  const { say, error, busy } = useSay();
+  const { say, error, busy } = useSay(lineOf("item", id));
   if (!view) return more ? <div className={cn(ACTS, className)}>{more}</div> : null;
   const item = view.byId.get(id);
   const mark = markIn(view, id);

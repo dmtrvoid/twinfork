@@ -18,8 +18,10 @@ import type { ScenarioInfo } from "../../../../scenarios/format.js";
 import { plural } from "../../../../text/labels.js";
 import { ONE_VERSION } from "../../../../text/one-version-words.js";
 import { SCENARIO_IN_BRANCH } from "../../../../text/review-words.js";
+import { SCENARIO_WORDS } from "../../../../text/scenario-words.js";
 import { keeper } from "../../../keeper";
 import { FoldSection } from "../../shell/FoldSection";
+import { OFF_SAYS_WHY } from "../chrome-parts";
 import { useCompare } from "../model";
 import { StepSign } from "./Player";
 import {
@@ -304,17 +306,19 @@ export function ScenariosSection() {
           all.running ? (
             <Button variant="soft" size="22" onClick={() => actions.stopRun()}>
               <Square className="size-2.5 fill-current" />
-              Stop
+              {SCENARIO_WORDS.stop}
             </Button>
           ) : (
             <Button
               variant="ghost"
               size="22"
               disabled={all.count === 0}
+              title={all.count === 0 ? SCENARIO_WORDS.none : undefined}
+              className={OFF_SAYS_WHY}
               onClick={() => void all.start()}
             >
               <Play className="size-2.5" />
-              Play all
+              {SCENARIO_WORDS.playAll}
             </Button>
           )
         }

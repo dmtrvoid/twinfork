@@ -5,7 +5,8 @@ import type { ItemFilter } from "../review/state";
 export interface FilterCounts {
   unseen: number;
   remarks: number;
-  total: number;
+  /** Everything the list holds. */
+  listed: number;
   /** The «Round N» tab; absent — the first round has no tab. */
   round?: { n: number; count: number };
 }
@@ -29,5 +30,5 @@ export const filterOptions = (
         ] as [ItemFilter, string, number],
       ]
     : []),
-  ["all", "All", c.total],
+  ["all", "All", c.listed],
 ];

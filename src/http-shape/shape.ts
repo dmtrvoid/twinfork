@@ -303,8 +303,3 @@ export function shapeChange(before: string, after: string): { text: string; lost
 export function describeShapeChange(before: string, after: string): string {
   return shapeChange(before, after).text;
 }
-
-/** The lost field names of `shapeChange`. */
-export function lostFieldsOf(before: string, after: string): string[] {
-  return shapeChange(before, after).lost;
-}

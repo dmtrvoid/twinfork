@@ -3,7 +3,7 @@
 // request, and realtime channels and workers are told of when opened (data past the
 // wrappers).
 import type { Started } from "../compare/protocol.js";
-import { NETWORK_QUIET_MAX_MS, NETWORK_QUIET_MS } from "../text/rules.js";
+import { NETWORK_QUIET_MAX_MS, NETWORK_QUIET_MS, PAGE_LOAD_MAX_MS } from "../text/rules.js";
 import { sleep } from "./dom.js";
 import { formAction, formMethod } from "./own-dom.js";
 import { Polls, pollKey } from "./polls.js";
@@ -21,6 +21,8 @@ export interface NetworkSink {
   channel?(kind: ChannelKind, url: string, stack: string | undefined): void;
   /** The last request in flight ended — every request has its answer now. */
   answered?(): void;
+  /** The last script the page added has come (`Network.scripts`). */
+  scripted?(): void;
 }
 
 /** Ways data reaches the page past fetch, XHR and beacons: realtime channels and workers. */
@@ -30,6 +32,11 @@ export type ChannelKind = (typeof CHANNELS)[number];
 export class Network {
   /** Requests in flight the page may wait for: every one but the long polls. */
   private inflight = 0;
+  /**
+   * Scripts of the app the page added and has not got yet: the code of the page a click leads to (Next, webpack). They pass no
+   * wrapper here, and until they come the page stands still, as if the click had done nothing.
+   */
+  private scripts = 0;
   private polls = new Polls();
   private lastNet = 0;
   /** Requests started so far (fetch, XHR, beacons): a step's window saw one if it grew (Performer). */
@@ -125,6 +132,14 @@ export class Network {
         },
       });
     }
+    // In time for the script's own events: the observer is heard before the task that added it ends.
+    const added = new MutationObserver((records) => {
+      for (const r of records) for (const n of r.addedNodes) this.script(n);
+    });
+    added.observe(document.head ?? document.documentElement, { childList: true });
+    const inBody = () => document.body && added.observe(document.body, { childList: true });
+    if (document.body) inBody();
+    else addEventListener("DOMContentLoaded", inBody, { once: true });
     // A form the app does not handle is a navigation with a request: count it as started.
     addEventListener("submit", (e) => {
       const f = e.target as HTMLFormElement;
@@ -142,17 +157,42 @@ export class Network {
     });
   }
 
+  /** A script of the app's own that the page added by itself (`async`, as every one made by code is): waited for till it comes. */
+  private script(n: Node) {
+    if (!(n instanceof HTMLScriptElement) || !n.src || !n.async || n.noModule) return;
+    if (sameOriginPath(n.src, location.href) === null) return;
+    this.scripts += 1;
+    this.lastNet = performance.now();
+    let over = false;
+    const end = () => {
+      if (over) return;
+      over = true;
+      this.scripts -= 1;
+      this.lastNet = performance.now();
+      if (this.scripts === 0) this.sink.scripted?.();
+    };
+    n.addEventListener("load", end, { once: true });
+    n.addEventListener("error", end, { once: true });
+    // A type the browser does not run has no event at all.
+    setTimeout(end, PAGE_LOAD_MAX_MS);
+  }
+
+  /** Nothing the page asked for is on its way. */
+  private get still(): boolean {
+    return this.inflight === 0 && this.scripts === 0;
+  }
+
   /**
-   * A request of the page (fetch, XHR) has no answer yet — what the page shows may still
+   * A request of the page (fetch, XHR) has no answer yet, or a script it added has not come — what the page shows may still
    * wait for it. A beacon ends at once, and nothing waits for a long poll (polls.ts): neither counts.
    */
   get unanswered(): boolean {
-    return this.inflight > 0;
+    return !this.still;
   }
 
   /** No request in flight, and none ended or started for NETWORK_QUIET_MS. */
   get idle(): boolean {
-    return this.inflight === 0 && performance.now() - this.lastNet >= NETWORK_QUIET_MS;
+    return this.still && performance.now() - this.lastNet >= NETWORK_QUIET_MS;
   }
 
   /** Wait until no request is in flight for NETWORK_QUIET_MS (at most NETWORK_QUIET_MAX_MS from the call). */
@@ -160,7 +200,7 @@ export class Network {
     const t0 = performance.now();
     await sleep(NETWORK_QUIET_MS);
     while (performance.now() - t0 < NETWORK_QUIET_MAX_MS) {
-      if (this.inflight === 0 && performance.now() - this.lastNet >= NETWORK_QUIET_MS) break;
+      if (this.still && performance.now() - this.lastNet >= NETWORK_QUIET_MS) break;
       await sleep(100);
     }
     return Date.now();

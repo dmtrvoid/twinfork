@@ -1,21 +1,25 @@
-// The agent's built-in window, `/review/<branch>?session=<id>`: one branch, no way to
-// other branches, a narrow layout: one line on top (the version switch, the branch and the path, the
-// decision in «⋯»), the item panel below as everywhere. No split view here —
-// at this width each version would shrink below reading size; «side by side» lives in the
-// full portal. A strip warns when the session works on another branch (it does not block).
+// The agent's window, `/review/<branch>?session=<id>`: one branch, no way to other branches. Until the review is ready it
+// shows the steps of getting it ready (PreparePanel.tsx); on a wide window the compare screen then takes their place, on a
+// narrow one the review opens in the person's own browser. A start that failed, or a review that is stopped, is the
+// compare screen's to say, as everywhere. A strip warns when the session works on another branch (it does not block).
 import { useEffect, useRef, useState } from "react";
 import type { AgentSession } from "../../../adapters/types.js";
 import { BRANCH_NOT_FOUND } from "../../../text/gone-words.js";
+import { NOW_MARK } from "../../../text/review-address.js";
 import { keeper } from "../../keeper";
 import { usePairs } from "../pairs/store";
 import { navigate, useLocation } from "../router";
 import { Workspace } from "../shell/Workspace";
 import { CompareScreen } from "./CompareScreen";
+import { PreparePanel } from "./PreparePanel";
+import { isDown } from "./prepare";
 
 export function ReviewWindow({ branch }: { branch: string }) {
   const { loaded, pairs } = usePairs();
   const { search } = useLocation();
   const sessionId = new URLSearchParams(search).get("session");
+  /** Opened by «Open now, without waiting»: the person will not wait for the steps here either. */
+  const now = new URLSearchParams(search).has(NOW_MARK);
   const [session, setSession] = useState<AgentSession | null>(null);
   useEffect(() => {
     if (!sessionId) return;
@@ -37,8 +41,12 @@ export function ReviewWindow({ branch }: { branch: string }) {
   // The pair leaves the keeper's list when the branch is discarded —
   // the window stays on its screen («Branch discarded», the way back) until the person leaves it. The hash is the one
   // this window saw for this branch; an address opened anew has never seen one and says the branch has no review.
+  // Only the compare screen has words for a review that is gone: a window still on the steps says the branch has none.
   const seen = useRef<{ branch: string; hash: string } | null>(null);
-  if (pair) seen.current = { branch, hash: pair.hash };
+  /** The review this window has gone into: a new round, a restart, a narrower window do not take it from the person. */
+  const [entered, setEntered] = useState<string | null>(null);
+  const preparing = pair && entered !== pair.hash && !now && !isDown(pair) ? pair : null;
+  if (pair && !preparing) seen.current = { branch, hash: pair.hash };
   const hash = pair?.hash ?? (seen.current?.branch === branch ? seen.current.hash : undefined);
   // The keeper says whether the branch is in the repository, once there is no review to show; an answer it cannot give
   // leaves the old words («not started»).
@@ -109,7 +117,16 @@ export function ReviewWindow({ branch }: { branch: string }) {
   }
   return (
     <Workspace agent>
-      <CompareScreen key={hash} hash={hash} strip={strip} />
+      {preparing ? (
+        <PreparePanel
+          key={hash}
+          pair={preparing}
+          strip={strip}
+          onEnter={() => setEntered(preparing.hash)}
+        />
+      ) : (
+        <CompareScreen key={hash} hash={hash} strip={strip} />
+      )}
     </Workspace>
   );
 }

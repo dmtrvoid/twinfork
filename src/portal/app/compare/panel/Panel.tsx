@@ -1,10 +1,10 @@
 // The review panel: one list of the review, a pane of the workspace. On the right (P1) a
 // 312 px column — the head (PanelHead.tsx), the cards (ItemList.tsx, ItemCard.tsx), the composer at the foot whatever is selected —
-// ⇄ a 38 px rail (cells of 26: the items, «Off the page», «Scenarios», the decision at the foot). At the bottom (P2) a
-// 300 px panel — the head on one line, the list and, beside it, the selected card with the composer under it — ⇄ the
+// ⇄ a 38 px rail (cells of 26: the items, or the changes of a branch told as reasons, «Off the page», the decision at the foot).
+// At the bottom (P2) a 300 px panel — the head on one line, the list and, beside it, the selected card with the composer under it — ⇄ the
 // collapsed line (38 px; on a narrow window one line of 48 — with an item picked, its card under it). Expanded or not is the screen's `panelOpen`
 // (L); where it stands — layout.ts (Shift+L); its frame — `panelFrame`.
-import { ArrowUp, ChevronLeft, ChevronRight, ChevronUp, Folder, List, Play } from "lucide-react";
+import { ArrowUp, ChevronLeft, ChevronRight, ChevronUp, Folder, List } from "lucide-react";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { WORK_PANE_EDGE } from "@/components/ui/work";
@@ -13,6 +13,7 @@ import { cn } from "@/lib/utils";
 import { leadOf } from "../../../../compare/edit-rows.js";
 import { isOffPage } from "../../../../compare/list.js";
 import { isPicked, type Row, rowUid } from "../../../../compare/rows.js";
+import { CHANGE_WORDS } from "../../../../text/change-words.js";
 import { FOLD_HINT, KEY_HINT } from "../../../../text/key-words.js";
 import { DECISION, TASK_WORD } from "../../../../text/review-words.js";
 import { useWorkspace } from "../../shell/layout";
@@ -21,12 +22,14 @@ import { useRoomyLine } from "../hooks";
 import { ItemTile } from "../ItemTile";
 import { type CompareActions, useCompare } from "../model";
 import { CommitPicker } from "../older";
+import { AgentLine } from "../review/AgentLine";
 import { ChatButton } from "../review/ChatButton";
 import { CardsHoldComposer, Composer } from "../review/Composer";
 import { DecisionBar, DecisionMenu } from "../review/DecisionBar";
-import { EndCard } from "../review/EndCard";
+import { isOver } from "../review/end-state";
 import { POINTED, RowActions, useDecisionPoint, useSay } from "../review/ItemActions";
 import { markSaid, shapeOf } from "../review/marks";
+import { ReviewCard } from "../review/StoppedCard";
 import {
   type ItemFilter,
   markIn,
@@ -37,13 +40,14 @@ import {
   useMarkOf,
   useReviewView,
 } from "../review/state";
-import { useRunAll } from "../scenarios/runs";
+import { ToldDecision } from "../review/ToldDecision";
 import { EditTitle } from "./EditCard";
 import { FixTurnLine } from "./FixTurn";
 import { ItemList } from "./ItemList";
 import { ItemFilterContext } from "./item-filter";
 import { type PanelLayout, panelFrame, usePanelLayout } from "./layout";
 import { PartLines } from "./Notes";
+import { OpenChangeProvider, useOpenChange } from "./open-change";
 import { PanelFoldToggle, PanelMove } from "./PanelFoldToggle";
 import {
   BranchName,
@@ -55,6 +59,7 @@ import {
   ReviewState,
   Segments,
 } from "./PanelHead";
+import { ChangeTile, RailChanges } from "./RailChanges";
 import { RailDecisions } from "./RailDecisions";
 import { RailTabs } from "./RailTabs";
 import { RoundDot } from "./RoundList";
@@ -83,17 +88,20 @@ export function ItemPanel() {
   return (
     <PanelRowsProvider>
       <ItemFilterContext.Provider value={filter}>
-        {layout.side === "right" ? (
-          open ? (
-            <Column layout={layout} filter={filter} onFilter={setFilter} />
+        {/* Around the folded shapes too: the open change of a branch told as reasons is decided with the panel folded. */}
+        <OpenChangeProvider>
+          {layout.side === "right" ? (
+            open ? (
+              <Column layout={layout} filter={filter} onFilter={setFilter} />
+            ) : (
+              <Strip filter={filter} onFilter={setFilter} />
+            )
+          ) : open ? (
+            <Bottom layout={layout} filter={filter} onFilter={setFilter} />
           ) : (
-            <Strip filter={filter} onFilter={setFilter} />
-          )
-        ) : open ? (
-          <Bottom layout={layout} filter={filter} onFilter={setFilter} />
-        ) : (
-          <Bar />
-        )}
+            <Bar />
+          )}
+        </OpenChangeProvider>
       </ItemFilterContext.Provider>
     </PanelRowsProvider>
   );
@@ -149,6 +157,7 @@ function Column({
   filter: ItemFilter;
   onFilter: (f: ItemFilter) => void;
 }) {
+  const told = !!useCount().told;
   return (
     <aside
       aria-label="Items"
@@ -177,20 +186,35 @@ function Column({
           <PanelTitle className="min-w-0 flex-1 truncate" />
           <ChatButton className="shrink-0" />
         </div>
-        <PanelCommits className="mt-1" />
+        {/* Told as changes, the count's line is full: «Start over…» stands by the commits. */}
+        <div className="mt-1 flex items-start gap-2 empty:hidden">
+          <PanelCommits className="min-w-0 flex-1" />
+          {told && (
+            <span className="ml-auto shrink-0">
+              <StartOverButton />
+            </span>
+          )}
+        </div>
         <Segments className="mt-2" />
         <div className="mt-1.25 flex items-baseline gap-2">
           <Progress className="min-w-0 flex-1" />
-          <StartOverButton />
+          {!told && <StartOverButton />}
         </div>
-        <PartLines className="mt-1.5" />
-        <Filter className="mt-1.75" value={filter} onChange={onFilter} />
+        <AgentLine className="mt-2" />
+        <ToldDecision className="mt-2" />
+        {/* Told as changes, the list and what its pages lack are a check under them, with their own head (ItemList.tsx). */}
+        {!told && (
+          <>
+            <PartLines className="mt-1.5" />
+            <Filter className="mt-1.75" value={filter} onChange={onFilter} />
+          </>
+        )}
       </header>
       <SnapshotStrip />
-      <EndCard />
+      <ReviewCard />
       <FixTurnLine filter={filter} onFilter={onFilter} />
       <CardsHoldComposer value>
-        <ItemList filter={filter} className="flex-1" />
+        <ItemList filter={filter} onFilter={onFilter} className="flex-1" />
       </CardsHoldComposer>
       <Composer />
     </aside>
@@ -199,14 +223,14 @@ function Column({
 
 /**
  * Collapsed: the rail: «« L», «A/T», a cell per row of the
- * list on the page — a task's too, in the screen's order — ✓ accepted, ringed — current; a rule;
- * «Off the page» and «Scenarios»; at the foot the decision's cell — the same menu as the head's «⋯».
+ * list on the page — a task's too, in the screen's order — ✓ accepted, ringed — current; under a rule «Off the page»; at the
+ * foot the decision's cell — the same menu as the head's «⋯». A branch told as reasons has its changes for cells
+ * (RailChanges.tsx), and none of Twinfork's own list.
  */
 function Strip({ filter, onFilter }: { filter: ItemFilter; onFilter: (f: ItemFilter) => void }) {
   const { state, actions } = useCompare();
   const view = useReviewView();
   const { rows, numbers } = usePanelRows();
-  const all = useRunAll();
   const count = useCount();
   const facts = rows.map((x) => rowFacts(x, view, numbers));
   const onPage = facts.filter((f) => !f.offPage);
@@ -214,10 +238,6 @@ function Strip({ filter, onFilter }: { filter: ItemFilter; onFilter: (f: ItemFil
   const listed = (uid: string) => matchesMark(filter, markIn(view, uid));
   // The items no page shows (the server's, the database's): one cell for them, that opens the list at the first.
   const firstOff = facts.find((f) => f.offPage);
-  const openAt = (id: string) => {
-    actions.setPanelOpen(true);
-    requestAnimationFrame(() => document.getElementById(id)?.scrollIntoView({ block: "start" }));
-  };
   const openAtItem = (uid: string) => {
     actions.setPanelOpen(true);
     requestAnimationFrame(() =>
@@ -253,41 +273,37 @@ function Strip({ filter, onFilter }: { filter: ItemFilter; onFilter: (f: ItemFil
   return (
     <Rail of="review" role="complementary" aria-label="Items" data-panel="strip">
       <PanelFoldToggle />
-      {view && <RailTabs value={filter} onChange={onFilter} counts={count} />}
+      {view && !count.told && <RailTabs value={filter} onChange={onFilter} counts={count} />}
       <div className="text-meta font-medium tabular-nums" {...countData(count)}>
         {view ? `${count.accepted}/${count.total}` : count.total}
       </div>
       <div className="flex min-h-0 flex-col items-center gap-1.5 overflow-y-auto px-1 pt-1 pb-0.5">
-        <RailDecisions rows={onPage} cell={cell} listed={listed} />
+        {count.told ? <RailChanges /> : <RailDecisions rows={onPage} cell={cell} listed={listed} />}
       </div>
-      <span aria-hidden className="my-0.5 h-px w-4.5 shrink-0 bg-border" />
-      {firstOff && (
-        <RailCell
-          label="Off the page"
-          className="text-muted-foreground"
-          onClick={() => openAtItem(firstOff.uid)}
-          data-testid="cell-off-page"
-        >
-          <Folder className="size-3.25" />
-        </RailCell>
+      {firstOff && !count.told && (
+        <>
+          <span aria-hidden className="my-0.5 h-px w-4.5 shrink-0 bg-border" />
+          <RailCell
+            label="Off the page"
+            className="text-muted-foreground"
+            onClick={() => openAtItem(firstOff.uid)}
+            data-testid="cell-off-page"
+          >
+            <Folder className="size-3.25" />
+          </RailCell>
+        </>
       )}
-      <RailCell
-        label={`Scenarios: ${all.count}`}
-        className={cn(all.running ? "bg-foreground text-background" : "text-muted-foreground")}
-        onClick={() => openAt("scenarios")}
-        data-testid="cell-scenarios"
-      >
-        <Play className="size-3.25" />
-      </RailCell>
       <RailDecision />
     </Rail>
   );
 }
 
-/** The rail's foot: «Merge into main…» as a cell that opens the menu of the decision. */
+/** The rail's foot: «Merge into main…» as a cell that opens the menu of the decision; of a finished review — «Branch decision». */
 function RailDecision() {
+  const { state } = useCompare();
   const d = useDecision();
   if (!d) return null;
+  const label = isOver(state.pair?.liveness) ? DECISION.menu : DECISION.merge;
   return (
     <div className="mt-auto">
       <DecisionMenu side="left" align="end">
@@ -295,8 +311,8 @@ function RailDecision() {
           variant={d.ready ? "pri" : "ghost"}
           size="icon-22"
           className="size-6.5 rounded-md"
-          aria-label={DECISION.merge}
-          title={DECISION.merge}
+          aria-label={label}
+          title={label}
           data-ready={d.ready}
           data-testid="rail-decision"
         >
@@ -323,6 +339,7 @@ function Bottom({
 }) {
   const { wide } = useWorkspace();
   const roomy = useRoomyLine();
+  const told = !!useCount().told;
   return (
     <section
       aria-label="Items"
@@ -351,26 +368,32 @@ function Bottom({
         )}
         <Segments className={cn("w-16", wide && "max-w-16 min-w-0 grow-[1000] basis-0")} />
         <Progress short={!roomy} cut={wide} />
-        <Filter
-          short
-          className={cn(wide ? "shrink-0" : "order-last w-full")}
-          value={filter}
-          onChange={onFilter}
-        />
+        {!told && (
+          <Filter
+            short
+            className={cn(wide ? "shrink-0" : "order-last w-full")}
+            value={filter}
+            onChange={onFilter}
+          />
+        )}
         <span className="ml-auto flex shrink-0 items-center gap-2">
           <ChatButton />
           {wide && <DecisionBar />}
+          {wide && <AgentLine inline />}
+          {wide && <ToldDecision className="flex-nowrap" />}
           <PanelMove />
         </span>
+        {!wide && <AgentLine className="order-last w-full whitespace-normal" />}
+        {!wide && <ToldDecision className="order-last w-full" />}
       </header>
-      <PartLines className="shrink-0 border-b px-2 py-1.5" />
+      {!told && <PartLines className="shrink-0 border-b px-2 py-1.5" />}
       {wide ? (
         <div className="flex min-h-0 flex-1">
           <div className="flex max-w-155 min-h-0 flex-1 flex-col border-r">
             <SnapshotStrip />
-            <EndCard />
+            <ReviewCard />
             <FixTurnLine filter={filter} onFilter={onFilter} />
-            <ItemList filter={filter} mode="list" className="flex-1" />
+            <ItemList filter={filter} onFilter={onFilter} mode="list" className="flex-1" />
           </div>
           <div className="flex min-w-0 flex-1 flex-col">
             <div className="min-h-0 flex-1 overflow-y-auto">
@@ -382,10 +405,10 @@ function Bottom({
       ) : (
         <>
           <SnapshotStrip />
-          <EndCard />
+          <ReviewCard />
           <FixTurnLine filter={filter} onFilter={onFilter} />
           <CardsHoldComposer value>
-            <ItemList filter={filter} className="flex-1" />
+            <ItemList filter={filter} onFilter={onFilter} className="flex-1" />
           </CardsHoldComposer>
           <Composer />
         </>
@@ -396,7 +419,8 @@ function Bottom({
 
 /**
  * P2 collapsed: progress, ‹ current ›, the item's buttons, the
- * decision. A task with no change at its element puts «Comment» first and primary, as its card does.
+ * decision. A task with no change at its element puts «Comment» first and primary, as its card does. A branch told as reasons is
+ * stepped by its changes, as J and K do: the bar names the open one, whose the keys are, and no item of the list.
  */
 function Bar() {
   const { actions } = useCompare();
@@ -406,17 +430,36 @@ function Bar() {
   // The rows of the list, a task's too: the bar shows the selected one, entry or task.
   const { rows, at, picked: row, numbers } = usePanelRows();
   const count = useCount();
-  const f = row ? rowFacts(row, view, numbers) : null;
+  const changes = useOpenChange();
+  const told = !!count.told;
+  const f = row && !told ? rowFacts(row, view, numbers) : null;
   const mark = useMarkOf(f?.uid);
-  const current = f ? (
+  const change = changes.rows.find((r) => r.open);
+  // What ‹ › walk: how many there are, which of them this is (0 — none), what it is named, what there is to do with none.
+  const walk = told
+    ? {
+        of: changes.rows.length,
+        n: change?.n ?? 0,
+        now: change && { tile: <ChangeTile n={change.n} />, words: change.name },
+        none: CHANGE_WORDS.pick,
+        prev: () => changes.step(-1),
+        next: () => changes.step(1),
+      }
+    : {
+        of: rows.length,
+        n: row ? at + 1 : 0,
+        now: f,
+        none: rows.length ? "Pick an item — ‹ › or J / K" : "No items yet",
+        prev: actions.prev,
+        next: actions.next,
+      };
+  const current = walk.now ? (
     <span className="flex min-w-0 items-center gap-1.5">
-      {f.tile}
-      <span className="min-w-0 truncate text-ui font-medium">{f.words}</span>
+      {walk.now.tile}
+      <span className="min-w-0 truncate text-ui font-medium">{walk.now.words}</span>
     </span>
   ) : (
-    <span className="min-w-0 truncate text-ui text-muted-foreground">
-      {rows.length ? "Pick an item — ‹ › or J / K" : "No items yet"}
-    </span>
+    <span className="min-w-0 truncate text-ui text-muted-foreground">{walk.none}</span>
   );
   // The item's own row of buttons (review/ItemActions.tsx `RowActions`).
   const buttons = view && f && (
@@ -457,18 +500,16 @@ function Bar() {
           <PanelFoldToggle edge="bottom" />
         )}
         {f && <span className="flex-1" />}
-        {step(KEY_HINT.prev, actions.prev, ChevronLeft)}
+        {step(KEY_HINT.prev, walk.prev, ChevronLeft)}
         {/* The position among the rows J / K walk (a place, not a count), and under it the count's «N left». */}
         <span
           {...countData(count)}
           className={cn("flex shrink-0 items-center tabular-nums", f ? "gap-2 px-1" : "flex-col")}
         >
-          <span className="text-meta font-medium">
-            {row ? `${at + 1}/${rows.length}` : rows.length}
-          </span>
+          <span className="text-meta font-medium">{walk.n ? `${walk.n}/${walk.of}` : walk.of}</span>
           {view && <span className="text-caption text-muted-foreground">{count.left} left</span>}
         </span>
-        {step(KEY_HINT.next, actions.next, ChevronRight)}
+        {step(KEY_HINT.next, walk.next, ChevronRight)}
         {!f && <span className="ml-1 min-w-0 flex-1">{current}</span>}
       </div>
     );
@@ -498,11 +539,11 @@ function Bar() {
       <Progress short />
       <span aria-hidden className="h-4 w-px bg-border" />
       <span className="flex items-center gap-0.5">
-        {step(KEY_HINT.prev, actions.prev, ChevronLeft)}
+        {step(KEY_HINT.prev, walk.prev, ChevronLeft)}
         <span className="px-1 text-meta text-muted-foreground tabular-nums">
-          {row ? `${at + 1} of ${rows.length}` : `${rows.length}`}
+          {walk.n ? `${walk.n} of ${walk.of}` : `${walk.of}`}
         </span>
-        {step(KEY_HINT.next, actions.next, ChevronRight)}
+        {step(KEY_HINT.next, walk.next, ChevronRight)}
       </span>
       <span className="min-w-0 flex-1">{current}</span>
       {buttons}

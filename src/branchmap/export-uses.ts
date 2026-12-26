@@ -75,6 +75,19 @@ function fixed(init: Node | null | undefined, text: string): boolean {
   return ENV.test(said) || /^(?:new\s+Intl\.|Object\.freeze\()/.test(said);
 }
 
+/** A statement that calls something as the module loads: `bootstrapApplication(App)`, `await start()`, `createRoot(el).render(…)`. */
+function callsAtLoad(s: Node): boolean {
+  if (s.type !== "ExpressionStatement") return false;
+  let e = s.expression as Node;
+  while (
+    e.type === "AwaitExpression" ||
+    e.type === "UnaryExpression" ||
+    e.type === "ChainExpression"
+  )
+    e = (e.type === "ChainExpression" ? e.expression : e.argument) as Node;
+  return e.type === "CallExpression" || e.type === "NewExpression";
+}
+
 /** A variable of the module its functions may write and read: `let`, or a constant that holds something writable. */
 const isState = (n: Node, text: string): boolean =>
   n.type === "VariableDeclaration" &&
@@ -94,6 +107,8 @@ interface Statement {
   state: boolean;
   /** An import: what it brings is used elsewhere, itself it runs nothing. */
   brings?: true;
+  /** It calls something as the module loads. */
+  starts?: true;
 }
 
 export interface Module {
@@ -138,7 +153,10 @@ export function moduleOf(path: string, text: string): Module | null {
       lists.push(s);
       return [];
     }
-    const { start, end } = s;
+    // `@Component({ imports: [Title] }) export class App`: what decorates the class is written before the statement starts.
+    const decorated = (inner.decorators as Node[] | undefined) ?? [];
+    const start = Math.min(s.start, ...decorated.map((d) => d.start));
+    const { end } = s;
     const said = text.slice(start, end);
     const names = out?.name
       ? [`exports.${out.name}`]
@@ -156,6 +174,7 @@ export function moduleOf(path: string, text: string): Module | null {
         ...(holdsFunction(inner) ? { runs: true as const } : {}),
         state: isState(inner, text),
         ...(s.type === "ImportDeclaration" ? { brings: true as const } : {}),
+        ...(callsAtLoad(s) ? { starts: true as const } : {}),
       },
     ];
   });

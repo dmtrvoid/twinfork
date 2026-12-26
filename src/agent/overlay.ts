@@ -15,6 +15,7 @@ import {
 import { ROUND_WORDS } from "../text/round-words.js";
 import { OVERLAY_ID } from "./capture.js";
 import { covered } from "./covered.js";
+import { parentOf } from "./dom.js";
 import { DATA_INK, KIND_LOOK, markColour, toneOf } from "./palette.js";
 import { adoptStyles } from "./sheet.js";
 
@@ -23,6 +24,9 @@ export const MAX_U = 4;
 
 /** The verdict badge's size: the CSS of `.badge` and the placement beside the element share it. */
 const BADGE = 16;
+
+/** The number's size: the CSS of `.pin` and where a press on it is looked for share it. */
+const PIN = 16;
 
 /** The task label's height: the CSS of `.tlabel` and the placement above the frame share it. */
 const TLABEL = 17;
@@ -99,6 +103,8 @@ const CSS = `
   background: oklch(var(--c)); color: #fff; font: 500 10px -apple-system, system-ui, sans-serif;
   box-shadow: 0 0 0 2px #fff, 0 1px 4px rgba(0,0,0,.3); }
 .pin.accepted { background: #262626; }
+/* Under the pointer alone the number takes it: else it would stand between the page and what looks for an element at a point. */
+.pin.over { pointer-events: auto; cursor: pointer; box-shadow: 0 0 0 2px #fff, 0 0 0 4px oklch(var(--c)), 0 1px 4px rgba(0,0,0,.3); }
 /* Under «Round N» the item's tag sits over its frame's top-left corner, in the kind's colour; an
    accepted one's frame is dashed — the round touched what was accepted. */
 .rtag { position: fixed; scale: var(--u); transform-origin: 0 0; height: 14px; padding: 0 5px; border-radius: 4px;
@@ -139,6 +145,8 @@ export interface EntryDecor {
   lines?: true;
   /** The element stands out of the page — while the item is selected; the dimming — until the person presses something there. */
   spotlight: boolean;
+  /** No ring round it: the part of it that is chosen has its own frame. */
+  bare?: true;
   /** Nothing of the item is in this version: the page is dimmed whole. */
   dim?: true;
   /**
@@ -185,6 +193,11 @@ export class Overlay {
    * building the layer anew. The callouts and cards hold text and handlers: built per frame.
    */
   private pool: HTMLElement[] = [];
+  /** The numbers drawn now, in the window's px, and the nodes their marks are of; the last drawn is on top. */
+  private pins: Array<{ i: number; x: number; y: number; node: HTMLElement }> = [];
+  /** Where the person's pointer is, and whether a number is under it. */
+  private hand: { x: number; y: number } | null = null;
+  private over: HTMLElement | null = null;
   private taken = 0;
 
   constructor() {
@@ -274,12 +287,49 @@ export class Overlay {
     this.schedule();
   }
 
+  /** The person's pointer moved: the number under it shows it can be pressed. */
+  point(x: number, y: number) {
+    this.hand = { x, y };
+    if ((this.pinUnder(x, y)?.node ?? null) !== this.over) this.schedule();
+  }
+
+  /** The node whose number is at this point of the window; null — none is. */
+  pinAt(x: number, y: number): number | null {
+    return this.pinUnder(x, y)?.i ?? null;
+  }
+
+  private pinUnder(x: number, y: number) {
+    const size = PIN * this.u;
+    const under = this.pins.filter(
+      (p) => x >= p.x && x <= p.x + size && y >= p.y && y <= p.y + size,
+    );
+    return under.at(-1) ?? null;
+  }
+
+  /** The innermost drawn mark the element is in; null — none, or nothing is drawn. */
+  markedAt(el: Element | null): number | null {
+    if (this.off || !this.visible) return null;
+    const own = new Map(
+      this.marks.flatMap(({ el, mark }) =>
+        mark.style === "ghost" || mark.data === "noise" ? [] : [[el, mark.i] as const],
+      ),
+    );
+    for (let e = el; e; e = parentOf(e)) {
+      const i = own.get(e);
+      if (i !== undefined) return i;
+    }
+    return null;
+  }
+
   /** The person acts in the page: a dimmed page is no page to work in. */
   lift() {
     if (this.lifted || !this.focus) return;
     this.lifted = true;
     this.schedule();
   }
+
+  /** Called at each draw: whatever moves a frame moves what the portal stands at one (standing.ts). */
+  onDraw: (() => void) | null = null;
 
   /**
    * A clean slate: draw now what is set, not at the next frame — the agent says `focused` after this, so
@@ -321,6 +371,9 @@ export class Overlay {
   private draw() {
     this.attach();
     this.taken = 0;
+    this.pins = [];
+    this.over = null;
+    this.onDraw?.();
     // The person's switch off: nothing of the layer, whatever is set — marks, notes, the focus's card (the clean view).
     if (this.off) return this.show([]);
     const out: HTMLElement[] = [];
@@ -383,11 +436,12 @@ export class Overlay {
           }
           continue;
         }
-        box(
-          r,
-          `${lookOf(mark.style, mark)}${mark.round && mark.verdict === "accepted" ? " rdash" : ""}`,
-          colour,
-        );
+        if (mark.style !== "bare")
+          box(
+            r,
+            `${lookOf(mark.style, mark)}${mark.round && mark.verdict === "accepted" ? " rdash" : ""}`,
+            colour,
+          );
         // Left of the element; one flush with the page's edge gets its number on its top-left corner.
         const room = r.left >= 28 * u;
         if (mark.round) {
@@ -404,8 +458,11 @@ export class Overlay {
           const p = this.node(`${mark.verdict === "accepted" ? "pin accepted" : "pin"}${dim}`);
           p.style.setProperty("--c", colour);
           p.textContent = String(mark.n);
-          p.style.left = `${room ? r.left - 26 * u : Math.max(2, r.left - 6 * u)}px`;
-          p.style.top = `${room ? r.top + r.height / 2 - 8 * u : r.top - 12 * u}px`;
+          const x = room ? r.left - 26 * u : Math.max(2, r.left - 6 * u);
+          const y = room ? r.top + r.height / 2 - 8 * u : r.top - 12 * u;
+          p.style.left = `${x}px`;
+          p.style.top = `${y}px`;
+          this.pins.push({ i: mark.i, x, y, node: p });
           out.push(p);
         }
         if (mark.verdict === "remark" || (mark.verdict === "accepted" && mark.n === undefined)) {
@@ -443,6 +500,8 @@ export class Overlay {
       out.push(n);
     }
     if (f && fr) out.push(...this.decorFor(f, fr, spot));
+    this.over = this.hand ? (this.pinUnder(this.hand.x, this.hand.y)?.node ?? null) : null;
+    this.over?.classList.add("over");
     this.show(out);
     // Its size is its words': known only once it is in the layer.
     const callout = out.find((n) => n.classList.contains("callout"));
@@ -527,7 +586,7 @@ export class Overlay {
     const [x0, y0] = [left + g.box.w / 2, top + g.box.h / 2];
     const [x1, y1] = [r.left + r.width / 2, r.top + r.height / 2];
     const length = Math.hypot(x1 - x0, y1 - y0);
-    if (length >= 4) {
+    if (length >= 4 && !g.still) {
       const a = this.node("garrow");
       a.style.setProperty("--c", colour);
       a.style.left = `${x0}px`;
@@ -683,7 +742,7 @@ export class Overlay {
     const out: HTMLElement[] = [];
     const own = this.marks.find((m) => m.el === el)?.mark;
     const dash = (d.card?.kind ?? own?.kind) === "removed" ? " dash" : "";
-    for (const [k, box] of (spot ?? []).entries()) {
+    for (const [k, box] of (d.bare ? [] : (spot ?? [])).entries()) {
       const s = this.node(`spot${k ? " alike" : ""}${dash}`);
       s.style.setProperty("--c", own ? markColour(own) : NEUTRAL);
       place(s, box, SPOT_PAD * this.u);

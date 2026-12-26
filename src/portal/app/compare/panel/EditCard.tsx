@@ -442,22 +442,24 @@ function NeedsAction({ row: { edit }, row }: { row: EditRow }) {
   );
 }
 
-/** No way to it is known: the person takes it in both versions, and Twinfork keeps the steps. */
-function RecordWay() {
+/** No way to it is known: the person takes it in both versions, and Twinfork keeps the steps. `keyed` — R is this button's here. */
+export function RecordWay({ keyed = true }: { keyed?: boolean }) {
   const { actions } = useCompare();
   return (
     <Button
       size="22"
       variant="pri"
       data-testid="record-way"
-      aria-keyshortcuts={capOf("record")}
+      aria-keyshortcuts={keyed ? capOf("record") : undefined}
       onClick={() => toggleRecording(actions, false)}
     >
       <span aria-hidden className="size-2 rounded-full bg-danger" />
       {EDIT_WORDS.record}
-      <Kbd variant="quiet" aria-hidden>
-        {capOf("record")}
-      </Kbd>
+      {keyed && (
+        <Kbd variant="quiet" aria-hidden>
+          {capOf("record")}
+        </Kbd>
+      )}
     </Button>
   );
 }

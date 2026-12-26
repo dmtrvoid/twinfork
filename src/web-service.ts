@@ -6,6 +6,8 @@
 // the `health` step says so — the URLs of the environment and the frames went different ways.
 // Add a folder sign only from a live project that needs it (CRA, Rails — with an example).
 import { readdirSync } from "node:fs";
+import { signInFields } from "./compare/sign-in.js";
+import { attribute } from "./text/html-tag.js";
 
 /** A page or a frontend framework's config at the top of a service folder: it serves pages. */
 const WEB_MARK =
@@ -22,6 +24,8 @@ export function pageMark(dir: string): string | null {
 
 /** How many redirects of its own the service may take us through before «/» counts as no page. */
 const MAX_HOPS = 5;
+/** The one wait of the probe: its redirects and the text of the page it ends on. */
+const PROBE_WAIT_MS = 5000;
 const LOOPBACK = new Set(["localhost", "127.0.0.1", "[::1]"]);
 
 /**
@@ -36,17 +40,86 @@ const LOOPBACK = new Set(["localhost", "127.0.0.1", "[::1]"]);
  */
 export async function answersHtml(port: number): Promise<boolean | null> {
   try {
-    const { first, last } = await followOwn(port, "/", AbortSignal.timeout(5000));
-    const res = last ?? first;
-    return (res.headers.get("content-type") ?? "").includes("text/html");
+    const { first, last } = await followOwn(port, "/", AbortSignal.timeout(PROBE_WAIT_MS));
+    await last?.body?.cancel();
+    return isHtml(last ?? first);
   } catch {
     return null;
   }
 }
 
+const isHtml = (res: Response) => (res.headers.get("content-type") ?? "").includes("text/html");
+
+/**
+ * The same probe, with the page it ended on read as well: `signIn` — the path of that page when it is a sign-in page
+ * (`signInHtml`). The wait of 5 s holds the page's text too: a page still coming then, one over MAX_PAGE_BYTES (fields
+ * past the limit would change the answer) or one that breaks off is HTML of which nothing more is known.
+ * An app that goes to its sign-in in the browser (a client-side router) answers «/» with a shell that has no form: not
+ * seen here, the review's screen says it.
+ */
+export async function firstPage(port: number): Promise<{ html: boolean; signIn?: string } | null> {
+  try {
+    const { first, last } = await followOwn(port, "/", AbortSignal.timeout(PROBE_WAIT_MS));
+    const html = isHtml(last ?? first);
+    if (!last) return { html };
+    if (!html) {
+      await last.body?.cancel();
+      return { html };
+    }
+    const text = await pageText(last).catch(() => null);
+    return text !== null && signInHtml(text)
+      ? { html, signIn: new URL(last.url).pathname }
+      : { html };
+  } catch {
+    return null;
+  }
+}
+
+/** A first page larger than this is not read for a sign-in form. */
+const MAX_PAGE_BYTES = 1024 * 1024;
+
+/** The text of a page; null — it is over the limit. */
+async function pageText(res: Response): Promise<string | null> {
+  const parts: Uint8Array[] = [];
+  let size = 0;
+  // Leaving the loop early cancels the body.
+  for await (const part of res.body ?? []) {
+    size += part.length;
+    if (size > MAX_PAGE_BYTES) return null;
+    parts.push(part);
+  }
+  return Buffer.concat(parts).toString("utf8");
+}
+
+/** What is text of the page and not its elements: a comment, a script, a template, what shows with no scripts only. */
+const NOT_ELEMENTS =
+  /<!--[\s\S]*?(?:-->|$)|<(script|style|template|noscript|textarea)(?=[\s/>])[\s\S]*?(?:<\/\1\s*>|$)/gi;
+/** An `<input>` tag; a «>» inside a quoted value does not end it. */
+const INPUT_TAG = /<input(?=[\s/>])((?:"[^"]*"|'[^']*'|[^"'>])*)>/gi;
+
+/**
+ * Is this HTML a sign-in page, by the rule of the snapshot (`signInFields`). What is visible is not known without a
+ * browser: a field counts as visible unless it is `type="hidden"` or has the `hidden` attribute itself, so a form in a
+ * closed dialog or under a hidden parent reads as shown.
+ */
+export function signInHtml(html: string): boolean {
+  const tags = [...html.replace(NOT_ELEMENTS, "").matchAll(INPUT_TAG)].map((m) => m[1] ?? "");
+  return signInFields(
+    tags.map((tag) => {
+      const type = attribute(tag, "type")?.trim();
+      return {
+        type,
+        autocomplete: attribute(tag, "autocomplete") ?? undefined,
+        visible: type?.toLowerCase() !== "hidden" && attribute(tag, "hidden") === null,
+      };
+    }),
+  );
+}
+
 /**
  * GET `path` and the redirects that stay within the service (the same port on a loopback name). `first` — what `path`
- * itself said; `last` — where the way ended, null when it could not be followed to an end. Throws when nothing answers.
+ * itself said; `last` — where the way ended, its body left for the caller to read or cancel; null when it could not be
+ * followed to an end. Throws when nothing answers.
  */
 async function followOwn(
   port: number,
@@ -59,10 +132,10 @@ async function followOwn(
   for (let hop = 0; hop <= MAX_HOPS; hop++) {
     seen.add(url.href);
     const res = await fetch(url, { headers: { accept: "text/html" }, redirect: "manual", signal });
-    await res.body?.cancel();
     first ??= res;
     const where = res.status >= 300 && res.status < 400 ? res.headers.get("location") : null;
     if (where === null) return { first, last: res };
+    await res.body?.cancel();
     const next = URL.parse(where, url.href);
     const own =
       next?.protocol === "http:" && LOOPBACK.has(next.hostname) && next.port === String(port);
@@ -86,7 +159,9 @@ export async function pageStatus(
 ): Promise<number | null> {
   try {
     const signal = AbortSignal.any([stop, AbortSignal.timeout(PAGE_WAIT_MS)]);
-    return (await followOwn(port, path, signal)).last?.status ?? null;
+    const { last } = await followOwn(port, path, signal);
+    await last?.body?.cancel();
+    return last?.status ?? null;
   } catch {
     return null;
   }

@@ -206,8 +206,6 @@ export function EditWhere({
 
 /** Under «Where»: what the rung says — the tests' proof, nothing visible and who can show it, the agent's own word. */
 export function RungNote({ rung, edit }: { rung: Rung; edit: EditSubject }) {
-  const { state } = useCompare();
-  const [connect, setConnect] = useState(false);
   if (rung.kind === "nowhere") {
     const how = rung.nowhere?.how ?? "code";
     return (
@@ -241,7 +239,6 @@ export function RungNote({ rung, edit }: { rung: Rung; edit: EditSubject }) {
       </div>
     );
   const missed = "missed" in rung ? rung.missed : undefined;
-  const lines = state.agent?.connect ?? [];
   return (
     <div className="mt-1.75 border-t border-border pt-1" data-testid="edit-rung" data-rung={rung.n}>
       <p className="m-0 text-meta font-medium">{LADDER_WORDS.nothingVisible}</p>
@@ -251,30 +248,7 @@ export function RungNote({ rung, edit }: { rung: Rung; edit: EditSubject }) {
       {rung.kind === "ask" && !missed && (
         <Line>{rung.asked ? LADDER_WORDS.asked : LADDER_WORDS.askWhy}</Line>
       )}
-      {rung.kind === "connect" && (
-        <>
-          <Line>{LADDER_WORDS.noAgent}</Line>
-          {lines.length > 0 && (
-            <button
-              type="button"
-              aria-expanded={connect}
-              data-testid="connect-agent"
-              className="mt-0.5 cursor-pointer text-meta text-muted-foreground underline decoration-border underline-offset-3"
-              onClick={() => setConnect(!connect)}
-            >
-              {LADDER_WORDS.connect}
-            </button>
-          )}
-          {connect && (
-            <pre
-              className="m-0 mt-1 overflow-x-auto rounded-sm border border-border px-1.5 py-1 font-mono text-caption whitespace-pre-wrap text-muted-foreground"
-              data-testid="connect-lines"
-            >
-              {lines.join("\n")}
-            </pre>
-          )}
-        </>
-      )}
+      {rung.kind === "connect" && <ConnectAgent />}
       {edit.refactoring && (
         <Line className="italic">
           {LADDER_WORDS.agentSays(edit.refactoring)}
@@ -282,6 +256,37 @@ export function RungNote({ rung, edit }: { rung: Rung; edit: EditSubject }) {
         </Line>
       )}
     </div>
+  );
+}
+
+/** Rung 3: no agent works on the branch — what the person can do, and how to connect one, folded. */
+export function ConnectAgent() {
+  const { state } = useCompare();
+  const [open, setOpen] = useState(false);
+  const lines = state.agent?.connect ?? [];
+  return (
+    <>
+      <Line>{LADDER_WORDS.noAgent}</Line>
+      {lines.length > 0 && (
+        <button
+          type="button"
+          aria-expanded={open}
+          data-testid="connect-agent"
+          className="mt-0.5 cursor-pointer text-meta text-muted-foreground underline decoration-border underline-offset-3"
+          onClick={() => setOpen(!open)}
+        >
+          {LADDER_WORDS.connect}
+        </button>
+      )}
+      {open && (
+        <pre
+          className="m-0 mt-1 overflow-x-auto rounded-sm border border-border px-1.5 py-1 font-mono text-caption whitespace-pre-wrap text-muted-foreground"
+          data-testid="connect-lines"
+        >
+          {lines.join("\n")}
+        </pre>
+      )}
+    </>
   );
 }
 

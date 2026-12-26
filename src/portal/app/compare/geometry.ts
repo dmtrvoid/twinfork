@@ -5,7 +5,7 @@
 // scenario harness build compare states without a stage.
 import { useSyncExternalStore } from "react";
 import type { Rect } from "../../../compare/protocol.js";
-import { LENS_PAD, LENS_UNDER_MIN } from "../../../text/rules.js";
+import { LENS_MIN_BAND, LENS_PAD, LENS_PAGE_SHARE, LENS_UNDER_MIN } from "../../../text/rules.js";
 import { SIDES, type Side } from "../../../types.js";
 import { createStore } from "../store";
 import { BEZEL } from "./device";
@@ -215,9 +215,26 @@ export function visibleBox(l: ViewLayout, n: 0 | 1): DeviceBox {
 }
 
 /**
+ * The view while the lens stands under it: the device's bezel and status bar are not drawn then, so each page begins at its
+ * cell's top — where a device stood lower, centred in its cell, the room over the band would be spent on nothing.
+ */
+export function lensLayout(l: ViewLayout): ViewLayout {
+  const up = ([0, 1] as const).map((n) => Math.max(0, l.frames[n].top - l.cells[n].top));
+  const moved = <T extends { top: number }>([a, b]: [T, T]): [T, T] => [
+    { ...a, top: a.top - (up[0] ?? 0) },
+    { ...b, top: b.top - (up[1] ?? 0) },
+  ];
+  return { ...l, frames: moved(l.frames), outer: moved(l.outer) };
+}
+
+/** The tallest the band may be by itself: what is left under the page's own share of the stage (`LENS_PAGE_SHARE`). */
+export const lensBandMost = (size: StageSize, roomTop: number): number =>
+  Math.max(LENS_MIN_BAND, size.h * (1 - LENS_PAGE_SHARE) - roomTop);
+
+/**
  * The lens under the site: where its band's top stands — right under the site's window (the lowest of the `count`
  * versions shown) when at least `LENS_UNDER_MIN` px are left there, else that much above the stage's foot, over the window's
- * lower part — or as much as the band `need`s, if more; never above `roomTop` (the halves' labels).
+ * lower part — or as much as the band `need`s, if more, up to `lensBandMost`; never above `roomTop` (the halves' labels).
  */
 export function lensUnderTop(
   size: StageSize,
@@ -231,7 +248,13 @@ export function lensUnderTop(
     const v = visibleBox(l, n);
     foot = Math.max(foot, v.top + v.height);
   }
-  return Math.max(roomTop, Math.min(foot + GAP / 2, size.h - Math.max(LENS_UNDER_MIN, need)));
+  return Math.max(
+    roomTop,
+    Math.min(
+      foot + GAP / 2,
+      size.h - Math.max(LENS_UNDER_MIN, Math.min(need, lensBandMost(size, roomTop))),
+    ),
+  );
 }
 
 /**
@@ -241,6 +264,52 @@ export function lensRoomAbove(l: ViewLayout, n: 0 | 1, top: number): number | nu
   const v = visibleBox(l, n);
   if (top >= v.top + v.height - 0.5) return null;
   return Math.max(0, (top - l.frames[n].top) / l.k);
+}
+
+/** The strip of a change's code takes the stage's lower part from this share of its height. */
+const STRIP_FROM = 0.48;
+/** Where the strip's top stands, the stage's px. */
+export const stripTop = (size: StageSize): number => Math.round(size.h * STRIP_FROM);
+/** The place of the change keeps this far from the edges of what is left of its cell. */
+const PLACE_MARGIN = 8;
+
+/**
+ * The view over the strip of code: the same cells in what is left of the stage above it, the versions at the scale they had —
+ * the site's window is not laid out anew. A page brings the change's place up as far as it scrolls (`uncover`); `places` —
+ * where it stands then, per cell, CSS px of the window: what is still under the strip is brought out by moving the version
+ * itself. `rooms` — the px of each window that show, for the page to bring the place into.
+ */
+export function aboveStrip(
+  l: ViewLayout,
+  size: StageSize,
+  view: { mode: "overlay" | "split"; axis: SplitAxis; bezel: boolean },
+  places: readonly [Rect | null, Rect | null],
+): { layout: ViewLayout; rooms: [number, number] } {
+  const cells = viewCells({ w: size.w, h: stripTop(size) }, view.mode, view.axis, view.bezel);
+  // Stacked, the lower cell itself moves up.
+  const tops = ([0, 1] as const).map((n) => l.frames[n].top + cells[n].top - l.cells[n].top);
+  const by = ([0, 1] as const).map((n) => {
+    const c = cells[n];
+    const r = places[n];
+    const top = tops[n] ?? 0;
+    const cellMoved = c.top - l.cells[n].top;
+    if (!r) return cellMoved;
+    const [from, to] = [c.top + PLACE_MARGIN, c.top + c.h - PLACE_MARGIN];
+    const [a, b] = [top + r.y * l.k, top + (r.y + r.h) * l.k];
+    const up = b - a > to - from || a < from ? a - from : Math.max(0, b - to);
+    // Down only by what of the version is past the cell's top: nothing of the canvas opens over it.
+    return cellMoved - Math.max(up, Math.min(0, top - c.top));
+  });
+  const moved = <T extends { top: number }>([a, b]: [T, T]): [T, T] => [
+    { ...a, top: a.top + (by[0] ?? 0) },
+    { ...b, top: b.top + (by[1] ?? 0) },
+  ];
+  const room = (n: 0 | 1) =>
+    Math.max(0, Math.min(l.height, Math.round((cells[n].top + cells[n].h - (tops[n] ?? 0)) / l.k)));
+  return {
+    layout: { ...l, cells, frames: moved(l.frames), outer: moved(l.outer) },
+    rooms: [room(0), room(1)],
+  };
 }
 
 /** `visibleBox` as an iframe's `clip-path` in its own (unscaled) px: the page past its cell is not drawn over the next one. */
@@ -434,7 +503,7 @@ export interface LensPlace {
  * How much larger than the site a crop may draw an element at 100 % («by the slot, up to
  * ×2» — a small element, a caption under a list, comes up to readable without changing the canvas's scale).
  */
-const LENS_FIT_MAX = 2;
+export const LENS_FIT_MAX = 2;
 
 /**
  * The crop's scale for an element in a slot: at «Fit» the element (the wider of the two versions', `span`) across the
@@ -481,6 +550,17 @@ const roomAbove = (k: number, room: number): number => LENS_PAD * k + room;
 const cropH = (r: Rect, k: number, room: number): number =>
   roomAbove(k, room) + (r.h + LENS_PAD) * k + room;
 
+/**
+ * The room kept over and under the element in its slot, past its own `LENS_PAD`: the lines' (`t.room`), or half of what the slot
+ * has beside the element where it fits without that room, or without the pad too (less than 0) — an element that fits is
+ * shown whole, not cut by the air over it.
+ */
+function roomIn(t: Pick<LensTarget, "zoom" | "slot" | "room" | "span" | "side">, r: Rect): number {
+  const k = lensScale(t, r);
+  if (r.h * k > t.slot.h) return t.room;
+  return Math.min(t.room, (t.slot.h - (r.h + 2 * LENS_PAD) * k) / 2);
+}
+
 /** The height of a crop: the taller of the elements at the crop's scale (with the room), at most `cap`. */
 export function lensCropHeight(
   rects: (Rect | null)[],
@@ -516,7 +596,7 @@ export function lensScrollMax(
   r: Rect,
   t: Pick<LensTarget, "zoom" | "slot" | "room" | "span" | "side">,
 ): number {
-  const h = cropH(r, lensScale(t, r), t.room);
+  const h = cropH(r, lensScale(t, r), roomIn(t, r));
   return Math.max(0, Math.round(h - t.slot.h));
 }
 
@@ -534,7 +614,7 @@ export function lensRevealScroll(
   current: number,
 ): number {
   const k = lensScale(t, r);
-  const top = roomAbove(k, t.room) + kid.y * k;
+  const top = roomAbove(k, roomIn(t, r)) + kid.y * k;
   const bottom = top + kid.h * k;
   const max = lensScrollMax(r, t);
   let next = current;
@@ -563,7 +643,7 @@ const pageOffset = (
 
 /** `pageOffset` across and down: the element in its slot, the page round it filling the slot where it can. */
 function offsets(
-  t: Pick<LensTarget, "slot" | "room" | "page">,
+  t: Pick<LensTarget, "zoom" | "slot" | "room" | "span" | "side" | "page">,
   r: Rect,
   k: number,
   w: number,
@@ -575,7 +655,7 @@ function offsets(
     offX: pageOffset((t.slot.w - w) / 2, (r.x - LENS_PAD) * k, t.slot.w, t.slot.w - w, pw),
     offY: pageOffset(
       (t.slot.h - h) / 2,
-      r.y * k - roomAbove(k, t.room),
+      r.y * k - roomAbove(k, roomIn(t, r)),
       t.slot.h,
       t.slot.h - h,
       ph,
@@ -591,10 +671,11 @@ function offsets(
 export function lensPlace(t: LensTarget, r: Rect): LensPlace {
   const k = lensScale(t, r);
   const w = (r.w + LENS_PAD * 2) * k;
-  const h = cropH(r, k, t.room);
+  const h = cropH(r, k, roomIn(t, r));
   const { offX, offY } = offsets(t, r, k, w, h);
   const left = t.slot.x + offX - scrolledBy(t.scrollX, w, t.slot.w) - (r.x - LENS_PAD) * k;
-  const top = t.slot.y + offY - scrolledBy(t.scroll, h, t.slot.h) - r.y * k + roomAbove(k, t.room);
+  const top =
+    t.slot.y + offY - scrolledBy(t.scroll, h, t.slot.h) - r.y * k + roomAbove(k, roomIn(t, r));
   const xa = t.clipX?.from ?? t.slot.x;
   const xb = t.clipX?.to ?? t.slot.x + t.slot.w;
   // Never past the page's own edges: a page shorter than its slot ends there (the window the site sees is the canvas's
@@ -622,11 +703,11 @@ export function lensKidBox(
 ): Box {
   const k = lensScale(t, r);
   const w = (r.w + LENS_PAD * 2) * k;
-  const h = cropH(r, k, t.room);
+  const h = cropH(r, k, roomIn(t, r));
   const { offX, offY } = offsets(t, r, k, w, h);
   return {
     x: round(offX - scrolledBy(t.scrollX, w, t.slot.w) + (LENS_PAD + kid.x) * k),
-    y: round(offY - scrolledBy(t.scroll, h, t.slot.h) + roomAbove(k, t.room) + kid.y * k),
+    y: round(offY - scrolledBy(t.scroll, h, t.slot.h) + roomAbove(k, roomIn(t, r)) + kid.y * k),
     w: round(kid.w * k),
     h: round(kid.h * k),
   };

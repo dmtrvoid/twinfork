@@ -21,6 +21,7 @@
 
 import type { WroteFact } from "../backend/types.js";
 import type { MapEdit } from "../branchmap/types.js";
+import type { ElementCode } from "./one-change.js";
 
 /** One entry of the list as the check sees it: its key and what a person reads. */
 export interface SelfCheckEntry {
@@ -70,6 +71,8 @@ export interface SelfCheckCode {
   endLine?: number;
   /** The component or function. */
   name?: string;
+  /** Of an element: by what of the component's markup it is on the page (`ElementCode.by`). */
+  by?: ElementCode["by"];
 }
 
 /** The portal's read-only hook (portal/app/compare/self-check-snap.ts): the screen now, `step` — what led here. */

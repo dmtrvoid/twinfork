@@ -34,6 +34,7 @@ import type { LoginState, Snapshot } from "../compare/protocol.js";
 import { wordsAt } from "../text/moments.js";
 import {
   DRAWN_MAX_MS,
+  PAGE_LOAD_MAX_MS,
   PAGE_QUIET_MS,
   PAGE_SETTLE_MAX_MS,
   RESNAP_DEBOUNCE_MS,
@@ -210,8 +211,12 @@ export class Page {
   private timer = 0;
   /** This document has been quiet, DOM and network both (`drawn()`): snapshots stop saying `loading`. */
   private drawnYet = false;
+  /** This document has been drawn once (`drawnYet`, which a move to another route takes back). */
+  private begun = false;
   /** `lastChange` when Twinfork moved the address (`sentAway`). */
   private sentBy: number | null = null;
+  /** When the real load of the address this page was moved to began (`leave`). */
+  private leftAt: number | null = null;
   /** The published snapshot said `unanswered`. */
   private unansweredSent = false;
   /** The network's quiet, as the first `drawn()` was given it: a route change waits for it too. */
@@ -459,6 +464,15 @@ export class Page {
   }
 
   /**
+   * Nothing is on the page, and no error of its own says why: its code is still on the way — a chunk the browser loads is no
+   * request the page is seen to make. A page that stays so is told as blank when the wait for it ends.
+   */
+  private empty(): boolean {
+    const broken = this.fresh().snapshot.broken;
+    return broken?.how === "blank" && !broken.message;
+  }
+
+  /**
    * Once the DOM and the network (`networkIdle`) have both been quiet for PAGE_QUIET_MS — at
    * most DRAWN_MAX_MS from the call — the document is drawn: a snapshot that says so goes now.
    */
@@ -469,11 +483,12 @@ export class Page {
     while (performance.now() - t0 < DRAWN_MAX_MS) {
       // Quiet since the route changed too: the router may not have touched the DOM yet.
       const quiet = performance.now() - Math.max(this.lastMutation, since) >= PAGE_QUIET_MS;
-      if (quiet && networkIdle() && !this.away) break;
+      if (quiet && networkIdle() && !this.away && !this.empty()) break;
       await sleep(100);
     }
     if (wait !== this.drawing) return; // another route since: its own wait says when
     this.drawnYet = true;
+    this.begun = true;
     this.capture(true);
   }
 
@@ -486,6 +501,14 @@ export class Page {
     if (!this.networkIdle) return;
     this.drawnYet = false;
     void this.drawn(this.networkIdle, performance.now());
+  }
+
+  /**
+   * The document has not been drawn yet: its code may not have run, a router of its own may not be there to hear a move, and
+   * whatever changes on it is its own start.
+   */
+  get starting(): boolean {
+    return !this.begun;
   }
 
   /**
@@ -503,7 +526,16 @@ export class Page {
    * is on the way (`Navigation.go`) — what the page shows is the old address's.
    */
   get away(): boolean {
+    if (this.leftAt !== null && performance.now() - this.leftAt < PAGE_LOAD_MAX_MS) return true;
     return this.sentBy !== null && this.lastChange === this.sentBy;
+  }
+
+  /**
+   * No router took the address Twinfork moved to: its document is being loaded. Whatever changes here meanwhile (a dev server
+   * renewing its code) is still the old address's page.
+   */
+  leave(): void {
+    this.leftAt = performance.now();
   }
 
   // ---------- the published capture: what the portal's indexes mean ----------

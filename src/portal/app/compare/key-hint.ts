@@ -8,6 +8,7 @@
 import { useSyncExternalStore } from "react";
 import type { KeyId } from "../../../compare/keytable.js";
 import { marks } from "../lib/remembered";
+import { isTold } from "./panel/reason-mode";
 
 /** The mouse actions that act at once; the next one shows the hint. */
 export const HINT_AFTER = 3;
@@ -71,7 +72,8 @@ export function press(kind: HintKind, anchor: string, run: () => void, mouse: bo
   if (held) closeHint();
   const pair = pairNow();
   if (counted.pair !== pair) counted = { pair, n: 0 };
-  if (!mouse || spent(pair)) {
+  // In a branch told as reasons the keys are the open change's (panel/reason-mode.ts), not those of the control clicked.
+  if (!mouse || spent(pair) || isTold(pair)) {
     run();
     return;
   }

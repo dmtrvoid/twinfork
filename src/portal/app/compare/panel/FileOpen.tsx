@@ -11,9 +11,6 @@ export function useOpenFile(path: string): { open: boolean; show: () => void } {
   return { open: state.openFile === path, show: () => actions.openFile(path) };
 }
 
-/** What a row of an open file adds to its classes: the selected look. */
-export const OPEN_ROW = "ring-1 ring-ring ring-inset";
-
 /** The name and the change of a file as the one button that opens it. */
 export function FileOpenButton({
   path,

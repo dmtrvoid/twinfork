@@ -4,12 +4,24 @@
 import { isCriticalTest } from "../basetests/types.js";
 import { HttpError } from "../http-error.js";
 import { BASE_TESTS_WORDS } from "../text/basetests-words.js";
+import { COMMENT_WORDS } from "../text/comment-words.js";
 import { lookedAt } from "./by-eye.js";
+import { type ChangeNamed, changeOf, changesOf, reopened, type Told } from "./changes.js";
 import { fileWaitOf, rootsOf } from "./counting.js";
+import { aboutOf, decisionOf, ownLines } from "./note-about.js";
+import { isOfNow } from "./notes.js";
 import { partsOf, signatureOf, valuesOf } from "./signature.js";
 import { describeSubject, isEdit } from "./subject.js";
 import { effectAt, isOut, liveId, objectionAt, objectionsOf } from "./thread.js";
-import type { Message, ReviewFile, ReviewItem, SayInput, Subject } from "./types.js";
+import type {
+  BranchNote,
+  LinesAt,
+  Message,
+  ReviewFile,
+  ReviewItem,
+  SayInput,
+  Subject,
+} from "./types.js";
 import { BRANCH_UID } from "./uid.js";
 
 /**
@@ -32,15 +44,19 @@ export interface SayStamp {
   at: string;
 }
 
-/** The message `input` makes on the item `itemId`, and the review with it. Throws `HttpError`. */
+/**
+ * The message `input` makes on the item `itemId`, and the review with it. `told` — what the branch is told as (null — it is not):
+ * a comment on a change of it is read by it. Throws `HttpError`.
+ */
 export function sayTo(
   review: ReviewFile,
   itemId: string,
   input: SayInput,
   stamp: SayStamp,
   round: number,
+  told: Told | null = null,
 ): { review: ReviewFile; message: Message } {
-  if (itemId === BRANCH_UID) return sayToBranch(review, input, stamp, round);
+  if (itemId === BRANCH_UID) return sayToBranch(review, input, stamp, round, told);
   // An item joined into another (one change in the code) is said to as that one.
   const id = liveId(review, itemId);
   const item = review.items.find((i) => i.id === id);
@@ -130,21 +146,23 @@ export function sayTo(
 }
 
 /**
- * A comment on the whole branch is no item's — it is kept in `ReviewFile.branchNotes`, with the round
- * it was made in. A remark, or the withdrawal of one (of this round's — an earlier round's holds
- * nothing, the agent answered it with a commit): there is nothing on the branch to accept, object to or reply to.
+ * A comment on the whole branch, or on a change of it (`reason`), is no item's — it is kept in `ReviewFile.branchNotes`, with
+ * the round it was made in. A remark, or the withdrawal of one (of the going round's, `isOfNow` — an earlier round's holds
+ * nothing, the agent answered it with a commit): there is nothing here to accept or object to. A change of the branch is
+ * accepted by its key (`acceptChanges`), and a comment on it takes that accept back.
  */
 function sayToBranch(
   review: ReviewFile,
   input: SayInput,
   stamp: SayStamp,
   round: number,
+  told: Told | null,
 ): { review: ReviewFile; message: Message } {
   if (input.type === "withdraw") {
     const note = review.branchNotes?.find((n) => n.id === input.re);
     if (!note) throw new HttpError(404, `No comment “${input.re}” on the branch`);
     if (note.withdrawn) throw new HttpError(409, "This comment is already withdrawn");
-    if (note.round !== round)
+    if (!isOfNow(note, review.rounds))
       throw new HttpError(409, "This comment is of an earlier round: it holds nothing");
     const branchNotes = review.branchNotes?.map((n) =>
       n === note ? { ...n, withdrawn: { at: stamp.at, sent: isOut(review, note.at) } } : n,
@@ -174,6 +192,8 @@ function sayToBranch(
     );
   const text = input.text.trim();
   if (!text) throw new HttpError(400, "A comment cannot be empty");
+  const { reason } = input;
+  const on = reason === undefined ? null : onChange(review, { ...input, reason }, stamp, told);
   const message = {
     ...stamp,
     round,
@@ -181,8 +201,38 @@ function sayToBranch(
     type: "remark" as const,
     text,
     ...(input.question ? { question: true as const } : input.fix ? { fix: true as const } : {}),
+    ...(on ? on.of : {}),
+    ...(on && input.take ? { take: true as const } : {}),
   };
-  return { review: { ...review, branchNotes: [...(review.branchNotes ?? []), message] }, message };
+  const before = on?.review ?? review;
+  return { review: { ...before, branchNotes: [...(before.branchNotes ?? []), message] }, message };
+}
+
+/**
+ * The change a comment is on, as the comment keeps it — read from the branch, so that the agent is sent to the lines that are
+ * the change's and to no others — and the review with the accept of it taken back: the comment is the last word now.
+ */
+function onChange(
+  review: ReviewFile,
+  input: { reason: string; change?: ChangeNamed["change"]; lines?: LinesAt; decision?: string },
+  stamp: SayStamp,
+  told: Told | null,
+): { of: Required<Pick<BranchNote, "reason" | "change">>; review: ReviewFile } {
+  const changes = changesOf(told);
+  const on = changeOf(input, changes);
+  if (!told || !on) throw new HttpError(409, COMMENT_WORDS.toldAnew);
+  const { key, n, reason, part } = on;
+  const of = part ?? reason;
+  if (input.lines && input.decision !== undefined)
+    throw new HttpError(400, "A comment is about lines or about a decision, not both");
+  const lines = input.lines && ownLines(input.lines, of, told);
+  if (lines === null) throw new HttpError(409, COMMENT_WORDS.otherLines);
+  const decision = decisionOf(of, input.decision);
+  if (input.decision !== undefined && !decision) throw new HttpError(409, COMMENT_WORDS.toldAnew);
+  return {
+    of: { reason: key, change: aboutOf(n, reason, told, { part, lines, decision }) },
+    review: reopened(review, on, changes, stamp.at),
+  };
 }
 
 /** The change inside the item a word is about (a row of the lens), when it is about one. */

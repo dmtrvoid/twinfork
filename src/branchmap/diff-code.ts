@@ -1,16 +1,16 @@
 // What the texts of the changed files say of an edit's lines: the functions and the server's handlers they are in, the classes
 // they give a look. The keeper's side only (it parses with oxc-parser).
 
+import { SIDES, type Side } from "../types.js";
 import { constantsRead, linesOfExports } from "./answer-lines.js";
 import { versionsOf } from "./components.js";
 import { classesIn, linesAround, lookIn } from "./edit-name.js";
 import type { CodeFacts } from "./edit-seen.js";
-import type { BranchEdit, EditedFile } from "./edits.js";
+import { STYLE_FILE } from "./edit-style.js";
+import type { BranchEdit, EditedFile, EditPart } from "./edits.js";
 import { MARKUP_FILE, only } from "./markup.js";
 import { type Endpoint, type EndpointUsing, endpointsOf } from "./routes.js";
 import { functionLinesOf } from "./scopes.js";
-
-type Side = "base" | "branch";
 
 /** What the texts of the changed files say: read once per diff. */
 export interface DiffCode extends Omit<CodeFacts, "onPage" | "elsewhere"> {
@@ -22,12 +22,21 @@ export interface DiffCode extends Omit<CodeFacts, "onPage" | "elsewhere"> {
   draws(parts: BranchEdit["parts"]): boolean;
 }
 
+export interface Brought {
+  /** What `path` imports under this name leads, by whatever imports, to the file. */
+  by(path: string, name: string, to: string): boolean;
+  /** Whoever else uses the file is itself used by `path` alone, and by a name. */
+  only(path: string, to: string): boolean;
+}
+
 export function codeOfDiff(
   files: readonly EditedFile[],
   /** The endpoints whose handlers use a file. */
   endpointsUsing: (path: string) => readonly EndpointUsing[],
   /** What the router of a file is mounted at (routes.ts `mountsIn`). */
   mountOf: (path: string) => string = () => "",
+  /** How a file of the branch comes by another one. */
+  brought: Brought = { by: () => false, only: () => false },
 ): DiffCode {
   const byPath = new Map(files.map((f) => [f.path, f]));
   const textOf = (path: string, side: Side): string => {
@@ -89,6 +98,22 @@ export function codeOfDiff(
       return [...own, ...far];
     }),
   );
+  /**
+   * Which modules `path` imports bring one of these files of the edit; null — one of them comes to the page by another way too, or
+   * by none that is told. A module base alone imports is not known, so it may.
+   */
+  const leading = (path: string, files: readonly string[]) => {
+    const modules = new Map<string, Set<string>>();
+    for (const { module, name } of versionsOf(byPath.get(path) as EditedFile).branch?.imports ??
+      []) {
+      const to = modules.get(module) ?? new Set();
+      modules.set(module, to);
+      for (const f of files) if (brought.by(path, name, f)) to.add(f);
+    }
+    const come = new Set([...modules.values()].flatMap((to) => [...to]));
+    if (files.some((f) => !come.has(f) || !brought.only(path, f))) return null;
+    return (module: string) => files.length > 0 && (modules.get(module)?.size ?? 1) > 0;
+  };
   const heldBy = (parts: BranchEdit["parts"]) =>
     handlers.filter((h) =>
       parts.some((p) => {
@@ -102,6 +127,36 @@ export function codeOfDiff(
     classes: (parts) => classesIn(linesAround(parts, files)),
     selectors: (parts) =>
       linesAround(lookIn(parts, files), files).map((l) => l.split("{")[0] ?? ""),
+    beside: (parts, code) => {
+      const f = code.file === null ? undefined : byPath.get(code.file);
+      const { name, by } = code;
+      if (!f || name === undefined || !by) return false;
+      const here = parts.filter((p) => p.file === f.path);
+      const elsewhere = [...new Set(parts.flatMap((p) => (p.file === f.path ? [] : [p.file])))];
+      // A style of the whole page is of every element of it, whoever imports the sheet.
+      if (elsewhere.some((p) => STYLE_FILE.test(p) && !/\.module\.\w+$/.test(p))) return false;
+      // What the server answers by it comes to whoever asks.
+      if (elsewhere.some((p) => endpointsUsing(p).length)) return false;
+      const leads = leading(f.path, elsewhere);
+      if (!leads) return false;
+      const read = versionsOf(f);
+      const said = SIDES.map((side) => {
+        const other = side === "base" ? "branch" : "base";
+        const lines = here.flatMap((p) => {
+          const [now, was] = [spanOf(p, side), spanOf(p, other)];
+          return now.from > now.to ? [] : [{ ...now, was: linesIn(f[other], was.from, was.to) }];
+        });
+        if (f[side] === null) return null;
+        // Of an element the other version alone has the way down is known, not the place in this text.
+        const there = by[other];
+        const way = by[side] === undefined && there ? { via: there.via } : by[side];
+        const drawn = { name, ...(side === code.side ? { line: code.line } : {}) };
+        return way
+          ? (read[side]?.beside(drawn, way, lines, leads) ?? (read[side] ? null : false))
+          : false;
+      });
+      return said.includes(true) && !said.includes(false);
+    },
     line: (file, side, n) => linesAt(file, side)[n - 1] ?? "",
     answers: (parts) => [...new Set(heldBy(parts).map((h) => h.path))],
     requests: (parts) => [...new Set(heldBy(parts).map((h) => `${h.method} ${h.path}`))],
@@ -121,6 +176,9 @@ export function codeOfDiff(
       }),
   };
 }
+
+const spanOf = (p: EditPart, side: Side) =>
+  side === "branch" ? { from: p.start, to: p.end } : { from: p.oldStart, to: p.oldEnd };
 
 const linesIn = (text: string | null, from: number, to: number): string[] =>
   (text ?? "").split("\n").slice(Math.max(from, 1) - 1, Math.max(to, 0));

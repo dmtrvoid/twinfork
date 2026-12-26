@@ -10,9 +10,12 @@
 //   POST   replay/:id/result          the screen's verdict: {results, entries}
 //   GET    replay/:id[?wait=1]        {state: waiting-screen | running | done, results?, entries?}
 // The replay's life is the ReplayHub's; here only HTTP.
+import type { PlayItem } from "../compare/replay.js";
 import { HttpError } from "../http-error.js";
 import { type PairCtx, type Route, readJson, send } from "../router.js";
 import { scenarioDirs } from "./dirs.js";
+import { parseAnchor, parseScenario } from "./format.js";
+import { codeReader } from "./items-wire.js";
 import type { ReplayHub } from "./replay-hub.js";
 import { ResultSchema } from "./replay-hub.js";
 import { ScenarioStore } from "./store.js";
@@ -32,6 +35,67 @@ const decode = (s: string): string => {
     return s;
   }
 };
+
+/** Most items one run may bring. */
+const ITEMS_MAX = 50;
+
+/**
+ * What a CLI run brings to play instead of the pair's files (`twinfork replay --reasons`): each item is checked as a
+ * scenario file is (`parseScenario`), so a screen never gets steps the files could not hold. None — the files.
+ */
+export function playItemsOf(body: unknown): PlayItem[] | undefined {
+  const { items, pieces } = (body ?? {}) as { items?: unknown; pieces?: unknown };
+  if (items === undefined) return undefined;
+  if (!Array.isArray(items) || items.length > ITEMS_MAX)
+    throw new HttpError(400, `items: a list of at most ${ITEMS_MAX} scenarios`);
+  const codeOf = codeReader(pieces);
+  return items.map((raw, i) => {
+    const it = raw as {
+      name?: unknown;
+      start?: unknown;
+      steps?: unknown;
+      beyond?: unknown;
+      looks?: unknown;
+    };
+    if (typeof it?.name !== "string" || !it.name.trim() || it.name.length > 200)
+      throw new HttpError(400, `items[${i}].name: the reason's name, 1–200 characters`);
+    const checked = parseScenario({
+      start: it.start,
+      steps: it.steps,
+      name: "item",
+      source: "agent",
+    });
+    if (!checked.ok) throw new HttpError(400, `items[${i}] «${it.name}»: ${checked.error}`);
+    const looks = looksOf(it.looks, `items[${i}] «${it.name}»`, codeOf);
+    return {
+      name: it.name,
+      start: checked.scenario.start,
+      steps: checked.scenario.steps,
+      source: "agent",
+      ...(it.beyond === true ? { beyond: true as const } : {}),
+      ...(looks ? { looks } : {}),
+    };
+  });
+}
+
+function looksOf(
+  raw: unknown,
+  of: string,
+  codeOf: ReturnType<typeof codeReader>,
+): PlayItem["looks"] {
+  if (raw === undefined) return undefined;
+  if (!Array.isArray(raw) || raw.length > ITEMS_MAX)
+    throw new HttpError(400, `${of}: looks — a list of at most ${ITEMS_MAX} elements`);
+  return raw.map((x: { name?: unknown; look?: unknown; code?: unknown } | null) => {
+    const look = parseAnchor(x?.look);
+    if (typeof x?.name !== "string" || !look.ok)
+      throw new HttpError(400, `${of}: looks — ${look.ok ? "a name is missing" : look.error}`);
+    const code = codeOf(x.code);
+    if (code === null)
+      throw new HttpError(400, `${of}: looks — the lines of «${x.name}» cannot be read`);
+    return { name: x.name, look: look.anchor, ...(code ? { code } : {}) };
+  });
+}
 
 export function scenarioRoutes({ root, hub, broadcast }: ScenarioRoutesDeps): Route<PairCtx>[] {
   const storeOf = (ctx: PairCtx) => new ScenarioStore(scenarioDirs(ctx.pair, root));
@@ -93,8 +157,9 @@ export function scenarioRoutes({ root, hub, broadcast }: ScenarioRoutesDeps): Ro
     {
       method: "POST",
       path: replay,
-      handler: ({ res, pair }) => {
-        const run = hub.create(pair.hash);
+      handler: async ({ req, res, pair }) => {
+        const items = playItemsOf(await readJson(req));
+        const run = hub.create(pair.hash, items);
         broadcast("replay", { hash: pair.hash, id: run.id });
         send(res, 200, run);
       },
@@ -115,10 +180,20 @@ export function scenarioRoutes({ root, hub, broadcast }: ScenarioRoutesDeps): Ro
         send(res, 200, hub.get(pair.hash, id));
       },
     },
+    // The command stopped waiting for a screen: one opened later finds nothing pending.
+    {
+      method: "DELETE",
+      path: `${replay}/:id`,
+      handler: (ctx) => send(ctx.res, 200, { cancelled: hub.cancel(ctx.pair.hash, runOf(ctx)) }),
+    },
     {
       method: "POST",
       path: `${replay}/:id/ack`,
-      handler: (ctx) => send(ctx.res, 200, { accepted: hub.ack(ctx.pair.hash, runOf(ctx)) }),
+      handler: (ctx) => {
+        const accepted = hub.ack(ctx.pair.hash, runOf(ctx));
+        const items = accepted ? hub.items(ctx.pair.hash, runOf(ctx)) : undefined;
+        send(ctx.res, 200, { accepted, ...(items ? { items } : {}) });
+      },
     },
     {
       method: "POST",

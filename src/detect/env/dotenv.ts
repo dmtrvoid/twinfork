@@ -13,35 +13,15 @@ import {
 } from "../../envvars.js";
 import { LOOPBACK_SOURCE } from "../../text/loopback.js";
 import { parsePgUrl } from "../../text/pg-url.js";
-import { topLevelApps } from "../dirs.js";
-import type { Confidence, Detector, Finding, ProjectFiles } from "../types.js";
+import { candidateDirs } from "../dirs.js";
+import type { Confidence, Detector, Finding } from "../types.js";
 
 const EXAMPLE_FILES = [".env.example", ".env.sample", ".env.template", ".env.local.example"];
 /** The real files, highest priority first: the first file that sets a name decides. */
 const ENV_FILES = [...DOTENV_FILES].reverse();
 
-const NAMED_DIRS = ["backend", "frontend", "web", "api", "server", "client"];
-const WILDCARD_PARENTS = ["apps", "packages", "services"];
-
 function join(dir: string, file: string): string {
   return dir === "." ? file : `${dir}/${file}`;
-}
-
-/** Directories to search: root, named app dirs, and one level of apps/*, packages/*, services/*. */
-function candidateDirs(project: ProjectFiles): string[] {
-  const dirs = ["."];
-  for (const name of NAMED_DIRS) {
-    if (project.exists(name)) dirs.push(name);
-  }
-  for (const parent of WILDCARD_PARENTS) {
-    for (const child of project.list(parent)) {
-      dirs.push(`${parent}/${child}`);
-    }
-  }
-  for (const app of topLevelApps(project)) {
-    if (!dirs.includes(app)) dirs.push(app);
-  }
-  return dirs;
 }
 
 interface EnvVar {

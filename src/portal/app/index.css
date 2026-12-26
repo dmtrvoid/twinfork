@@ -84,6 +84,9 @@
   --agent: oklch(0.55 0.136 245);
   --agent-soft: oklch(0.955 0.02 245);
   --agent-ink: oklch(0.44 0.11 245);
+  /* Words in the colour of work that goes on (the mark that turns is --branch) */
+  --branch-soft: oklch(0.945 0.024 290);
+  --branch-ink: oklch(0.44 0.16 290);
 
   /* The window's tinted shell, the panes on it
      (--pane is --background), the sunk level inside a pane — fields, pills, a card's children. */
@@ -160,6 +163,8 @@
   --agent: oklch(0.72 0.13 245);
   --agent-soft: oklch(0.3 0.06 245);
   --agent-ink: oklch(0.87 0.066 245);
+  --branch-soft: oklch(0.3 0.07 290);
+  --branch-ink: oklch(0.87 0.062 290);
 
   --shell: oklch(0.155 0.004 286);
   --sunk: oklch(0.235 0.005 286);
@@ -230,6 +235,8 @@
   --color-side-base-foreground: var(--base-foreground);
   --color-side-branch: var(--branch);
   --color-side-branch-foreground: var(--branch-foreground);
+  --color-side-branch-soft: var(--branch-soft);
+  --color-side-branch-ink: var(--branch-ink);
   --color-kind-changed: var(--kind-changed);
   --color-kind-added: var(--kind-added);
   --color-kind-removed: var(--kind-removed);

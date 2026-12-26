@@ -1,5 +1,6 @@
 // The edits of a branch as its commits have them (edits.ts reads texts; here is who brings them): the diff of the pair's two
 // commits and both texts of every changed file, from git, not from a worktree that may have moved on.
+import { pinnedDiff } from "../git/diff-text.js";
 import { git } from "../git/index.js";
 import { SIDES } from "../types.js";
 import { type BranchEdit, type EditedFile, editsOf, hunksOf } from "./edits.js";
@@ -21,16 +22,8 @@ export async function editsAt(
 ): Promise<{ edits: BranchEdit[]; files: EditedFile[]; unread: string[] } | null> {
   let changes: ReturnType<typeof changed>;
   try {
-    const raw = await git(root, ["diff", "--raw", "-z", "--no-abbrev", "-M", base, branch]);
-    const patch = await git(root, [
-      "diff",
-      "-U0",
-      "--no-color",
-      "--no-ext-diff",
-      "-M",
-      base,
-      branch,
-    ]);
+    const raw = await git(root, pinnedDiff("--raw", "-z", "--no-abbrev", "-M", base, branch));
+    const patch = await git(root, pinnedDiff("-U0", "-M", base, branch));
     changes = changed(raw, patch);
   } catch {
     return null;
@@ -63,7 +56,10 @@ export async function editsAt(
   };
 }
 
-/** A changed path, what stands there in each version (`kindOf`) and the hunks of its patch: git lists both in one order. */
+/**
+ * A changed path, what stands there in each version (`kindOf`) and the hunks of its patch: git lists both in one order.
+ * Both are asked with `pinnedDiff`: a submodule told in words, or a file whose converted texts are alike, is no block.
+ */
 function changed(raw: string, patch: string) {
   const diffs = patch.split(/^diff --git .*\n/m).slice(1);
   return rawChanges(raw).map(({ was, now, status, path, from }) => ({

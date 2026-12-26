@@ -1,8 +1,9 @@
 // The watcher of Claude Code's adapter: a short background task of the agent's session that
-// ends when the person sends comments back. Claude Code wakes an idle session when a background
+// ends when the person sends comments back or merges the branch. Claude Code wakes an idle session when a background
 // task ends, so one click in the portal reaches the agent without the session ever being blocked
 // (the session stays the person's, Twinfork only adds to it). While it
-// waits it leaves a heartbeat file; the portal reads it to say who will pick the comments up.
+// waits it leaves a heartbeat file; the portal reads it to say who will pick the comments up. It leaves with the process of
+// its session: a background task outlives a session that exits, and there is nobody left to wake.
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { readFile, rm, writeFile } from "node:fs/promises";
@@ -11,6 +12,7 @@ import { setTimeout as sleepFor } from "node:timers/promises";
 import { writeAtomic } from "../fs-atomic.js";
 import { alive } from "../lockfile.js";
 import { FEEDBACK_PATH } from "../twinfork-files.js";
+import type { FollowedProcess } from "./session-process.js";
 import type { WakeState } from "./types.js";
 
 const BEAT_MS = 5_000;
@@ -24,7 +26,7 @@ const LIMIT_MS = 6 * 60 * 60 * 1000;
 export const sessionFile = (
   dir: string,
   sessionId: string,
-  kind: "json" | "watch.json" | "told" | "resume.log",
+  kind: "json" | "watch.json" | "told" | "merged" | "resume.log",
 ): string => join(dir, `${sessionId.replace(/[^A-Za-z0-9_-]/g, "_")}.${kind}`);
 
 /** The heartbeat of the watcher of a session. */
@@ -34,7 +36,7 @@ export const watchFile = (dir: string, sessionId: string): string =>
 /** Which comments the session has been told of: a file of its own — the hooks write theirs while the watcher runs. */
 const toldFile = (dir: string, sessionId: string): string => sessionFile(dir, sessionId, "told");
 
-/** Is a watcher of this session waiting right now: a fresh heartbeat of a living process. */
+/** Is a watcher of this session waiting right now: a fresh heartbeat of a living process, its session not known to be gone. */
 export function watching(
   dir: string,
   sessionId: string,
@@ -44,7 +46,8 @@ export function watching(
   try {
     const beat: unknown = JSON.parse(readFileSync(watchFile(dir, sessionId), "utf8"));
     if (typeof beat !== "object" || beat === null) return false;
-    const { pid, at } = beat as { pid?: unknown; at?: unknown };
+    const { pid, at, host } = beat as { pid?: unknown; at?: unknown; host?: unknown };
+    if (typeof host === "number" && !isAlive(host)) return false;
     return (
       typeof pid === "number" && typeof at === "number" && now - at <= FRESH_MS && isAlive(pid)
     );
@@ -87,12 +90,17 @@ export interface WatchOptions {
   pollMs?: number;
   limitMs?: number;
   pid?: number;
+  /** The process of the session: the watcher goes when it does. None — not known, the watcher stays to its limit. */
+  host?: FollowedProcess;
+  /** The words on a merge of the session's branch it has not heard of (claude-code-merged.ts); `early` — it came first. */
+  merged?: (early: boolean) => Promise<string | null>;
 }
 
 /**
  * Wait until `.twinfork/feedback.md` of `root` — the folder the branch is checked out in, whatever folder of it the agent
  * works in — holds comments the session has not been told of, then say what to do: at once when they came before the
- * watcher did. Every beat leaves the heartbeat; it goes when the watcher ends.
+ * watcher did. A merge of the branch ends it the same way; comments go first, the merge stays news. Every beat leaves the heartbeat; it goes when the watcher ends.
+ * Empty — the session is gone, nobody is left to tell: comments and merges there stay untold, the next session hears them.
  */
 export async function waitForFeedback(
   root: string,
@@ -100,7 +108,7 @@ export async function waitForFeedback(
   sessionId: string,
   o: WatchOptions = {},
 ): Promise<string> {
-  const { beatMs = BEAT_MS, pollMs = POLL_MS, limitMs = LIMIT_MS, pid = process.pid } = o;
+  const { beatMs = BEAT_MS, pollMs = POLL_MS, limitMs = LIMIT_MS, pid = process.pid, host } = o;
   const file = watchFile(dir, sessionId);
   await rememberTold(root, dir, sessionId);
   const told = await textOf(toldFile(dir, sessionId));
@@ -109,18 +117,21 @@ export async function waitForFeedback(
   let early = true;
   try {
     for (;;) {
+      if (host && !host.alive()) return "";
       const current = await feedbackNow(root);
       if (current !== "" && current !== told) {
         await rememberTold(root, dir, sessionId, true);
         return early ? cameBefore(root) : cameNow(root);
       }
+      const merged = await o.merged?.(early);
+      if (merged) return merged;
       early = false;
       const now = Date.now();
       if (now >= deadline) {
         return "No comments came in time. Do nothing: this watcher just ended.";
       }
       if (now - beatAt >= beatMs) {
-        await writeFile(file, `${JSON.stringify({ pid, at: now })}\n`);
+        await writeFile(file, `${JSON.stringify({ pid, at: now, host: host?.pid })}\n`);
         beatAt = now;
       }
       await sleepFor(pollMs);

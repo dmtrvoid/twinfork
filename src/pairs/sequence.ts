@@ -23,7 +23,7 @@ export interface StepIO {
   log(line: string): void;
   /** Show what is running next to the step. */
   command(text: string): void;
-  /** The step says what its long wait is about: the step's `note`, and the same line in its journal. */
+  /** A line for the person (what a long wait is about): kept in the step's `notes`, and the same line in its journal. */
   note(line: string): void;
   /** The step's own state changed (its command's group): saved and announced now, not throttled. */
   saved(): void;
@@ -86,7 +86,6 @@ function finish(step: Step, state: "done" | "skipped" | "failed", error?: string
   step.state = state;
   step.finishedAt = Date.now();
   step.error = error;
-  step.note = undefined;
 }
 
 /** A line in the journal of `step`: its log file in `logDir` and its tail. */
@@ -142,7 +141,7 @@ export async function runSequence(opts: {
         opts.onChange(false);
       },
       note(line) {
-        step.note = line;
+        step.notes = [...(step.notes ?? []), line];
         logToStep(step, opts.logDir, line);
         opts.onChange(true);
       },

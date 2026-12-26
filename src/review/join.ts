@@ -11,11 +11,14 @@
 // is read only for an id no item has (thread.ts `liveId`).
 import type { ElementEntry } from "../compare/list.js";
 import { isElement, joinPages, pagesOf } from "../compare/one-change.js";
+import { mergedChanges } from "./changes.js";
 import { fromBranch } from "./checked.js";
+import { isLive, notesFromBranch } from "./notes.js";
 import { partsOf, signatureOf } from "./signature.js";
 import { isEntry } from "./subject.js";
 import { lastAccept, liveId, mergeThreads, partAccepts, verdictOf } from "./thread.js";
 import {
+  type BranchNote,
   type Message,
   REVIEW_VERSION,
   type ReviewFile,
@@ -192,12 +195,35 @@ function mergeRounds(a: Round[], b: Round[]): Round[] {
  * item of its own leads to itself: `lift`). The other copy's items are read by the ids they live on as now.
  */
 /**
- * The comments on the whole branch of both copies, by id; the field only when there are any. A note both
- * have is `mine`, its withdrawal too: the branch's file, which the agent writes, takes nothing back for the person.
+ * The comments of no item of both copies, by id; the field only when there are any. A note both
+ * have is `mine`, its withdrawal too: the branch's file, which the agent writes, takes nothing back for the person. Its
+ * answers are of both: that is where the agent writes them. An accept of its change made in one of them settles it,
+ * unless the other has taken that accept back.
  */
 function mergedNotes(mine: ReviewFile, theirs: ReviewFile): Pick<ReviewFile, "branchNotes"> {
-  const notes = mergeThreads(mine.branchNotes ?? [], theirs.branchNotes ?? []);
-  return notes.length ? { branchNotes: notes as NonNullable<ReviewFile["branchNotes"]> } : {};
+  const notes = mergeThreads(mine.branchNotes ?? [], notesFromBranch(theirs.branchNotes ?? []));
+  const said = new Map(theirs.branchNotes?.map((n) => [n.id, n]));
+  /** `accepted` settled the comment; the copy where it stands (`n`) took that accept back since. */
+  const undoneIn = (copy: ReviewFile, n: BranchNote | undefined, accepted: { at: string }) =>
+    !!n &&
+    isLive(n) &&
+    !!copy.changes?.some((w) => w.key === n.reason && w.type === "unaccept" && w.at > accepted.at);
+  const joined = (n: BranchNote): BranchNote => {
+    const their = said.get(n.id);
+    const answers = mergeThreads(n.answers ?? [], their?.answers ?? []);
+    const { accepted: here, ...open } = n;
+    const there = n.withdrawn ? undefined : their?.accepted;
+    const undone = !!here && undoneIn(theirs, their, here);
+    const accepted = here ? !undone && here : there && !undoneIn(mine, n, there) && there;
+    return {
+      ...open,
+      // Said anew as the accept was undone there (`settleNotes`): from then on it is owed again.
+      ...(undone && their ? { at: their.at, sentIn: undefined } : {}),
+      ...(answers.length ? { answers } : {}),
+      ...(accepted ? { accepted } : {}),
+    };
+  };
+  return notes.length ? { branchNotes: notes.map(joined) } : {};
 }
 
 /**
@@ -213,11 +239,12 @@ function afterStartOver(theirs: ReviewFile, at: string | undefined): ReviewFile 
   const keep = (m: Message): boolean =>
     m.from === "person" ? m.at > at : !gone.has(m.re) && m.at > at;
   const notes = (theirs.branchNotes ?? []).filter(keep);
-  const { branchNotes: _notes, ...rest } = theirs;
+  const { branchNotes: _notes, changes, ...rest } = theirs;
   return {
     ...rest,
     items: theirs.items.map((i) => ({ ...i, thread: i.thread.filter(keep) })),
     ...(notes.length ? { branchNotes: notes } : {}),
+    ...(changes ? { changes: changes.filter((w) => w.at > at) } : {}),
   };
 }
 
@@ -253,6 +280,7 @@ export function mergeReviews(mine: ReviewFile, other: ReviewFile): ReviewFile {
     items,
     ...(mine.conflict ? { conflict: mine.conflict } : {}),
     ...mergedNotes(mine, theirs),
+    ...mergedChanges(mine, theirs),
     // The keeper's own: the branch's file says nothing of this machine's databases.
     ...(mine.filledAt !== undefined ? { filledAt: mine.filledAt } : {}),
     ...(startedOverAt !== undefined ? { startedOverAt } : {}),

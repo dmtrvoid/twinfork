@@ -12,13 +12,12 @@ import { doneInOne } from "../../../../compare/step-cause.js";
 import { describeSubject } from "../../../../review/subject.js";
 import { pathname } from "../../../../text/address.js";
 import { EARLIER } from "../../../../text/review-words.js";
-import { PAUSED_ACCEPT_HINT } from "../../../../text/unavailable-words.js";
 import { otherSide } from "../../../../types.js";
 import { decides } from "../fresh-press";
 import { headline } from "../headline";
 import { ItemTile } from "../ItemTile";
-import { useCanAccept, useCanDecide, useCompare } from "../model";
-import { ActionError, useSayEach } from "../review/ItemActions";
+import { useCanDecide, useCompare } from "../model";
+import { ActionError, useSay, useSayEach } from "../review/ItemActions";
 import { markIn, openIn, type ReviewView, useReviewView } from "../review/state";
 import { ItemFilterContext } from "./item-filter";
 import { RouteNote } from "./RouteNote";
@@ -53,7 +52,7 @@ export function EarlierItem({ entry, place }: { entry: Entry; place: string | nu
   const { actions } = useCompare();
   const view = useReviewView();
   const can = useCanDecide();
-  const accepts = useCanAccept();
+  const { say, busy, error, accepts, held } = useSay();
   const what = whatOf(entry);
   return (
     <div data-earlier-item={entry.uid} className="mt-1.5 rounded-md border px-2 py-1.5">
@@ -78,10 +77,10 @@ export function EarlierItem({ entry, place }: { entry: Entry; place: string | nu
           <Button
             size="22"
             variant="soft"
-            disabled={!accepts}
-            title={accepts ? undefined : PAUSED_ACCEPT_HINT}
+            disabled={busy || !accepts}
+            title={held}
             {...decides(`accept:${entry.uid}`)}
-            onClick={() => actions.say(entry.uid, { type: "accept" })}
+            onClick={() => void say(entry.uid, { type: "accept" })}
           >
             {EARLIER.accept}
           </Button>
@@ -94,6 +93,7 @@ export function EarlierItem({ entry, place }: { entry: Entry; place: string | nu
           {EARLIER.goThere}
         </Button>
       </div>
+      <ActionError error={error} />
       <RouteNote entry={entry} />
     </div>
   );

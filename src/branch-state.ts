@@ -82,6 +82,13 @@ export const draftPath = (root: string, branch: string): string =>
   pathIn(root, "reviews", branchFolder(branch), ".json");
 
 /**
+ * Where the branch's own review file (`.twinfork/state.json`, the agent's) is kept when it does not read and the keeper has to
+ * write over it: beside the draft, never in the agent's folder. `n` — from 1: one file kept before is not written over.
+ */
+export const unreadCopyPath = (root: string, branch: string, n: number): string =>
+  pathIn(root, "reviews", branchFolder(branch), `.branch${n > 1 ? `-${n}` : ""}.json.bad`);
+
+/**
  * The «Decide» journal of a branch's review, next to its draft (src/compare/decide-log.ts):
  * `<root>/.twinfork/state/reviews/<folder>.decide.jsonl`, a line per change of «Decide» with no word of the person's.
  */

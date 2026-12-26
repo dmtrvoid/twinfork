@@ -30,9 +30,9 @@ export const SIGN_IN = {
   ] satisfies Piece[],
   show: "Show how",
   hide: "Hide",
-  /** The example for `.twinfork/config.yml` (README: a test user, a test password — the file is committed). */
+  /** The example for `.twinfork/config.yml` (README: a test user, a test password — the file is plain text). */
   example: (path: string) =>
-    `login:\n  path: ${path}\n  user: tester\n  password: test   # a test password: the file is committed`,
+    `login:\n  path: ${path}\n  user: tester\n  password: test   # a test password: the file is plain text`,
 } as const;
 
 /** The banner's buttons. */
@@ -194,8 +194,11 @@ export const RESTARTING = "versions restarting";
  * («Remove review», «Start review»; the word «pair» is not shown).
  */
 export const REMOVED_TITLE = "Review removed";
-export const REMOVED_BODY =
-  "Both versions stopped; their databases and worktrees are deleted, so the site here is closed. The branch itself and item decisions stay — “Start review” in the branch list starts it again.";
+export const REMOVED_BODY = (restore: string): Piece[] => [
+  "Both versions stopped; their databases and worktrees are deleted, so the site here is closed. The branch itself stays; item decisions are archived. “Start review” in the branch list begins without them — to get them back, run ",
+  { code: restore },
+  " instead.",
+];
 /** The same after «Discard branch» (its title is the dialog's): the branch went too. */
 export const DISCARDED_BODY =
   "Both versions stopped; the branch, the databases and the worktrees are deleted, so the site here is closed. Nothing went into main.";

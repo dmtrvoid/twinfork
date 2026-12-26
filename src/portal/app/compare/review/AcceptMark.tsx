@@ -48,7 +48,7 @@ export function AcceptMark({
   const critical = state.entries.some((e) => e.uid === id && isCriticalTest(e));
   const off = busy || (!accepted && !accepts);
   const press = () => {
-    if (blind && selected) return actions.pointDecision("accept");
+    if (blind && selected) return actions.pointDecision("accept", id);
     if (!acts) return onSelect();
     if (off) return;
     if (accepted) void say(id, { type: "unaccept" });

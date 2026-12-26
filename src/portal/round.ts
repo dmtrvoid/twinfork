@@ -2,7 +2,8 @@
 // changed, the branch tip moved — goes in as events, after git has said what a moved tip changed;
 // the commands come out to the review, the branch map, the scenarios' pages and the replays.
 import type { BranchMaps } from "../branchmap/service.js";
-import { changedPaths, codeChanges } from "../git/index.js";
+import { changedPaths } from "../git/index.js";
+import { newCode } from "../review/commit-work.js";
 import type { Reviews } from "../review/service.js";
 import {
   type Decision,
@@ -11,7 +12,7 @@ import {
   type PortalEvent,
   type RoundMemory,
 } from "../round/round.js";
-import { AGENT_SCENARIOS } from "../twinfork-files.js";
+import { AGENT_REASONS, AGENT_SCENARIOS } from "../twinfork-files.js";
 import type { Pair } from "../types.js";
 import type { ManagerPort } from "./manager-port.js";
 
@@ -37,7 +38,7 @@ export function followRounds(manager: Pick<ManagerPort, "list" | "on">, deps: Ro
     manager.list().flatMap((p): Array<[string, RoundMemory]> => {
       const sha = p.sides?.branch?.sha;
       // A pair on an older commit is not in a round of its commit: its round is the tip's.
-      return sha && !p.older ? [[p.hash, { at: sha, up: sha }]] : [];
+      return sha && !p.older ? [[p.hash, { at: sha, up: sha, agent: p.snapshot?.agent }]] : [];
     }),
   );
   const run = (p: Pair, event: PortalEvent) => {
@@ -53,6 +54,8 @@ export function followRounds(manager: Pick<ManagerPort, "list" | "on">, deps: Ro
         return void deps.reviews.markUp(p).catch(() => {});
       case "absorb":
         return void deps.reviews.absorbAgent(p).catch(() => {});
+      case "reread-reasons":
+        return deps.broadcast("reasons", { hash: p.hash });
       case "reread-scenarios":
         return deps.broadcast("scenarios", { hash: p.hash });
       case "play":
@@ -70,6 +73,7 @@ export function followRounds(manager: Pick<ManagerPort, "list" | "on">, deps: Ro
       sha: p.sides.branch.sha,
       status: p.status,
       older: p.older !== undefined,
+      agent: p.snapshot?.agent,
     });
     // Not the round's business (new code): the databases' new life drops the old clicks' items; a Postgres that was
     // down and is up again drops what the screen found meanwhile.
@@ -87,15 +91,14 @@ export function followRounds(manager: Pick<ManagerPort, "list" | "on">, deps: Ro
   // cannot say is taken as «nothing to play now»: no scenarios, or new code whose round plays them.
   manager.on("tip", (p, { from, to }) => {
     void (async () => {
-      const scenarios = await changedPaths(deps.root, from, to, [AGENT_SCENARIOS]).then(
-        (paths) => paths.length > 0,
-        () => false,
+      const own = await changedPaths(deps.root, from, to, [AGENT_SCENARIOS, AGENT_REASONS]).catch(
+        (): string[] => [],
       );
-      const code = await codeChanges(deps.root, p.sides.branch.sha, to).then(
-        (paths) => paths.length > 0,
-        () => true,
-      );
-      run(p, { type: "tip", from, to, code, scenarios });
+      const reasons = own.includes(AGENT_REASONS);
+      const scenarios = own.some((path) => path !== AGENT_REASONS);
+      // The work of a snapshot, not committed or committed since, is no new code: no round of it comes.
+      const code = await newCode(deps.root, p.sides.branch.sha, to).catch(() => true);
+      run(p, { type: "tip", from, to, code, scenarios, reasons });
     })();
   });
 }

@@ -112,6 +112,29 @@ export function dressMarks(
 }
 
 /**
+ * A branch told as reasons is decided by its open change: the elements of its differences (`uids`) and what carries its number `n`
+ * stand out on both sides, whatever item of the list is chosen — that one keeps the rest of its look. The others are not faded
+ * for it: each is the next one to open.
+ */
+export function markOpen(
+  marks: Record<Side, Mark[]>,
+  n: number,
+  uids: ReadonlySet<string>,
+  entries: readonly Entry[],
+): void {
+  const change: Subject = { kind: "group", members: uids, label: "", lit: null };
+  for (const side of SIDES) {
+    const { strong } = ownNodes(change, side, entries);
+    for (const m of marks[side]) {
+      const own = m.n === n || strong.has(m.i);
+      if (own) m.strong = true;
+      else delete m.strong;
+      if (own) delete m.faint;
+    }
+  }
+}
+
+/**
  * What a side says over its page when the subject has no element there: the elements are in the other version only, or
  * (a group) the group's items are all in other states of the page. null — the subject is on this side, or none, or an item
  * on neither side (the page is not faded for it).

@@ -12,6 +12,8 @@ import type {
   DrawnComponent,
   DrawnElement,
   HotKey,
+  PictureLook,
+  Rect,
 } from "./protocol.js";
 import { isKeeperStep, type Step } from "./steps.js";
 
@@ -47,11 +49,37 @@ export type FrameIntent =
    * The window drawn as a picture for the lens (src/agent/snapshot.ts): the stage shows it where the live frame stood. Only an
    * image's data address is taken — the page's code can say it too, and all it can do is show a picture of its own.
    */
-  | { kind: "snap"; seq: number; url: string | null; w: number; h: number }
+  | {
+      kind: "snap";
+      seq: number;
+      url: string | null;
+      w: number;
+      h: number;
+      look: PictureLook;
+    }
+  /**
+   * The change drawn at this node is asked for (src/agent/pick.ts). As a key: only from the frame with the focus — a click in
+   * a frame gives it — and all it does is select; nothing is decided.
+   */
+  | { kind: "pick"; seq: number; i: number }
+  /**
+   * Where the place of the open change stands in the window: the portal's card is drawn at it. The branch's code can say it too,
+   * and all it can do is move the card about inside its own window — a card that moved takes no press for a while (fresh-press.ts).
+   */
+  | { kind: "stands"; seq: number; i: number; rect: Rect }
   /** What the frame saw and did: the session's to compare (src/compare/session.ts, onAgent). */
   | { kind: "session"; msg: AgentMessage };
 
-type Route = "loaded" | "drawn" | "down" | "hotkey" | "view" | "snap" | "session";
+type Route =
+  | "loaded"
+  | "drawn"
+  | "down"
+  | "hotkey"
+  | "pick"
+  | "view"
+  | "snap"
+  | "stands"
+  | "session";
 
 /** Every message a frame sends, and where it goes. `down` is the proxy's error page's own line. */
 export const FRAME_MESSAGES: Record<AgentMessage["type"] | DownMessage["type"], Route> = {
@@ -73,9 +101,15 @@ export const FRAME_MESSAGES: Record<AgentMessage["type"] | DownMessage["type"], 
   nav: "session",
   scroll: "session",
   hotkey: "hotkey",
+  pick: "pick",
+  stands: "stands",
   // The view's zoom (src/agent/view-keys.ts): the branch's code can zoom the portal's view, nothing more.
   view: "view",
   login: "session",
+  // The branch's code can say it: a run it holds back ends by itself, with the words that the sign-in did not finish.
+  "signs-in": "session",
+  // The branch's code can say it: a run waits for the next document, STEP_REST_MAX_MS at most.
+  leaving: "session",
   tint: "session",
   focused: "session",
   snapped: "snap",
@@ -93,6 +127,14 @@ export const FRAME_MESSAGES: Record<AgentMessage["type"] | DownMessage["type"], 
   "caret-out": "session",
   repeat: "session",
   located: "session",
+  // The branch's code can say both: a box (its numbers checked, showing.ts) only moves the clear part of a window gone out for
+  // two seconds, its words are drawn as text; a press only brings the window back.
+  pointed: "session",
+  "point-over": "session",
+  // The branch's code can say it: the word «shown» on a card is then its own page's lie — as any snapshot it posts can be.
+  sighted: "session",
+  // As `pointed`: its numbers checked, it only moves the version within its own cell.
+  uncovered: "session",
   down: "down",
 };
 
@@ -180,6 +222,17 @@ export interface FrameFocus {
   layerOpen: boolean;
 }
 
+const finite = (n: unknown): n is number => typeof n === "number" && Number.isFinite(n);
+
+/** How the page in a picture is scrolled, as its agent says it; null — not said as it should be. */
+function lookOf(v: unknown): PictureLook | null {
+  const { moved, over, left } = (v ?? {}) as { moved?: unknown; over?: unknown; left?: unknown };
+  if (!finite(moved) || !finite(over)) return null;
+  if (left === null) return { moved, over, left };
+  const { up, down } = (left ?? {}) as { up?: unknown; down?: unknown };
+  return finite(up) && finite(down) ? { moved, over, left: { up, down } } : null;
+}
+
 /**
  * What a frame's message (its envelope already checked) makes the portal do; null — nothing. A
  * key counts only from the frame that holds the portal's focus — in the comment box, on a button of the panel or nowhere,
@@ -222,6 +275,19 @@ export function frameIntent(
       if (to === "point") return { kind: "point", key: key as DecisionKey };
       return { kind: "session", msg: { type: "hotkey", key } };
     }
+    case "pick": {
+      const { seq, i } = data;
+      if (!focus.holdsFocus || focus.layerOpen) return null;
+      if (!Number.isInteger(seq) || !Number.isInteger(i)) return null;
+      return { kind: "pick", seq: seq as number, i: i as number };
+    }
+    case "stands": {
+      const { seq, i } = data;
+      const { x, y, w, h } = (data.rect ?? {}) as Record<string, unknown>;
+      if (!Number.isInteger(seq) || !Number.isInteger(i)) return null;
+      if (!finite(x) || !finite(y) || !finite(w) || !finite(h)) return null;
+      return { kind: route, seq: seq as number, i: i as number, rect: { x, y, w, h } };
+    }
     case "view": {
       // Under an open dialog or menu nothing moves; a key (⌘ + / −, space) only from the frame with the focus, a wheel from
       // the frame under the pointer — which need not hold the focus.
@@ -241,7 +307,8 @@ export function frameIntent(
       if (typeof seq !== "number" || typeof w !== "number" || typeof h !== "number") return null;
       if (url !== null && !(typeof url === "string" && url.startsWith("data:image/jpeg;base64,")))
         return null;
-      return { kind: "snap", seq, url, w, h };
+      const look = lookOf(data.look);
+      return look && { kind: "snap", seq, url, w, h, look };
     }
     default:
       // An answer step is the scenario player's alone (it sets the pair's answer rules through the

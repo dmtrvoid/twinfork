@@ -181,9 +181,10 @@ export interface ProcessRow {
 const LSTART = /\w{3} \w{3} [ \d]\d \d\d:\d\d:\d\d \d{4}/.source;
 const ROW = new RegExp(`^\\s*(\\d+)\\s+(\\d+)\\s+(\\d+)\\s+(\\S+)\\s+(${LSTART})\\s+(.*)$`);
 
-/** Every process of the machine, one `ps`; null — `ps` could not say. */
-export function processTable(): ProcessRow[] | null {
-  const out = inspectSync("ps", ["-A", "-ww", "-o", "pid=,ppid=,pgid=,tty=,lstart=,command="]);
+/** Every process of the machine — or `pid` alone —, one `ps`; null — `ps` could not say, or there is no `pid`. */
+export function processTable(pid?: number): ProcessRow[] | null {
+  const which = pid === undefined ? ["-A"] : ["-p", String(pid)];
+  const out = inspectSync("ps", [...which, "-ww", "-o", "pid=,ppid=,pgid=,tty=,lstart=,command="]);
   if (out === null) return null;
   const rows: ProcessRow[] = [];
   for (const line of out.split("\n")) {

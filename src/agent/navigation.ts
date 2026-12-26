@@ -38,6 +38,19 @@ const isSvelteKit = (): boolean =>
 const isVueRouter = (): boolean =>
   typeof history.state?.current === "string" && typeof history.state.position === "number";
 
+/**
+ * The page is Next.js's: `__NA` — its App Router's mark in the history's state, `__N` — its Pages Router's. Next writes the
+ * tree of the page it stands on into every state pushed, ours too: told to go back to that state, the App Router draws the old
+ * page at the new address, its breadcrumbs moved. The Pages Router hears no state but its own. The address is loaded for real.
+ */
+const isNext = (): boolean =>
+  history.state !== null &&
+  typeof history.state === "object" &&
+  ("__NA" in history.state || "__N" in history.state);
+
+/** The page's router is known to answer a move by history with the old page: the address is loaded for real. */
+const deafToMoves = (): boolean => isSvelteKit() || isNext();
+
 /** A real load of `path`; a fragment-only difference moves the browser inside the document, so it is reloaded after. */
 const loadFor = (path: string): void => {
   const here = new URL(location.href);
@@ -95,7 +108,8 @@ export class Navigation {
   }
 
   /**
-   * SPA navigation with a real load as fallback; `fresh` — always a real load. A router
+   * SPA navigation with a real load as fallback; `fresh` — always a real load, and so is a move of a page that is still
+   * starting (`Page.starting`): it has no state to lose, and its start would be taken for a router's answer. A router
    * that drew the address changed what the comparison sees (`lastChange`); a clock ticking or a transition ending on a
    * server's page (`lastMutation`) is no proof the page went anywhere — it is loaded for real. Until then the old page
    * at the new address tells nothing (`Page.away`). Nothing of the page's own environment is wrapped to tell a router:
@@ -107,7 +121,7 @@ export class Navigation {
       return;
     }
     if (here() === path) return;
-    if (isSvelteKit()) {
+    if (this.page.starting || deafToMoves()) {
       this.load(path);
       return;
     }
@@ -116,9 +130,12 @@ export class Navigation {
     const state = isVueRouter() ? null : {};
     history.pushState(state, "", path);
     dispatchEvent(new PopStateEvent("popstate", { state }));
-    // A router that ignored the synthetic popstate leaves the page alone: load for real.
+    // A router that ignored the synthetic popstate leaves the page alone: load for real. So it is for one that marked itself
+    // only now: a server's page stands quiet, as if drawn, until its code comes, and what changed is that code's start.
     setTimeout(() => {
-      if (this.page.lastChange === before) this.load(path);
+      if (this.page.lastChange !== before && !deafToMoves()) return;
+      this.page.leave();
+      this.load(path);
     }, 500);
   }
 }

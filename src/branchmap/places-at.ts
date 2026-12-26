@@ -13,7 +13,7 @@ import type { PlacesOfEdit, PlacesVersion } from "./edit-places.js";
 import { aloneAmong } from "./edit-ran.js";
 import { screenWordsOf } from "./edit-touches.js";
 import type { BranchEdit, EditedFile } from "./edits.js";
-import { seenEdits } from "./edits-seen.js";
+import { pageFilesOf, seenEdits } from "./edits-seen.js";
 import { type ImportGraph, listSources } from "./graph.js";
 import { type LinkVersion, visitOf } from "./link.js";
 import { MARKUP_FILE } from "./markup.js";
@@ -132,6 +132,7 @@ export function branchPlaces(known: {
   ): Promise<Map<string, Pick<MapFile, "drew" | "elements">>>;
 }): BranchPlaces {
   const { map, where, named, subjects } = known;
+  const pageFiles = pageFilesOf(known.routes, known.appOf);
   const texts = new Map(known.texts.map((f) => [f.path, (f.branch ?? "").split("\n")]));
   const says = new Map<Pick<BranchEdit, "parts">, Set<string>>();
   /** The words an edit's lines put on the screen. */
@@ -202,7 +203,7 @@ export function branchPlaces(known: {
     },
     explain: (entries, app, template) => {
       if (!entries.length) return { shows: [], maybe: [] };
-      const tied = seenEdits(entries, named.edits, named.code, map.files);
+      const tied = seenEdits(entries, named.edits, named.code, map.files, pageFiles);
       const uidOf = (i: number) => map.edits?.[i]?.uid;
       const shows = new Set(
         tied.edits.flatMap((e, i) => (e.shown?.length ? (uidOf(i) ?? []) : [])),

@@ -24,6 +24,10 @@ export const WORD_YIELDS = "@max-[979px]:group-data-crowded/toolbar:hidden";
 export const TOOL_WITH_WORD =
   "@min-[860px]:flex @min-[860px]:w-auto @min-[860px]:items-center @min-[860px]:gap-1.25 @min-[860px]:px-1.75";
 
+/** A button that is off and says why by its `title`: the pointer reaches it, and it does not light up as one that can be pressed. */
+export const OFF_SAYS_WHY =
+  "disabled:pointer-events-auto disabled:hover:bg-transparent disabled:hover:text-muted-foreground";
+
 /**
  * An icon button of the chrome, 22: quiet grey, a hover fill; a toggle that is on is sunk with a
  * hairline. The hint (the tooltip, key in quiet mono) is on hover and focus; the accessible name is `label`.

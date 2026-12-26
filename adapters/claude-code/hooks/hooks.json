@@ -1,6 +1,18 @@
 {
-  "description": "Twinfork: at the start of a session gives the agent the review block (data-testid, scenarios, `reply`) in a repository with .twinfork/config.yml and shows the session on «Branches» until it ends; after the agent's turn tells the model to open the review window (once per new branch commit). --no-install: the hook must not quietly download the twinfork package if the project lacks it, nor slow every Stop with a download; the package must be installed (a devDependency of the project, global, or npm link).",
+  "description": "Twinfork: at the start of a session gives the agent the review block (data-testid, scenarios, `reply`) in a repository with .twinfork/config.yml and shows the session on «Branches» until it ends; at each prompt, in the background and without a word to the model, tells a running Twinfork that a turn began (Stop tells that it ended); after the agent's turn tells the model to open the review window (once per new branch commit). --no-install: the hook must not quietly download the twinfork package if the project lacks it, nor slow every Stop with a download; the package must be installed (a devDependency of the project, global, or npm link).",
   "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "npx --no-install twinfork adapter claude-code prompt",
+            "timeout": 15,
+            "async": true
+          }
+        ]
+      }
+    ],
     "SessionStart": [
       {
         "hooks": [

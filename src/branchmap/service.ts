@@ -53,7 +53,7 @@ import { editSubjects, editsOfEntries, withUids } from "./edit-subject.js";
 import { UNREAD, type Versions } from "./edit-touches.js";
 import type { BranchEdit, EditedFile } from "./edits.js";
 import { editsAt } from "./edits-at.js";
-import { seenEdits } from "./edits-seen.js";
+import { pageFilesOf, seenEdits } from "./edits-seen.js";
 import { exportsTouched } from "./export-uses.js";
 import { fileSubjectOf } from "./file-subject.js";
 import { buildGraph, type ImportGraph, listSources } from "./graph.js";
@@ -1171,7 +1171,13 @@ export class BranchMaps {
     dir: string,
   ): NonNullable<Diff["named"]> {
     if (diff.named) return diff.named;
-    const code = codeOfDiff(files, endpointsUsing, mountOf);
+    const code = codeOfDiff(files, endpointsUsing, mountOf, {
+      by: (path, name, to) => {
+        const from = graph.bindingOf(path, name);
+        return from !== undefined && graph.leadingTo(to).has(from);
+      },
+      only: (path, to) => graph.onlyBy(path, to),
+    });
     const paths = [...graph.nodes.keys()];
     const pages = listSources(dir, ".", (name) => MARKUP_FILE.test(name)).filter(
       (p) => !/(^|\/)(?:vendor|target)\//.test(p),
@@ -1333,7 +1339,9 @@ export class BranchMaps {
         readFile,
         s.pair.sides.branch.dir,
       );
-    const tied = named && seenEdits(there.filter(isEntry), named.edits, named.code, linked.files);
+    const pageFiles = pageFilesOf(branch.routes, (p) => webAppOf(ownerOf(p, services), web));
+    const tied =
+      named && seenEdits(there.filter(isEntry), named.edits, named.code, linked.files, pageFiles);
     // What the walk of its code found no use of changes nothing (edit-places.ts `nowhereOf`): said where Twinfork looked.
     const where = tied && this.whereOf(s, { services, web, webDirs }, diffNow);
     const seen = tied && {

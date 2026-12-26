@@ -15,13 +15,14 @@ import { StateIcon } from "@/components/work";
 import { cn } from "@/lib/utils";
 import { FAILING_TAIL, failingLines, failingTitle } from "../../../text/failing-words.js";
 import { REVIEW_WORD, STATUS_WORD } from "../../../text/shell-words.js";
+import { START_WORDS } from "../../../text/start-words.js";
 import type { Pair } from "../../../types.js";
 import { LimitDialog } from "../branches/LimitDialog";
 import { useStartReview } from "../branches/start";
 import { Link, navigate } from "../router";
 import { AgentMessage } from "./AgentMessage";
 import { ActionError, pairScope } from "./action-errors";
-import { agentMessage } from "./agent-message.js";
+import { agentMessage, setupFailure } from "./agent-message.js";
 import {
   currentStep,
   dur,
@@ -31,8 +32,10 @@ import {
   SIDE_NAMES,
   STEP_NAMES,
   short,
+  startedAt,
+  upIn,
 } from "./format";
-import { ReviewMenu } from "./parts";
+import { Fold, ReviewMenu } from "./parts";
 import { Logs, SideSteps, Sides, useNow, Versions } from "./status-parts";
 import { actOnPair, setAutoFollow, usePairs } from "./store";
 
@@ -57,6 +60,13 @@ function Tag({ danger, children }: { danger?: boolean; children: string }) {
 function Title({ pair: p, elapsed }: { pair: Pair; elapsed: string }) {
   const step = currentStep(p);
   const failed = failedStep(p);
+  if (setupFailure(p)) {
+    return (
+      <h1 className="text-lg font-semibold" data-testid="status-title">
+        {START_WORDS.notStarted}
+      </h1>
+    );
+  }
   const rest =
     p.status === "starting"
       ? [step && STEP_NAMES[step.id].toLowerCase(), elapsed].filter(Boolean).join(" · ")
@@ -119,12 +129,15 @@ function Head({
   pair: p,
   busy,
   quiet,
+  opens,
   onAct,
 }: {
   pair: Pair;
   busy: boolean;
   /** The message for the agent is the way on: «Open review» steps back. */
   quiet: boolean;
+  /** «Open review» is here. */
+  opens: boolean;
   onAct: (what: "stop" | "delete") => void;
 }) {
   // «Start environments» is a start like «Start review»: over the limit it asks first.
@@ -163,12 +176,12 @@ function Head({
           </Button>
         )}
         <ReviewMenu branch={p.branch} disabled={busy} onDelete={() => onAct("delete")} />
-        {p.status === "ready" && (
+        {opens && p.status === "ready" && (
           <Button variant={quiet ? "soft" : "pri"} size="24" asChild>
             <Link href={`/pair/${p.hash}/compare`}>{STATUS_WORD.openReview}</Link>
           </Button>
         )}
-        {p.status === "starting" && (
+        {opens && p.status === "starting" && (
           <Button variant="pri" size="24" disabled>
             {STATUS_WORD.openReview}
           </Button>
@@ -193,7 +206,23 @@ function Plaque({ children, danger }: { children: ReactNode; danger?: boolean })
   );
 }
 
-export function PairStatusBody({ hash }: { hash: string }) {
+/** The steps under the prompt of a project that did not start: there for whoever wants them, shut. */
+function FoldedSteps({ children }: { children: ReactNode }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <Fold
+      label={START_WORDS.stepsAndLogs}
+      open={open}
+      onToggle={() => setOpen(!open)}
+      data-testid="setup-steps"
+    >
+      {children}
+    </Fold>
+  );
+}
+
+/** `inPanel` — under the steps of getting the review ready, which have the button that opens it: none here. */
+export function PairStatusBody({ hash, inPanel = false }: { hash: string; inPanel?: boolean }) {
   const { pairs, loaded } = usePairs();
   const p = pairs.get(hash);
   if (!p) {
@@ -203,10 +232,10 @@ export function PairStatusBody({ hash }: { hash: string }) {
       </div>
     );
   }
-  return <Status pair={p} />;
+  return <Status pair={p} inPanel={inPanel} />;
 }
 
-function Status({ pair: p }: { pair: Pair }) {
+function Status({ pair: p, inPanel }: { pair: Pair; inPanel: boolean }) {
   const [tab, setTab] = useState<Tab>("versions");
   // undefined: not chosen yet, so the failed step is open; "": chosen to show none.
   const [openKey, setOpenKey] = useState<string | undefined>(undefined);
@@ -223,20 +252,16 @@ function Status({ pair: p }: { pair: Pair }) {
     if (done && what === "delete") navigate("/");
   };
 
-  const starts = (["base", "branch"] as const)
-    .map((s) => p.sides[s].steps[0]?.startedAt)
-    .filter((x): x is number => !!x);
-  const ends = (["base", "branch"] as const)
-    .map((s) => p.sides[s].steps.at(-1)?.finishedAt)
-    .filter((x): x is number => !!x);
-  const took =
-    starts.length && ends.length ? ` Up in ${dur(Math.max(...ends) - Math.min(...starts))}.` : "";
-  const elapsed = p.status === "starting" && starts.length ? dur(now - Math.min(...starts)) : "";
+  const start = startedAt(p);
+  const upMs = upIn(p);
+  const took = upMs === null ? "" : ` Up in ${dur(upMs)}.`;
+  const elapsed = p.status === "starting" && start !== null ? dur(now - start) : "";
   const ready = p.status === "ready";
   const failing = { base: p.sides.base.failing, branch: p.sides.branch.failing };
   const failingHead = ready ? failingTitle(failing) : null;
   // An older commit's screen sends nothing: the review takes words for the latest commit only.
   const message = p.older ? null : agentMessage(p, (id) => STEP_NAMES[id]);
+  const setup = message ? setupFailure(p) : null;
 
   const steps = (
     <Sides>
@@ -261,13 +286,22 @@ function Status({ pair: p }: { pair: Pair }) {
       data-state={p.status}
       className="@container flex min-h-0 flex-1 flex-col"
     >
-      <Head pair={p} busy={busy} quiet={message !== null} onAct={act} />
+      <Head pair={p} busy={busy} quiet={message !== null} opens={!inPanel} onAct={act} />
       <div className="min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto flex w-full max-w-185 flex-col gap-3 px-4 py-4">
           <Title pair={p} elapsed={elapsed} />
           <FollowSwitch pair={p} />
           <ActionError scope={pairScope(p.hash)} />
-          {failed && (
+          {setup && message && (
+            <div className="rounded-md bg-sunk px-4 py-3.5 text-ui leading-snug break-words ring-1 ring-danger/30 ring-inset">
+              <b className="font-medium" data-testid="setup-failed">
+                {START_WORDS.title(setup.step.id, setup.step.error)}
+              </b>
+              <p className="mt-1 text-muted-foreground">{START_WORDS.why(setup.both)}</p>
+              <AgentMessage key={message} hash={p.hash} message={message} setup />
+            </div>
+          )}
+          {failed && !setup && (
             <Plaque danger>
               <b className="font-medium">
                 {SIDE_NAMES[failed.side]} · {STEP_NAMES[failed.id]}:
@@ -327,6 +361,8 @@ function Status({ pair: p }: { pair: Pair }) {
                 <Logs pair={p} />
               </TabsContent>
             </Tabs>
+          ) : setup ? (
+            <FoldedSteps>{steps}</FoldedSteps>
           ) : (
             steps
           )}

@@ -7,6 +7,7 @@ import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { writeAtomic } from "../fs-atomic.js";
 import { HttpError } from "../http-error.js";
+import { jsonLine, unreadable } from "../text/form-words.js";
 import { SCENARIO_IN_BRANCH } from "../text/review-words.js";
 import { AGENT_SCENARIOS } from "../twinfork-files.js";
 import type { ScenarioDirs } from "./dirs.js";
@@ -61,11 +62,17 @@ export class ScenarioStore {
   ): { ok: true; scenario: ScenarioFile } | { ok: false; error: string } {
     if (!validName(name))
       return { ok: false, error: `File name “${name}” is not a valid scenario name` };
+    // The file's name alone: no path of the review's own files goes onto the screen.
+    const file = `${name}.json`;
+    let text: string | null = null;
     let json: unknown;
     try {
-      json = JSON.parse(this.text(source, name) ?? "");
+      text = this.text(source, name) ?? "";
+      json = JSON.parse(text);
     } catch (e) {
-      return { ok: false, error: `Not JSON: ${(e as Error).message}` };
+      const error =
+        text === null ? `${file} cannot be read` : unreadable(file, "JSON", jsonLine(text, e));
+      return { ok: false, error };
     }
     const r = parseScenario(json, { name, source });
     // The file name is the name, and the folder is the source: a `name` or `source` field that

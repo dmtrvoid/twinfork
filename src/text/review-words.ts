@@ -73,8 +73,9 @@ export const MARK_PRESS = {
 /** The glyph in front of a verdict in the callout. */
 const GLYPH = { accepted: "✓", remark: "✎", question: "?" } as const;
 
-/** Where the item panel is, seen from the site: beside it, under it, or — folded, on a narrow window — one bar under it. */
-export type PanelPlace = "right" | "below" | "bar";
+/** Where the item panel is, seen from the site: beside it, under it, or — folded, on a narrow window — one bar under it; or the
+ * change's own line under the site, which has the buttons but not the words of what changed. */
+export type PanelPlace = "right" | "below" | "bar" | "line";
 
 /**
  * The callout's last line for an item one decides: the decision is in the panel, the page has no buttons for it. The arrow
@@ -84,6 +85,7 @@ export const DECIDE_IN_PANEL: Record<PanelPlace, string> = {
   right: "Decide in the panel →",
   below: "Decide in the panel ↓",
   bar: "Decide below ↓",
+  line: "Decide below ↓",
 };
 
 /** The callout's word when something of the page (a dialog, a sheet) stands over the selected element. */
@@ -127,6 +129,8 @@ export const DECISION = {
   mergeAnyway: "Merge anyway",
   discardNow: "Discard branch",
   merged: "Merged into main",
+  /** Under it, only when a session of the branch was waiting as the merge was made. */
+  agentTold: "The agent has been told about the merge.",
   discarded: "Branch discarded",
   nothingChanged: "Nothing changed",
   toList: "Back to reviews",
@@ -140,6 +144,25 @@ export const DECISION = {
 } as const;
 
 /**
+ * The project's folder around a merge while main is open nowhere: the merge does not switch it. Before the press, after it,
+ * and the button that takes the folder to main. The branch's name goes between `stays`/`still` and the rest.
+ */
+export const FOLDER = {
+  stays: "Your folder stays on",
+  staysWhere: "Your folder stays where it is.",
+  still: "Your folder is still on",
+  stillWhere: "Your folder is still where it was.",
+  /** The folder is on the reviewed branch: its agent works there. */
+  goOn: ": the agent can go on there.",
+  switch: (main: string) => `Switch folder to ${main}`,
+  switched: (main: string) => `Your folder is on ${main} now.`,
+  notSwitched: (why: string) => `The folder was not switched. ${why}`,
+  /** The command line, after «Merged …»; `quoted` — the path for a shell. */
+  cli: (path: string, branch: string | null, main: string, quoted: string) =>
+    `${path} is still ${branch ? `on ${branch}` : "where it was"}. To go to ${main} there: git -C ${quoted} switch ${main}`,
+} as const;
+
+/**
  * The merge dialog when the
  * merge cannot pass and the review already knows it — a conflict with main, or a review of uncommitted changes. No merge
  * button in it; «Send back to agent» is the main one. The head says «conflict with main» in place of «ready to merge».
@@ -147,10 +170,45 @@ export const DECISION = {
 export const MERGE_BLOCK = {
   conflictTitle: (main: string) => `This merge would conflict with ${main}`,
   conflictBox: (n: number) => `Conflict in ${count(n, "file", "files")} — nothing would change:`,
-  /** The dialog of a review of uncommitted changes — their own reason. */
-  uncommittedTitle: "This merge would not go through",
-  uncommittedBox: "The review looked at uncommitted changes — nothing would be merged.",
-  uncommittedWay: "Commit them in the branch: the review comes up on the commit.",
+} as const;
+
+/**
+ * The merge dialog of a review of work not committed: the agent is asked to commit it, or the person has Twinfork do it.
+ * `rest` — the branch has commits of its own and only these files are left out of them.
+ */
+export const COMMIT_WORK = {
+  title: "One step before the merge: a commit",
+  titleRest: (n: number) =>
+    n === 1 ? "One file is not committed" : `${n} files are not committed`,
+  accepted: "You accepted everything.",
+  text: "This work is not committed yet, and only commits go into main.",
+  textRest: (n: number) =>
+    `The branch has its commits, but ${n === 1 ? "this file is" : "these files are"} not in them, and only commits go into main.`,
+  textLeft: (n: number) =>
+    `The agent committed its work and left ${n === 1 ? "this file" : "these files"} out.`,
+  more: (n: number) => `and ${n} more`,
+  without: (n: number) => `Merge without ${n === 1 ? "it" : "them"}`,
+  withoutHint: (n: number) =>
+    `Merged without ${n === 1 ? "it, the file stays" : "them, the files stay"} in your folder as ${n === 1 ? "it is" : "they are"}.`,
+  ask: "Ask the agent to commit",
+  self: "Commit it myself",
+  noAgent: "No agent is connected to this branch, so Twinfork can make the commit.",
+  selfTitle: (branch: string) => `Commit and merge ${branch}?`,
+  selfTitleOnly: (branch: string) => `Commit the work of ${branch}?`,
+  selfText:
+    "Twinfork commits these files exactly as you saw them. The project's commit hooks do not run.",
+  message: "Commit message",
+  commitAndMerge: "Commit and merge",
+  commit: "Commit",
+  back: "Back",
+  askedTitle: "The agent is asked to commit",
+  asked: "The merge opens here when the commit comes. What you accepted stays accepted.",
+  notMerged: "Committed, but not merged:",
+  /** The keeper's refusals of a commit by Twinfork. */
+  movedOn:
+    "The work changed since this dialog opened — nothing was committed. Close it and look at the review again",
+  notOpen: (branch: string) =>
+    `${branch} is open in no folder any more — there is nothing to commit from`,
 } as const;
 
 /**
@@ -363,6 +421,50 @@ export const COMMENTED_FILES = {
   open: "Open",
 } as const;
 
+/** The count of a branch told as changes, and the words of its boxes in the dialogs. */
+export const TOLD_COUNT = {
+  commented: (n: number) => `${n} commented`,
+  /** Under the list, over the merge: nothing is left to decide. */
+  allAccepted: (n: number) => (n === 1 ? "The change is accepted" : `All ${n} changes accepted`),
+  /** A row's mark, for a screen reader. */
+  unseenMark: "accepted without seeing it",
+  left: (n: number) => `${n} left`,
+  leftHint: "Open the next change to decide on",
+  /** «Send back to agent» there: what goes, by number. */
+  sendComments: (n: number) => `Send ${count(n, "comment", "comments")} to agent`,
+  /** They went: the button opens who takes them. */
+  sentToAgent: "✓ Sent to agent",
+  acceptedBox: "Accepted — the agent leaves them as they are",
+  openBox: "Not decided — you decide on them in the next round",
+  partsTaken: (names: readonly string[]) => `accepted in part: ${names.join(", ")}`,
+  waits: "comment waiting for agent",
+  notDecided: "not decided",
+  more: (n: number) => `${n} more`,
+  mergeTitle: (n: number) => `Merge with ${count(n, "change", "changes")} not accepted?`,
+  mergeComments: "Merge with comments not answered?",
+} as const;
+
+/** The line in the review's head while a turn of the branch's agent runs (review/AgentLine.tsx). */
+export const AGENT_WORK = {
+  /** Its name is not known. */
+  someone: "The agent",
+  /** `sent` — the comments it has of this round, `answered` — of them; none sent — a turn of something else the review gave it. */
+  line: (agent: string, { sent, answered }: { sent: number; answered: number }) =>
+    sent === 0
+      ? `${agent} is working`
+      : sent === 1 && answered === 0
+        ? `${agent} is working on your comment`
+        : `${agent} is working · ${answered} of ${count(sent, "comment", "comments")} done`,
+  chat: (agent: string) => `${agent} is working · asked in its chat`,
+  chatNote: "Nothing was sent from here. A new round comes when it commits.",
+} as const;
+
+/** Twinfork's own list of a branch told as changes: a check under them, it holds the merge only where the person spoke. */
+export const OWN_LIST = {
+  held: (n: number) =>
+    `${n} ${n === 1 ? "item" : "items"} of Twinfork's own list with your comment`,
+} as const;
+
 /**
  * An objection to an Effect of a Root cause (with the button «Object»): the row, the sheet, the callout on the page, the foot.
  */
@@ -464,6 +566,10 @@ export const NOT_LOGGED_IN = {
   noFormTitle: "Auto-login failed",
   noForm: (sides: readonly string[], path: string): string =>
     `${sides.join(" and ")}: no sign-in form at ${path}. Check login.path in .twinfork/config.yml.`,
+  /** The form was sent, and the site still stands on its sign-in page: the rest is the person's. */
+  asksTitle: "Auto-login needs you",
+  asks: (sides: readonly string[]): string =>
+    `${sides.join(" and ")}: the sign-in form was sent, and the site still asks for something — a code, it seems. Finish signing in in ${sides.length > 1 ? "both versions" : "that version"}; the review goes on by itself.`,
   retry: "Retry login",
 } as const;
 
@@ -666,6 +772,26 @@ export const TASK_WORD = {
   card: (n: number, tool: string) => `✎ Task ${n} · ${tool}`,
 } as const;
 
+/** Why the agent's copy of the review in the branch does not read. */
+const UNREADABLE = {
+  "not-json": "is cut off or is not JSON",
+  shape: "is not in the form Twinfork reads",
+} as const;
+
+/**
+ * The agent's copy of the review in the branch (`STATE_PATH`) does not read: a banner over the sites, a line of `status`.
+ * `kept` — the keeper has the person's decisions itself; false — they came in that file alone.
+ */
+export const AGENT_FILE = {
+  title: "The agent's review file cannot be read",
+  text: ({ why, kept }: { why: keyof typeof UNREADABLE; kept: boolean }): string =>
+    `.twinfork/state.json in the branch ${UNREADABLE[why]}: the agent's answers in it are not taken. ${
+      kept ? "Your decisions are kept." : "The decisions it carried could not be read either."
+    } Ask the agent to write the file again.`,
+  status: (why: keyof typeof UNREADABLE): string =>
+    `The agent's review file (.twinfork/state.json) cannot be read, it ${UNREADABLE[why]}: its answers are not taken — ask the agent to write it again`,
+} as const;
+
 /**
  * The keeper could not read the saved review (the draft) and
  * started from the branch's file. The reason, with the name of the copy that was kept, is the
@@ -760,8 +886,9 @@ export const NOT_COMPARED = {
  * Every refusal of a merge says its reason and the next
  * step, the same in the CLI and the portal, and says «nothing changed» only where nothing did. Paths come quoted for a
  * shell from the caller. The codes they go with — `MERGE_REFUSALS`, src/review/types.ts.
+ * `left` — what the refused merge left behind: nothing (`MERGE_REFUSAL`), or the review's commit (`resultCommitted`).
  */
-export const MERGE_REFUSAL = {
+export const mergeRefusals = (left: string) => ({
   merged: (branch: string, main: string) =>
     `${branch} is already fully in ${main}: nothing to merge`,
   /** The words of the review's end card, and its command (`quoted` — the branch for a shell). */
@@ -771,10 +898,10 @@ export const MERGE_REFUSAL = {
     "The branch was not checked yet: the review never came up on its commit — start the review (twinfork review), check it and merge",
   /** A live review: the keeper takes the new commit up by itself. */
   newCommit: (commit: string) =>
-    `New commit ${commit} on the branch after the check — another round is needed. Nothing changed: the review comes up on the new commit by itself; check it and merge`,
+    `New commit ${commit} on the branch after the check — another round is needed. ${left}: the review comes up on the new commit by itself; check it and merge`,
   /** A stopped review: no round comes by itself. */
   stopped: (commit: string) =>
-    `New commit ${commit} on the branch after the check, and the review is stopped — it does not follow the branch. Nothing changed: start the review (“Start environments” on its page, or twinfork review), check the new commit and merge`,
+    `New commit ${commit} on the branch after the check, and the review is stopped — it does not follow the branch. ${left}: start the review (“Start environments” on its page, or twinfork review), check the new commit and merge`,
   /** The review looked at a snapshot; Twinfork does not merge a snapshot. */
   uncommitted:
     "The review looked at uncommitted changes — commit them, the review comes up on the commit",
@@ -786,31 +913,40 @@ export const MERGE_REFUSAL = {
   /** The branch's checkout is in the middle of git's own operation. */
   agentBusy: (path: string, operation: string, branch: string) =>
     `${path} is in the middle of a ${operation} of ${branch}: nothing was written into the branch. Finish it there (git ${operation} --continue) or abort it (git ${operation} --abort), then try again`,
-  noMain: (why: string) => `Main branch not found: ${why}. Nothing changed`,
+  noMain: (why: string) => `Main branch not found: ${why}. ${left}`,
   noLocalMain: (remote: string, local: string) =>
-    `No local ${local} (only ${remote}): nowhere to merge. Nothing changed: create it — git branch ${local} ${remote} — and merge again`,
+    `No local ${local} (only ${remote}): nowhere to merge. ${left}: create it — git branch ${local} ${remote} — and merge again`,
   mainNotOpen: (main: string, root: string) =>
-    `${main} is not checked out anywhere: nowhere to merge. Nothing changed: check it out — git -C ${root} switch ${main} — and merge again`,
+    `${main} is not checked out anywhere: nowhere to merge. ${left}: check it out — git -C ${root} switch ${main} — and merge again`,
   /** An interrupted merge in main (the keeper stopped between the merge and its commit) or the person's own. */
   mainBusy: (dir: string, main: string, operation: string) =>
     `${dir} (branch ${main}) is in the middle of a ${operation}: nothing was merged. Finish it there, or abort it — git -C ${dir} ${operation} --abort — and merge again`,
   mainDirty: (dir: string, main: string, count: number) =>
-    `${dir} (branch ${main}) has uncommitted changes: ${count}. Nothing changed: commit or stash them there and merge again`,
+    `${dir} (branch ${main}) has uncommitted changes: ${count}. ${left}: commit or stash them there and merge again`,
   /**
    * The keeper's own files in the main folder (its drafts, `.twinfork/state/`) at paths the branch commits: the merge would
    * overwrite them. The branch has no business with them.
    */
   keeperInTheWay: (files: string[]) =>
-    `The branch commits Twinfork's own ${files.length === 1 ? "file" : "files"} ${files.join(", ")}, kept in the main folder: the merge would overwrite ${files.length === 1 ? "it" : "them"}. Nothing changed: take ${files.length === 1 ? "it" : "them"} out of the branch (git rm -r --cached) and merge again`,
+    `The branch commits Twinfork's own ${files.length === 1 ? "file" : "files"} ${files.join(", ")}, kept in the main folder: the merge would overwrite ${files.length === 1 ? "it" : "them"}. ${left}: take ${files.length === 1 ? "it" : "them"} out of the branch (git rm -r --cached) and merge again`,
   /** A file main's folder keeps ignored (a `.env`, say) that the branch commits: git would overwrite it without a word. */
   ignoredInTheWay: (files: string[]) =>
-    `${files.join(", ")} in the main folder ${files.length === 1 ? "is" : "are"} ignored by git and the branch commits ${files.length === 1 ? "it" : "them"}: the merge would overwrite ${files.length === 1 ? "it" : "them"}. Nothing changed: move ${files.length === 1 ? "it" : "them"} aside, or take ${files.length === 1 ? "it" : "them"} out of the branch, and merge again`,
+    `${files.join(", ")} in the main folder ${files.length === 1 ? "is" : "are"} ignored by git and the branch commits ${files.length === 1 ? "it" : "them"}: the merge would overwrite ${files.length === 1 ? "it" : "them"}. ${left}: move ${files.length === 1 ? "it" : "them"} aside, or take ${files.length === 1 ? "it" : "them"} out of the branch, and merge again`,
   /** The files go in the list under it (`conflicts`), not in the sentence: the CLI prints them once. */
   conflict: (count: number, main: string) =>
-    `Merge conflicts with ${main} in ${count} ${count === 1 ? "file" : "files"}. Nothing changed: send the branch back to the agent (“Send back to agent” in the review) — it merges ${main} and resolves them`,
-  failed: (why: string) => `Merge failed: ${why}. Nothing changed`,
-  commitFailed: (why: string) => `Could not commit the merge: ${why}. Nothing changed`,
-} as const;
+    `Merge conflicts with ${main} in ${count} ${count === 1 ? "file" : "files"}. ${left}: send the branch back to the agent (“Send back to agent” in the review) — it merges ${main} and resolves them`,
+  failed: (why: string) => `Merge failed: ${why}. ${left}`,
+  commitFailed: (why: string) => `Could not commit the merge: ${why}. ${left}`,
+});
+
+export type MergeRefusalWords = ReturnType<typeof mergeRefusals>;
+
+/** The refusals known before anything is written. */
+export const MERGE_REFUSAL: MergeRefusalWords = mergeRefusals(DECISION.nothingChanged);
+
+/** What a refused merge left once the final review was committed into the branch: main as it was, the branch with the commit. */
+export const resultCommitted = (branch: string, commit: string): string =>
+  `Main did not change; ${branch} got a commit with the review result (${commit.slice(0, 7)})`;
 
 /**
  * What `twinfork status`, its `--line` and the agents' status line say instead of «ready to merge» when a merge would be
@@ -912,9 +1048,17 @@ export const BRANCH_NOTES = {
   question: "question",
   /**
    * What holds the merge when every item is accepted and this round has comments
-   * on the whole branch — the head's count says it in place of «ready to merge».
+   * on the whole branch, or on its changes (`onChanges` of the `n`) — the head's count says it in place of «ready to merge».
    */
-  held: (n: number): string => `${n} ${n === 1 ? "comment" : "comments"} to the branch`,
+  held: (n: number, onChanges = 0): string =>
+    [
+      n > onChanges &&
+        `${n - onChanges} ${n - onChanges === 1 ? "comment" : "comments"} to the branch`,
+      onChanges > 0 &&
+        `${onChanges} ${onChanges === 1 ? "comment on a change" : "comments on changes"}`,
+    ]
+      .filter(Boolean)
+      .join(" · "),
   /** A note taken back. */
   withdraw: "Withdraw",
   withdrawn: "withdrawn",

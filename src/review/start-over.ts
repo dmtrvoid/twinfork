@@ -34,8 +34,10 @@ export const acceptedIn = (review: Pick<ReviewFile, "items">): number =>
   review.items.filter((i) => live(i) && acceptOf(i) !== undefined).length;
 
 /** The review has a word of the person's to take back (an accept, an undone accept, a remark): «Start over» is on. */
-export const hasWords = (review: Pick<ReviewFile, "items" | "branchNotes">): boolean =>
-  review.items.some((i) => live(i) && said(i).length > 0) || (review.branchNotes?.length ?? 0) > 0;
+export const hasWords = (review: Pick<ReviewFile, "items" | "branchNotes" | "changes">): boolean =>
+  review.items.some((i) => live(i) && said(i).length > 0) ||
+  !!review.branchNotes?.length ||
+  !!review.changes?.length;
 
 /** As before any page was opened: a task is linked to nothing on its page, a change of the branch was shown by nothing. */
 function unopened(s: Subject): Subject {
@@ -56,6 +58,7 @@ function unseen({
   looked: _looked,
   unread: _unread,
   lines: _lines,
+  byDefault: _byDefault,
   change: _change,
   ...edit
 }: EditSubject): EditSubject {
@@ -63,10 +66,10 @@ function unseen({
 }
 
 /**
- * The review after «Start over» at `at`: no accept and no remark of the person's, on any item or on the whole branch, and
- * nothing the screen found — the page as it opens finds its changes again, what the person's clicks led to does not come
- * back by itself. The changed files, the tasks (their own words) and the rounds stay. `startedOverAt` is kept so a copy that
- * still has the old words does not bring them back (`mergeReviews`).
+ * The review after «Start over» at `at`: no accept and no remark of the person's — on any item, on a change of the branch, on
+ * the branch whole — and nothing the screen found — the page as it opens finds its changes again, what the person's clicks led
+ * to does not come back by itself. The changed files, the tasks (their own words) and the rounds stay. `startedOverAt` is kept
+ * so a copy that still has the old words does not bring them back (`mergeReviews`).
  */
 export function startedOver(review: ReviewFile, at: string): ReviewFile {
   const items = review.items
@@ -76,7 +79,7 @@ export function startedOver(review: ReviewFile, at: string): ReviewFile {
       subject: unopened(i.subject),
       thread: i.thread.filter((m) => isTaskText(i, m)),
     }));
-  const { branchNotes: _notes, ...rest } = review;
+  const { branchNotes: _notes, changes: _changes, ...rest } = review;
   return { ...rest, items, startedOverAt: at };
 }
 

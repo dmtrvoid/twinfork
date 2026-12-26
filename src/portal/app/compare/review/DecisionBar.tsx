@@ -25,7 +25,8 @@ import { usePairs } from "../../pairs/store";
 import { navigate } from "../../router";
 import { decides } from "../fresh-press";
 import { canDecide, useCompare } from "../model";
-import { useDecision } from "./state";
+import { isOver } from "./end-state";
+import { useCount, useDecision } from "./state";
 import { useUnshownOpen } from "./unshown-view";
 
 /**
@@ -43,7 +44,7 @@ export function useReturnWhy(): string | undefined {
 /**
  * Why «Discard branch…» is off: the
  * branch is checked out — in the main checkout or in a worktree — and git will not delete it (src/review/merge.ts
- * discardBranch). The reason and what frees the branch; null — «Discard branch…» is on. Here, not in review/state.ts:
+ * discardRefusal). The reason and what frees the branch; null — «Discard branch…» is on. Here, not in review/state.ts:
  * it reads the branches' and the pairs' stores, which the node tests of state.ts cannot load.
  */
 function useNoDiscard(): string | null {
@@ -60,13 +61,16 @@ function useNoDiscard(): string | null {
  * The items of the decision, in one order everywhere: Summary · Environment status · Send
  * back to agent · Merge into main… · — · Discard branch…, the reason under it when it is off. `merge` — false where
  * «Merge into main…» is a button beside the menu (the panel's head); `status` — false where the menu around already
- * has «Environment status» (the narrow window's «⋯», whose canvas items have it).
+ * has «Environment status»; `send` — false where the sending is a button (ToldDecision.tsx) (the narrow window's «⋯», whose canvas items have it).
+ * A finished review (`isOver`) has no merge anywhere: git would refuse it, and the end card says what it came to.
  */
 export function DecisionItems({
   merge = true,
+  send = true,
   status = true,
 }: {
   merge?: boolean;
+  send?: boolean;
   status?: boolean;
 }) {
   const { state, actions } = useCompare();
@@ -87,14 +91,16 @@ export function DecisionItems({
           {DECISION.status}
         </DropdownMenuItem>
       )}
-      <DropdownMenuItem
-        disabled={!d?.canReturn}
-        title={returnWhy}
-        onSelect={() => actions.setSheet({ kind: "return" })}
-      >
-        {DECISION.return}
-      </DropdownMenuItem>
-      {merge && (
+      {send && (
+        <DropdownMenuItem
+          disabled={!d?.canReturn}
+          title={returnWhy}
+          onSelect={() => actions.setSheet({ kind: "return" })}
+        >
+          {DECISION.return}
+        </DropdownMenuItem>
+      )}
+      {merge && !isOver(state.pair?.liveness) && (
         <DropdownMenuItem
           disabled={!canDecide(state)}
           onSelect={() => actions.setSheet({ kind: "merge" })}
@@ -129,12 +135,14 @@ export function DecisionItems({
 export function DecisionMenu({
   children,
   merge,
+  send,
   status,
   side,
   align = "end",
 }: {
   children: ReactNode;
   merge?: boolean;
+  send?: boolean;
   status?: boolean;
   side?: "top" | "bottom" | "left" | "right";
   align?: "start" | "center" | "end";
@@ -143,7 +151,7 @@ export function DecisionMenu({
     <DropdownMenu>
       <DropdownMenuTrigger asChild>{children}</DropdownMenuTrigger>
       <DropdownMenuContent align={align} side={side}>
-        <DecisionItems merge={merge} status={status} />
+        <DecisionItems merge={merge} send={send} status={status} />
       </DropdownMenuContent>
     </DropdownMenu>
   );
@@ -151,13 +159,15 @@ export function DecisionMenu({
 
 /**
  * The decision in the panel's head: «⋯» with the rest, then «Merge into main…» — primary and 600 once the branch is
- * ready to merge (`Count.ready`), soft before. `data-ready` says which, for whoever reads the screen.
+ * ready to merge (`Count.ready`), soft before. `data-ready` says which, for whoever reads the screen. Of a branch told as changes
+ * only «⋯»: the merge stands under the count, by the sending (ToldDecision.tsx). Of a finished review only «⋯» too.
  */
 export function DecisionBar({ className }: { className?: string }) {
   const { state, actions } = useCompare();
   const d = useDecision();
   // A hook, so before the early return below (the bar drew before the review came: more hooks than the render before).
   const unshownOpen = useUnshownOpen().files;
+  const { told } = useCount();
   if (!d) return null;
   const main = d.ready;
   // Lines no item shows wait for a look — «Merge into main…» is not the main button
@@ -165,27 +175,29 @@ export function DecisionBar({ className }: { className?: string }) {
   const dim = unshownOpen > 0;
   return (
     <div className={cn("flex shrink-0 items-center gap-1", className)}>
-      <DecisionMenu merge={false}>
+      <DecisionMenu merge={false} send={!told}>
         <Button variant="ghost" size="icon-22" aria-label={DECISION.menu} title={DECISION.menu}>
           <MoreHorizontal />
         </Button>
       </DecisionMenu>
-      <Button
-        // After a merge refused on a conflict «Send back to agent» is the primary one.
-        variant={main ? "pri" : "soft"}
-        size="22"
-        className={cn("shrink-0", main && "font-semibold", dim && "opacity-55")}
-        data-ready={d.ready}
-        data-main={main}
-        data-testid="merge"
-        {...decides("merge")}
-        // A merge takes the latest commit's review — not from an older commit.
-        disabled={!canDecide(state)}
-        title={canDecide(state) ? undefined : READ_ONLY_HINT}
-        onClick={() => actions.setSheet({ kind: "merge" })}
-      >
-        {DECISION.merge}
-      </Button>
+      {!told && !isOver(state.pair?.liveness) && (
+        <Button
+          // After a merge refused on a conflict «Send back to agent» is the primary one.
+          variant={main ? "pri" : "soft"}
+          size="22"
+          className={cn("shrink-0", main && "font-semibold", dim && "opacity-55")}
+          data-ready={d.ready}
+          data-main={main}
+          data-testid="merge"
+          {...decides("merge")}
+          // A merge takes the latest commit's review — not from an older commit.
+          disabled={!canDecide(state)}
+          title={canDecide(state) ? undefined : READ_ONLY_HINT}
+          onClick={() => actions.setSheet({ kind: "merge" })}
+        >
+          {DECISION.merge}
+        </Button>
+      )}
     </div>
   );
 }

@@ -5,7 +5,15 @@
 // back to agent» commit move nothing. When main moved, whether a merge of the branch into it would
 // conflict now — `git merge-tree --write-tree`, no folder touched; git older than 2.38 has none,
 // and the line goes without it (said in the keeper's journal).
-import { codeChanges, commitsBetween, gitAtLeast, isAncestor, localName } from "../git/index.js";
+import {
+  codeChanges,
+  commitsBetween,
+  gitAtLeast,
+  isAncestor,
+  localName,
+  mergeBase,
+} from "../git/index.js";
+import { newCode } from "../review/commit-work.js";
 import { wouldConflict } from "../review/merge.js";
 import { OWN_FILES } from "../twinfork-files.js";
 import { BEHIND_LIST, type Behind } from "../types.js";
@@ -35,15 +43,19 @@ export async function behindOf(
   if (i.tip !== i.at) {
     const { count, commits } = await commitsBetween(i.root, i.tip, [i.at], BEHIND_LIST);
     // One rule with the round and the merge guard: new code is a non-empty diff of the two commits,
-    // so an edit and its revert are not «behind». The count stays the commits that touched code.
-    if (count && (await codeChanges(i.root, i.at, i.tip)).length) {
+    // so an edit and its revert are not «behind», nor is the reviewed work itself, committed since. The count stays the commits that touched code.
+    if (count && (await newCode(i.root, i.at, i.tip))) {
       behind.branch = { tip: i.tip, count, commits };
     }
   }
   if (i.mainAt && i.mainTip !== i.mainAt) {
     // What the branch tip has (it took main in) is not behind.
     const range = await commitsBetween(i.root, i.mainTip, [i.mainAt, i.tip], BEHIND_LIST);
-    if (range.count && (await codeChanges(i.root, i.mainAt, i.mainTip)).length) {
+    if (
+      range.count &&
+      (await codeChanges(i.root, i.mainAt, i.mainTip)).length &&
+      (await lacks(i))
+    ) {
       behind.main = { name: localName(i.main), tip: i.mainTip, ...range };
       const conflicts = await conflictsOf(i, journal);
       if (conflicts) behind.main.conflicts = conflicts;
@@ -57,6 +69,13 @@ export async function behindOf(
   if (files?.length) behind.conflict = { main: localName(i.main), files };
   return behind.branch || behind.main || behind.conflict ? behind : undefined;
 }
+
+/**
+ * Main has code the tip does not: a merge of this very branch is a commit of main that brings the branch nothing — the agent
+ * that goes on in it after the merge is not asked to update.
+ */
+const lacks = async ({ root, mainTip, tip }: BehindInput): Promise<boolean> =>
+  (await codeChanges(root, await mergeBase(root, mainTip, tip), mainTip)).length > 0;
 
 async function conflictsOf(
   i: BehindInput,

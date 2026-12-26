@@ -1,7 +1,7 @@
 {
   "name": "twinfork",
   "displayName": "Twinfork",
-  "version": "0.1.0-beta.4",
+  "version": "0.1.0-beta.5",
   "description": "Compare an AI agent's branch with main as two running apps, side by side or overlaid: the review window after a turn, element-level differences of the UI and the backend, /twinfork-feedback for comments, merge or discard. The plugin has no logic of its own — everything is in `npx twinfork`.",
   "author": {
     "name": "Dmitrii Agapov"

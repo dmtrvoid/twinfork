@@ -3,7 +3,7 @@
 // reads the folder (`workOf`) and carries out what this says.
 import type { FolderWork } from "../git/snapshot.js";
 import { QUIET_S } from "../text/shell-words.js";
-import type { Pair, Uncommitted } from "../types.js";
+import type { BrokenWork, Pair, Uncommitted } from "../types.js";
 
 /** How often the keeper looks at the folders of running reviews: one `git status` per review. */
 export const FOLDER_LOOK_MS = 5_000;
@@ -20,12 +20,16 @@ export interface FolderMemo {
   newest?: number;
   /** The work whose «Always show latest» snapshot failed: tried again once the work changes. */
   failed?: string;
+  /** The work last checked (`brokenWork`), and what is broken in it. */
+  checked?: { sig: string; broken?: BrokenWork };
 }
 
 export interface FolderLook {
   memo?: FolderMemo;
   uncommitted?: Uncommitted;
-  /** «Always show latest» and the edits are quiet: take the snapshot now. */
+  /** The edits are quiet and their code was not looked at yet: is it whole? Then this is asked again. */
+  check?: true;
+  /** «Always show latest», the edits are quiet and whole: take the snapshot now. */
   take: boolean;
 }
 
@@ -53,13 +57,27 @@ export function lookAtFolder(
     at,
     ...(work.newest === undefined ? {} : { newest: work.newest }),
     ...(memo?.failed === work.sig ? { failed: work.sig } : {}),
+    // Kept while the edits go on: the word about the work changes when it is checked again, not at every save.
+    ...(memo?.checked ? { checked: memo.checked } : {}),
   };
-  // The review is that very snapshot: nothing newer.
-  const shown = pair.snapshot?.tip === work.tip && pair.snapshot.sig === work.sig;
-  if (shown) return { memo: next, take: false };
+  // The review is that very snapshot: nothing newer. A commit of only `.twinfork/` under it changes no work.
+  const shown = pair.snapshot?.sig === work.sig;
+  if (shown) {
+    delete next.checked;
+    return { memo: next, take: false };
+  }
+  const quiet = now - at >= QUIET_MS;
+  const checked = next.checked?.sig === work.sig;
+  const broken = next.checked?.broken;
   return {
     memo: next,
-    uncommitted: { files: work.files.slice(0, FILES_LISTED), count: work.files.length, at },
-    take: pair.followEdits === true && now - at >= QUIET_MS && next.failed !== work.sig,
+    uncommitted: {
+      files: work.files.slice(0, FILES_LISTED),
+      count: work.files.length,
+      at,
+      ...(broken ? { broken } : {}),
+    },
+    ...(quiet && !checked ? { check: true as const } : {}),
+    take: pair.followEdits === true && quiet && checked && !broken && next.failed !== work.sig,
   };
 }

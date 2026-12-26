@@ -2,15 +2,25 @@
 // its own Postgres, migrations, seed, services, and the HTTP check that they answer.
 import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative } from "node:path";
+import { parseNameStatus } from "../basetests/select.js";
 import type { Config, ServiceConfig } from "../config/schema.js";
+import { dropCopy, offerCopy, takeCopy } from "../db/cluster-copy.js";
 import { savePoint } from "../db/points.js";
 import { pg } from "../db/postgres.js";
 import type { PgInstance } from "../db/types.js";
 import { type DatabaseStep, otherDatabases, otherDatabaseWords } from "../detect/other-db.js";
 import { fsProject } from "../detect/types.js";
-import { buildEnv, databaseService, dotenvsOutside, type SideRuntime } from "../env.js";
+import {
+  buildEnv,
+  databaseService,
+  dotenvsOutside,
+  foldersOf,
+  type SideRuntime,
+  uncommittedDotenvs,
+} from "../env.js";
 import { fileEventsSettled } from "../fs-settled.js";
-import { addWorktree, git, OWN_LOCK, orphanedWorktree } from "../git/index.js";
+import { addWorktree, fileAt, git, OWN_LOCK, orphanedWorktree } from "../git/index.js";
+import { portFree } from "../ports.js";
 import {
   groupAlive,
   groupOwner,
@@ -26,6 +36,7 @@ import { pagesFolder, serviceCommand, serviceLabel } from "../static-site/index.
 import { HELD_PORT_WORDS, heldPortOf } from "../text/held-port-words.js";
 import { causeAndNext, causeNext, LIFE_WORDS, signalOf } from "../text/life-words.js";
 import { AFTER_SEEDS, journalAuto, journalAutoFailed } from "../text/points-words.js";
+import { SAME_DATA_WORDS } from "../text/same-data-words.js";
 import {
   clusterName,
   type Pair,
@@ -36,8 +47,11 @@ import {
   type StepId,
   versionPorts,
 } from "../types.js";
-import { answersHtml, pageMark, pageStatus, webMismatch } from "../web-service.js";
+import { firstPage, pageMark, pageStatus, webMismatch } from "../web-service.js";
+import { bringUserFiles, userStamp } from "./login-user.js";
+import { pnpmFolder, withPnpm } from "./pnpm.js";
 import { notePoint } from "./points.js";
+import { ownData } from "./same-data.js";
 import type { StepExecutor, StepIO } from "./sequence.js";
 
 const HEALTH_TIMEOUT_MS = 180_000;
@@ -82,6 +96,7 @@ export const serviceLog = (logDir: string, name: string) => join(logDir, `servic
 export function runtime(pair: Pair, side: Side, config: Config): SideRuntime {
   const st = pair.sides[side];
   return {
+    dir: st.dir,
     ports: st.ports,
     proxyPorts: st.proxyPorts,
     // Before the services start no probe can tell which serve pages; their folder can.
@@ -168,6 +183,9 @@ const stepOf = (pair: Pair, side: Side, id: StepId): Step | undefined =>
 /** The `health` wait of a service ends here: the service was started again (after the other version), its wait begins anew. */
 class StartedAgain extends Error {}
 
+/** `waitHttp` gave up: the `health` step adds to it what it knows of the service. */
+class NotReady extends Error {}
+
 /** Versions waiting for their turn to start again after a port of the project's own (`hash:side`). */
 const waiting = new Set<string>();
 const IN_TURN_POLL_MS = 250;
@@ -194,19 +212,43 @@ async function inTurn(pair: Pair, side: Side, signal: AbortSignal): Promise<void
   }
 }
 
+/** The branch of the pair fills its own database, base makes no copy for it: known to both sides once the branch asked. */
+const fillsItsOwn = new WeakSet<Pair>();
+
+/** Resolves once base's database is filled, by this run or an earlier one; a failed base is waited for until it is mended. */
+async function baseFilled(pair: Pair, signal: AbortSignal): Promise<void> {
+  const filled = () => ["done", "skipped"].includes(stepOf(pair, "base", "seed")?.state ?? "");
+  while (!signal.aborted && !filled()) await new Promise((r) => setTimeout(r, IN_TURN_POLL_MS));
+}
+
 export function versionSteps(ctx: VersionContext): StepExecutor {
   const { mainRoot, pair, side, config } = ctx;
   const st = pair.sides[side];
   // what the environment did to the project's own values goes to the journal of the step; the
   // runtime is read when the command runs: the worktree step makes the folders it looks into
-  const env = (io: StepIO, service?: string) =>
-    buildEnv(mainRoot, config, runtime(pair, side, config), service, (line) => io.log(line));
+  const env = (io: StepIO, service?: string) => {
+    const built = buildEnv(mainRoot, config, runtime(pair, side, config), service, (line) =>
+      io.log(line),
+    );
+    return withPnpm(built, pnpm);
+  };
+  /** The folder of the pnpm the project asks for, when the machine's own will not do (`pnpm.ts`). */
+  let pnpm: string | undefined;
+  let pnpmAsked = false;
+  /** Asked once a run, before its first command: by then the version's folder says what it wants. */
+  const askPnpm = async (io: StepIO) => {
+    if (pnpmAsked) return;
+    pnpmAsked = true;
+    // What the environment changes is told by the command's own: said here too, it would stand in the journal twice.
+    const quiet = env({ ...io, log: () => {} });
+    pnpm = await pnpmFolder(st.dir, quiet, io.signal, (line) => io.log(line));
+  };
   // install, migrate and seed run in the environment of the service that owns the database
-  const dbService = databaseService(mainRoot, config);
+  const dbService = () => databaseService(mainRoot, config, st.dir);
   /** The version has no folder for the service (the branch added it, or removed it). */
   const missing = (svc: { cwd: string }) => !existsSync(join(st.dir, svc.cwd));
-  /** The `database` step of this run made the cluster: its data is fresh. */
-  let created = false;
+  /** The database this run made is a copy of base's, its data with it. */
+  let copied = false;
   /**
    * The point «after seeds» — the database as migrations and the seed left it, before any
    * service touched it. A copy that fails is said in the journal; the version still comes up. The
@@ -251,11 +293,12 @@ export function versionSteps(ctx: VersionContext): StepExecutor {
 
   const shell = async (command: string, step: Step, io: StepIO) => {
     io.command(command);
+    await askPnpm(io);
     for (let attempt = 1; ; attempt++) {
       const tail: string[] = [];
       const r = await runCommand(command, {
         cwd: st.dir,
-        env: env(io, dbService),
+        env: env(io, dbService()),
         signal: io.signal,
         onLine: (l) => {
           tail.push(l);
@@ -306,11 +349,74 @@ export function versionSteps(ctx: VersionContext): StepExecutor {
     io.log(`the folder is a worktree of a repository that is gone: made again (${st.dir})`);
     // A failed removal is the step's failure: the worktree and the rest are not touched behind a database that stays.
     await pg.remove(st.dbDir, () => {});
+    dropCopy(st.dbDir);
     rmSync(st.dir, { recursive: true, force: true });
     for (const f of existsSync(st.logs) ? readdirSync(st.logs) : []) {
       if (f !== "worktree.log") rmSync(join(st.logs, f), { force: true });
     }
     st.seeded = false;
+  };
+
+  /** Why the branch does not start from a copy of base's database; undefined — it does. */
+  const whyOwn = async (): Promise<string | undefined> => {
+    const base = pair.sides.base.sha;
+    const args = ["diff", "--name-status", "-z", "--no-renames", "--diff-filter=AMD", base, st.sha];
+    return ownData({
+      dir: st.dir,
+      config,
+      changed: parseNameStatus(await git(mainRoot, args)),
+      onBase: (path) => fileAt(mainRoot, base, path),
+    });
+  };
+
+  /** The branch's new database as a copy of base's, base's own filled first; false — it is to be made here. */
+  const fromBase = async (dataDir: string, io: StepIO): Promise<boolean> => {
+    const from = pair.sides.base.dbDir;
+    const why = await whyOwn();
+    if (why) {
+      fillsItsOwn.add(pair);
+      dropCopy(from);
+      io.log(SAME_DATA_WORDS.own(why));
+      return false;
+    }
+    fillsItsOwn.delete(pair);
+    if (stepOf(pair, "base", "seed")?.state !== "done") io.note(SAME_DATA_WORDS.waiting);
+    await baseFilled(pair, io.signal);
+    if (io.signal.aborted) return false;
+    const taken = takeCopy(from, dataDir);
+    io.log(taken ? SAME_DATA_WORDS.taken : SAME_DATA_WORDS.noCopy);
+    return taken;
+  };
+
+  /** Base's database, just filled and with no service on it yet, copied for a branch that has none. */
+  const offerToBranch = async (databaseUrl: string, io: StepIO) => {
+    if (fillsItsOwn.has(pair) || (await pg.status(pair.sides.branch.dbDir)) !== "absent") return;
+    const t0 = Date.now();
+    try {
+      await offerCopy(pgInstance(pair, side, databaseUrl), io.log, io.signal);
+      io.log(SAME_DATA_WORDS.offered(Date.now() - t0));
+    } catch (e) {
+      // The copy is a help, base's own server is not: one that did not come up again fails the step.
+      if ((await pg.status(st.dbDir)) !== "running") throw e;
+      io.log(SAME_DATA_WORDS.offerFailed((e as Error).message));
+    }
+  };
+
+  /** A cluster of this version's own, empty, on its port. */
+  const makeDatabase = async (databaseUrl: string, io: StepIO) => {
+    const inst = pgInstance(pair, side, databaseUrl);
+    await pg.init(inst, io.log, io.signal);
+    await pg.start(inst, io.log, io.signal);
+  };
+
+  /** The review's own user (`login.create`), in the version's database that is being filled. */
+  const makeUser = async (step: Step, io: StepIO) => {
+    const create = config.login?.create;
+    if (!create) return;
+    refuseOtherDatabase("seed");
+    for (const f of bringUserFiles(mainRoot, st.dir, create))
+      io.log(`${f} brought to this version`);
+    await shell(create, step, io);
   };
 
   return async (step, io) => {
@@ -346,11 +452,23 @@ export function versionSteps(ctx: VersionContext): StepExecutor {
         return "done";
       case "database": {
         if (!config.database) return "skipped";
-        const inst = pgInstance(pair, side, config.database.url);
+        const { url } = config.database;
+        const inst = pgInstance(pair, side, url);
         io.command(`postgres 17 on :${st.dbPort} (${inst.clusterName})`);
-        created = (await pg.status(inst.dataDir)) === "absent";
-        await pg.init(inst, io.log, io.signal);
-        await pg.start(inst, io.log, io.signal);
+        // A database this run makes is empty, whatever the state says (the pair's folder deleted).
+        if ((await pg.status(inst.dataDir)) === "absent") {
+          st.seeded = false;
+          delete st.loginUser;
+          dropCopy(inst.dataDir);
+          copied = side === "branch" && (await fromBase(inst.dataDir, io));
+          if (io.signal.aborted) return "done";
+          st.filling = true;
+          if (copied) {
+            st.seeded = pair.sides.base.seeded;
+            st.loginUser = pair.sides.base.loginUser;
+          }
+        }
+        await makeDatabase(url, io);
         // Up again after the keeper found it down: what was found meanwhile leaves the review.
         if (st.dbDown && st.dbDown.until === undefined) {
           st.dbDown = { ...st.dbDown, until: Date.now() };
@@ -361,29 +479,48 @@ export function versionSteps(ctx: VersionContext): StepExecutor {
       case "migrate":
         if (!config.migrate) return "skipped";
         refuseOtherDatabase("migrate");
-        await shell(config.migrate, step, io);
+        try {
+          await shell(config.migrate, step, io);
+        } catch (e) {
+          if (!copied || !config.database) throw e;
+          // A new column with no default, an order the tool refuses: on an empty database the same migrations may pass.
+          io.log(SAME_DATA_WORDS.migrateFailed((e as Error).message));
+          copied = false;
+          st.seeded = false;
+          delete st.loginUser;
+          await pg.remove(st.dbDir, io.log);
+          await makeDatabase(config.database.url, io);
+          await shell(config.migrate, step, io);
+        }
         return "done";
-      case "seed":
-        if (!config.seed) {
-          // Nothing to seed: a database made by this run is as fresh as a seeded one.
-          if (created) await afterSeeds(io);
-          return "skipped";
-        }
-        refuseOtherDatabase("seed");
-        // A database this run made is empty, whatever the state says (the pair's folder deleted).
-        if (st.seeded && !created && !ctx.explicit) {
-          io.log("database kept from the previous run: seed skipped");
-          return "skipped";
-        }
-        await shell(config.seed, step, io);
-        // A seed cut short by Stop left half a database: the next start must seed again.
-        if (!io.signal.aborted && step.exitCode === 0) {
+      case "seed": {
+        if (config.seed) refuseOtherDatabase("seed");
+        const ran = !!config.seed && !copied && (!st.seeded || ctx.explicit);
+        if (config.seed && ran) {
+          await shell(config.seed, step, io);
+          // A seed cut short by Stop left half a database: the next start must seed again.
+          if (io.signal.aborted) return "done";
           st.seeded = true;
-          await afterSeeds(io);
+        } else if (copied) {
+          io.command(SAME_DATA_WORDS.seedCopied);
+          io.log(SAME_DATA_WORDS.seedCopied);
+        } else if (config.seed) {
+          io.log("database kept from the previous run: seed skipped");
         }
-        return "done";
+        if (!config.database || (!ran && !st.filling)) return ran ? "done" : "skipped";
+        if (!copied) {
+          await makeUser(step, io);
+          if (io.signal.aborted) return "done";
+          st.loginUser = userStamp(mainRoot, config);
+        }
+        await afterSeeds(io);
+        if (side === "base") await offerToBranch(config.database.url, io);
+        if (!io.signal.aborted) delete st.filling;
+        return ran || copied || config.login?.create ? "done" : "skipped";
+      }
       case "start": {
         await stopServices(pair, side);
+        await askPnpm(io);
         // What install, migrate and seed wrote must not reach the services' watchers as edits (src/fs-settled.ts).
         const settled = await fileEventsSettled(dirname(st.dir), { signal: io.signal });
         if (settled.kind !== "not-needed" && settled.ms >= SETTLE_NOTE_MS)
@@ -405,11 +542,20 @@ export function versionSteps(ctx: VersionContext): StepExecutor {
         }
         io.command(lines.join("; "));
         for (const l of lines) io.log(l);
-        const folders = [".", ...Object.values(config.services).map((s) => s.cwd)];
-        for (const f of dotenvsOutside(mainRoot, st.dir, folders)) {
+        for (const f of dotenvsOutside(mainRoot, st.dir, foldersOf(config))) {
           io.log(
             `${f} is in the project, not in this version's folder: its variables are passed through the environment; a service that reads the file itself will not find it`,
           );
+        }
+        // The main checkout is one for both versions, and every start of a pair starts base: said once.
+        if (side === "base") {
+          const commits = Object.values(pair.sides).map((s) => s.sha);
+          for (const { path, own } of uncommittedDotenvs(mainRoot, foldersOf(config), commits)) {
+            const instead = own ? `, or put your own values in ${own}` : "";
+            io.note(
+              `${path} has changes that are not committed: the versions do not get them — commit them${instead}`,
+            );
+          }
         }
         // Nothing to run in this version: not a failure, nothing happened.
         return st.absent.length === Object.keys(config.services).length ? "skipped" : "done";
@@ -418,6 +564,8 @@ export function versionSteps(ctx: VersionContext): StepExecutor {
         // What «/» answered on this start: an earlier start's answer says nothing of this one.
         const heard: Record<string, boolean> = {};
         st.html = heard;
+        const signIn: Record<string, string> = {};
+        st.signIn = signIn;
         const failing: NonNullable<SideState["failing"]> = {};
         st.failing = failing;
         await Promise.all(
@@ -426,6 +574,15 @@ export function versionSteps(ctx: VersionContext): StepExecutor {
             const url = `http://localhost:${st.ports[name]}${svc.health}`;
             io.log(`waiting for ${name}: GET ${url}`);
             let stillThere = serviceWatch(st, name);
+            /**
+             * The end of the service's log: its last lines go to the journal. A cause is looked for in more than the
+             * part shown — several parallel scripts push it up the log.
+             */
+            const logTail = () => {
+              const tail = tailFile(serviceLog(ctx.logDir, name), CAUSE_LINES);
+              for (const l of tail.slice(-SHOWN_LINES)) io.log(`[${name}] ${l}`);
+              return tail;
+            };
             /** The service started again after the other version (N1): a second taken port is said, not retried. */
             let again = false;
             const wait = () =>
@@ -433,9 +590,7 @@ export function versionSteps(ctx: VersionContext): StepExecutor {
                 url,
                 async () => {
                   if (await stillThere()) return;
-                  // The cause is looked for in more than the part shown: several parallel scripts push it up the log.
-                  const tail = tailFile(serviceLog(ctx.logDir, name), CAUSE_LINES);
-                  for (const l of tail.slice(-SHOWN_LINES)) io.log(`[${name}] ${l}`);
+                  const tail = logTail();
                   // A port of the project's own that another process holds: the version starts again after the other
                   // one, once; the second time the step says who keeps it.
                   const held = heldPortOf(tail, ourPorts(pair));
@@ -447,6 +602,7 @@ export function versionSteps(ctx: VersionContext): StepExecutor {
                       await inTurn(pair, side, io.signal);
                       if (io.signal.aborted) return;
                       io.note(HELD_PORT_WORDS.again(name, other));
+                      await askPnpm(io);
                       launch(name, svc, io);
                       stillThere = serviceWatch(st, name);
                       // the wait begins anew: the time spent on the other version is not this start's
@@ -494,12 +650,30 @@ export function versionSteps(ctx: VersionContext): StepExecutor {
                   },
                 },
               );
+            /** What the step knows of a service that never got ready; its log's end goes to the journal. */
+            const timedOut = async () => {
+              const tail = logTail();
+              const port = st.ports[name] as number;
+              return LIFE_WORDS.healthTimedOut({
+                name,
+                port,
+                portEnv: svc.portEnv,
+                path: svc.health,
+                alive: await serviceAlive(st, name),
+                listening: !(await portFree(port)),
+                cause: errorCause(tail),
+                command: serviceCommand(svc),
+                cwd: join(st.dir, svc.cwd),
+                log: serviceLog(ctx.logDir, name),
+              });
+            };
             let status: number | undefined;
             for (;;) {
               try {
                 status = await wait();
                 break;
               } catch (e) {
+                if (e instanceof NotReady) throw new Error(`${e.message}. ${await timedOut()}`);
                 if (!(e instanceof StartedAgain)) throw e;
               }
             }
@@ -514,8 +688,10 @@ export function versionSteps(ctx: VersionContext): StepExecutor {
             // The environment sent its URLs by the folder; the screen frames it by «/» — and the
             // keeper's proxies take this answer (ProxyRegistry), not asking «/» a second time.
             const port = st.ports[name];
-            const html = port === undefined ? null : await answersHtml(port);
+            const page = port === undefined ? null : await firstPage(port);
+            const html = page?.html ?? null;
             if (html !== null) heard[name] = html;
+            if (page?.signIn !== undefined) signIn[name] = page.signIn;
             const mark = pageMark(join(st.dir, pagesFolder(svc)));
             const odd = webMismatch(name, mark, html);
             if (odd) io.log(odd);
@@ -555,13 +731,35 @@ const ERROR_STATEMENT =
   /\bERR_[A-Z0-9_]+\b|\bCannot find (?:module|package)\b|\b[A-Za-z]*Error:|\bMODULE_NOT_FOUND\b/;
 /** What surrounds a cause without being one: stack frames, a script's «Failed», the lifecycle's echo, the source excerpt. */
 const NOT_A_CAUSE =
-  /^at\s|^\^+$|^[{}\]]+,?$|ELIFECYCLE|^Node\.js v|^Require stack:|^- \/|: Failed$|^Failed$|\bnew \w*Error\(|^An error occurred while/;
+  /^at\s|^\^+$|^[{}\]]+,?$|ELIFECYCLE|^Node\.js v|^Require stack:|^- \/|: Failed$|^Failed$|\bnew \w*Error\(|^throw new \w+\(|^An error occurred while/;
 /** A bare code: the words that explain it are on the next lines. */
 const BARE_CODE = /^(?:Error:\s*)?ERR_[A-Z0-9_]+$/;
+/** A line pnpm 12 broke to the terminal's width: «│ » under the «× » of its message. */
+const WRAPPED = /^│\s*/;
 /** pnpm's prefix of a script's line in a workspace run: «. dev:registry: », «docs dev:registry: ». */
 const SCRIPT_PREFIX = /^(?:\.|[@\w][\w@/.-]*) [\w.-]+(?::[\w.-]+)+: |^\. [\w.-]+: /;
 /** The mark a dev server prints in front of an error line (Next: «⨯ ReferenceError: …»). */
 const ERROR_MARK = /^[⨯✖]\s+/u;
+
+/**
+ * The lines of a wrapped message joined back into the one it was: a break inside a word (a path, after its dash or slash)
+ * leaves no space, any other was one.
+ */
+function unwrapped(lines: string[]): string[] {
+  const out: string[] = [];
+  let inMessage = false;
+  for (const line of lines) {
+    const text = line.trim();
+    const above = out.at(-1);
+    const goesOn: boolean = inMessage && WRAPPED.test(text);
+    inMessage = goesOn || text.startsWith("×");
+    if (goesOn && above) {
+      const rest = text.replace(WRAPPED, "");
+      out[out.length - 1] = `${above}${/[-/]$/.test(above) ? "" : " "}${rest}`;
+    } else out.push(text);
+  }
+  return out;
+}
 
 /**
  * The line that names the cause: the first error statement, with the words under a bare code; else the first
@@ -570,7 +768,7 @@ const ERROR_MARK = /^[⨯✖]\s+/u;
  * (stack frames, «Failed», the source excerpt a runtime prints under it) are not part of it.
  */
 export function errorCause(lines: string[]): string {
-  const meaningful = lines
+  const meaningful = unwrapped(lines)
     .map((l) => l.trim().replace(SCRIPT_PREFIX, "").replace(ERROR_MARK, "").trim())
     .filter((l) => l.replace(/^\S+\s+error\b:?/i, "").trim());
   const causes = meaningful.filter((l) => !NOT_A_CAUSE.test(l));
@@ -611,7 +809,9 @@ export async function waitHttp(
 ): Promise<number | undefined> {
   const startedAt = Date.now();
   const deadline = startedAt + waits.timeoutMs;
-  let last = "no answer yet";
+  // The 5xx the last attempt got. An attempt with no HTTP answer leaves none: what `fetch` throws is Node's text, and
+  // what is wrong with the port is said after this refusal (`LIFE_WORDS.healthTimedOut`).
+  let answered: number | undefined;
   let noted = false;
   while (Date.now() < deadline) {
     if (signal.aborted) return undefined;
@@ -623,7 +823,7 @@ export async function waitHttp(
         if (noted) waits.onRecovered?.(res.status, Date.now() - startedAt);
         return res.status;
       }
-      last = `HTTP ${res.status}`;
+      answered = res.status;
       const waited = Date.now() - startedAt;
       if (waited >= waits.upAfterMs) return res.status;
       if (!noted && waited >= waits.noteAfterMs) {
@@ -634,10 +834,11 @@ export async function waitHttp(
           Math.max(0, startedAt + waits.upAfterMs - Date.now()),
         );
       }
-    } catch (e) {
-      last = (e as Error).cause ? String((e as { cause: unknown }).cause) : (e as Error).message;
+    } catch {
+      answered = undefined;
     }
     await new Promise((r) => setTimeout(r, 500));
   }
-  throw new Error(`${url}: not ready after ${waits.timeoutMs / 1000}s (${last})`);
+  const status = answered === undefined ? "" : ` (HTTP ${answered})`;
+  throw new NotReady(`${url}: not ready after ${waits.timeoutMs / 1000}s${status}`);
 }

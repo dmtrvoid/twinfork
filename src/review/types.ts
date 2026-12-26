@@ -32,11 +32,17 @@ export interface ReviewFile {
    */
   conflict?: { at: string; main: string; sha: string; files: string[] };
   /**
-   * Comments on the whole branch, not on an item — written with `say(BRANCH_UID, remark)`, told to the
-   * agent in `feedback.md` («To the whole branch»; one ending in «?» is a question). Each with the round it was made in.
+   * Comments on no item of the list — on the whole branch, or on a change of a branch told as reasons (`BranchNote.reason`) —
+   * written with `say(BRANCH_UID, remark)`, told to the agent in `feedback.md` each with the command that answers it by its id
+   * (one ending in «?» is a question). Each with the round it was made in and the agent's answers (review/notes.ts).
    * Absent — none.
    */
   branchNotes?: BranchNote[];
+  /**
+   * The person's last word on each change of a branch told as reasons, and on each part of one (review/changes.ts). A change is
+   * no item of the list: its comments are among `branchNotes`. Absent — none was accepted.
+   */
+  changes?: ChangeWord[];
   /**
    * The life of the versions' databases its session-action items were found in: when they last got
    * their data anew (`filledAt` of the pair). Absent — before any, or saved before the mark.
@@ -395,6 +401,11 @@ export interface EditSubject {
   /** Differences (uids) that come from it or from another edit, and which is not known: it was not shown by them. */
   maybe: string[];
   /**
+   * Of `shown`, those it is said to make because the branch has no other edit: nothing in its code speaks of them, and a list in
+   * another order would be one too. They count as its; the place of a change is not looked for by them (`madeBy`).
+   */
+  byDefault?: string[];
+  /**
    * Of the reworked elements among them, by uid: which of the element's lines (`lineKey`) this edit made, and which it or
    * another did; `apart` — lines that take two elements for one, this edit's and another's. Absent — none is reworked, or kept before lines were told apart.
    */
@@ -545,14 +556,114 @@ export interface PersonRemark extends MessageBase {
   was?: string;
 }
 
-/** A comment on the whole branch: a remark of the person's, of no item. */
+/** Lines of a file, by their numbers in one version. */
+export interface LinesAt {
+  file: string;
+  /** Whose file is numbered: the branch's lines, or base's (removed ones). */
+  side: "base" | "branch";
+  from: number;
+  to: number;
+}
+
+/** Lines of the change a comment is about. */
+export interface NoteLines extends LinesAt {
+  /** The first of them, clipped: said when the lines are no longer there. */
+  first: string;
+  /** A digest of them all: the next round finds them by it, wherever they moved (review/note-lines.ts). */
+  digest: string;
+}
+
+/** A decision of the agent as a comment on it keeps it: the next telling may have it no more. */
+export interface NoteDecision {
+  what: string;
+  /** Its places, file by file, as `NoteChange.code`; empty — the agent named none. */
+  code: string[];
+}
+
+/**
+ * The change a comment is on, as it was told when the person spoke — the numbers are of that round's commit, the one the agent
+ * gets the comment on.
+ */
+export interface NoteChange {
+  /** Its number in the list, its name; the part's name when the comment is on a part. */
+  n: number;
+  name: string;
+  part?: string;
+  /** Its places, file by file: «src/a.ts:1-3, 24». */
+  code: string[];
+  /** The lines the comment is about; absent — the whole of it. */
+  lines?: NoteLines;
+  /** The agent's decision the comment is about, in the agent's own words and its places; absent — the whole of it, or lines. */
+  decision?: NoteDecision;
+  /** Places of other changes in the files the comment is about. */
+  others: number;
+  /** The other changes that are told by some of the same lines. */
+  also?: string[];
+}
+
+/**
+ * The person's last word on a change of the branch, by the key of its code (reasons/key.ts): another telling of the same code
+ * keeps it. One taken back stays with its time, so that an older copy of the review does not bring the accept back.
+ */
+export interface ChangeWord {
+  key: string;
+  type: "accept" | "unaccept";
+  at: string;
+  /** An accept given without seeing the change: its way did not lead to it, or it has none. */
+  unseen?: true;
+}
+
+/** A change of a branch told as changes, as the counts name it. */
+export interface ToldRow {
+  /** Its number in the list, from 1. */
+  n: number;
+  name: string;
+  /** Accepted without seeing it. */
+  unseen?: true;
+  /** Of one not accepted whole, the names of its parts that are. */
+  parts?: string[];
+}
+
+/** Where the person stands on a branch told as changes (review/told.ts): each change is in one of the three lists. */
+export interface ToldStanding {
+  accepted: ToldRow[];
+  /** A comment on it waits for the agent: nothing for the person to do, and it is not accepted. */
+  commented: ToldRow[];
+  /** Still the person's to decide. */
+  open: ToldRow[];
+  /** The places of the diff no change names: «package-lock.json:33-35». */
+  untold: string[];
+  /** Comments that hold the merge on changes the branch has no more: in none of the lists, so they are said apart. */
+  strays: number;
+}
+
+/** A comment of no item: on the whole branch, or on a change of it. */
 export interface BranchNote extends PersonRemark {
+  /** The round it was written in, whose code its lines are of. Which round it goes back with — `noteRound` (notes.ts). */
   round: number;
+  /**
+   * The round it went back to the agent with, as the branch's file says it (`toBranch`, notes.ts): the file does not bring the
+   * stamps of the rounds. Absent — `noteRound` reads it off the stamps.
+   */
+  sentIn?: number;
+  /**
+   * The reason of the branch it is about, or a part of one, by its key (reasons/key.ts); its code is another since — by the key
+   * it has now, from the next word on it (review/changes.ts `followed`). Absent — the branch as a whole.
+   */
+  reason?: string;
+  /** That change in words and lines. Absent — of the whole branch, or said before 2026-12-23 (its words name the change). */
+  change?: NoteChange;
+  /** «Take it out» was pressed: the change is to be put back as in base. Its words start the text. */
+  take?: true;
+  /** What the agent answered, oldest first. Absent — nothing. */
+  answers?: AgentReply[];
   /**
    * The person took it back at this ISO time: it stays, struck out, and holds nothing.
    * `sent` — the agent had it by then: the next return tells it withdrawn (`withdrawalsToTell`).
    */
   withdrawn?: { at: string; sent: boolean };
+  /** The person accepted the change after it (`settleNotes`): it holds nothing. `sent` — the agent had it, and owes an answer. */
+  accepted?: { at: string; sent: boolean };
 }
 
 export interface PersonVerdict extends MessageBase, OnPart {
@@ -578,7 +689,7 @@ export interface AgentReply extends MessageBase {
   from: "agent";
   /** taken — working on it; done — changed the code (text: what); answered — words only. */
   type: "taken" | "done" | "answered";
-  /** What is answered: id of a PersonRemark or a PersonObjection of the same item. */
+  /** What is answered: id of a PersonRemark or a PersonObjection of the same item, or of the BranchNote that holds it. */
   re: string;
   text?: string;
 }
@@ -670,12 +781,28 @@ export interface UnprovenFile {
 /**
  * What holds a merge without --force, in the order a refusal says it: the going round was not compared on screen; something
  * is not decided (an item, an objection, one to recheck, a comment on the whole branch); places the screen cannot prove that
- * the person has not said they checked (`Readiness.unproven`); what was accepted without seeing it.
+ * the person has not said they checked (`Readiness.unproven`); code of the branch that no change it is told as names
+ * (`ToldStanding.untold`); what was accepted without seeing it.
  */
-export type MergeHold = "not-compared" | "undecided" | "unproven" | "unviewed";
+export type MergeHold = "not-compared" | "undecided" | "unproven" | "untold" | "unviewed";
+
+/** Why a review file does not read: the text is no JSON, or it is no review this Twinfork knows. */
+export type Unreadable = "not-json" | "shape";
+
+/** The agent's copy of the review in the branch does not read: its answers are not taken. */
+export interface AgentFileUnreadable {
+  why: Unreadable;
+  /** The keeper had the review itself; false — what the person said was in that file alone, and is not read either. */
+  kept: boolean;
+}
 
 /** Every open item and whether the branch is ready to merge (review/readiness.ts). */
 export interface Readiness {
+  /**
+   * The branch is told as changes: they are what the person decides, and `decisions` counts them. Twinfork's own list is a check
+   * then — an item of it holds the merge only once the person spoke on it (`open`). Absent — the list is what is decided.
+   */
+  told?: ToldStanding;
   /** Nothing holds it (`holds` is empty): the one «ready to merge» — a merge without --force goes exactly then. */
   ready: boolean;
   holds: MergeHold[];
@@ -699,11 +826,13 @@ export interface Readiness {
    */
   recheck: string[];
   /**
-   * The comments on the whole branch made this round (`notesOfRound`), questions
+   * The comments on the whole branch and on its changes made this round that hold it (`holdingNotes`), questions
    * aside (answered in words, they hold nothing). Each holds the branch not ready, as a comment on an item does, until the
    * agent's next commit opens a new round.
    */
   notes: number;
+  /** Of `notes`, those on a change of the branch, not on the branch as a whole. */
+  onChanges: number;
   /**
    * Of `total` and `accepted`, the files: while the count holds files only, the head says
    * «Nothing to accept · N files not checked». `byWait` — those not accepted, by why they wait
@@ -772,6 +901,18 @@ export type SayInput =
       fix?: boolean;
       re?: string;
       group?: RemarkGroup;
+      /**
+       * On the whole branch: the change it is about, by its key and by the names it is told by (two may have one key, and the
+       * code may be another by now); `lines` — those of it alone, `decision` — that decision of the agent in it, by its words
+       * (one of the two). What the comment keeps of them (`BranchNote.change`) is read
+       * from the branch, not taken from here.
+       */
+      reason?: string;
+      change?: { name: string; part?: string };
+      lines?: LinesAt;
+      decision?: string;
+      /** «Take it out» was pressed, and its words are still there. */
+      take?: boolean;
     }
   | {
       type: "accept" | "unaccept";
@@ -833,7 +974,7 @@ export const MERGE_REFUSALS = [
   /** No main branch, or only a remote one. */
   "no-main",
   "no-local-main",
-  /** Main is checked out in no folder. */
+  /** Main is checked out in no folder, and this git cannot merge without one (older than 2.38). */
   "main-not-open",
   /** The main checkout is in the middle of a merge or a rebase (an interrupted merge, say). */
   "main-busy",
@@ -848,10 +989,58 @@ export const MERGE_REFUSALS = [
 ] as const;
 export type MergeRefusal = (typeof MERGE_REFUSALS)[number];
 
-/** Merge into main: done, or why not (conflicting files listed). */
+/**
+ * Merge into main: done, or why not (conflicting files listed). `resultCommit` — the commit with the final review that the
+ * branch got before the merge failed; absent — nothing changed anywhere. `stays` — main was open in no folder and moved by
+ * itself: the project's folder is where it was. `agentTold` — a session of the branch was waiting and hears of the merge.
+ */
 export type MergeResult =
-  | { ok: true; sha: string }
-  | { ok: false; code: MergeRefusal; reason: string; conflicts?: string[] };
+  | { ok: true; sha: string; stays?: KeptFolder; agentTold?: true }
+  | {
+      ok: false;
+      code: MergeRefusal;
+      reason: string;
+      conflicts?: string[];
+      resultCommit?: string;
+    };
+
+/** What the merge dialog says with its press. */
+export interface MergeAsk {
+  /** The branch commit the dialog opened on; a newer one is refused as «new commit». */
+  seen?: string;
+  /** The files of `Readiness.unproven` the person ticked «I checked these N myself» for. */
+  checked?: readonly string[];
+  /** «Merge without them»: the files not committed that stay out of the merge. */
+  without?: readonly string[];
+}
+
+/** The work of the review that is not committed, as the merge dialog asks for it (`Reviews.uncommitted`). */
+export interface UncommittedWork {
+  /** The snapshot the review shows: what a commit by Twinfork takes. */
+  of: string;
+  /** The branch commit the files are counted against: the one a merge without them takes. */
+  tip: string;
+  /** Every file of it the branch's commits do not have. */
+  files: string[];
+  /** The branch has code of its own without them: it can be merged as it is, the files left out. */
+  rest: boolean;
+  /** A commit message to start from. */
+  message: string;
+  /** The agent was asked to commit exactly these files. */
+  asked?: true;
+  /** The agent was asked for more and committed the rest: these are what it left out. */
+  leftOut?: true;
+}
+
+/** The project's folder a merge leaves as it is: the branch it is on (null — on none) and main, which it can go to. */
+export interface KeptFolder {
+  main: string;
+  path: string;
+  branch: string | null;
+}
+
+/** «Switch folder to main»: done, or git's reason against it — the folder is as it was. */
+export type Switched = { ok: true; main: string } | { ok: false; reason: string };
 
 /** A refusal's code from an answer of the keeper (the body of a 409, a thrown error): an unknown one is `failed`. */
 export const mergeRefusalOf = (code: unknown): MergeRefusal =>

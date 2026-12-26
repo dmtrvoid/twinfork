@@ -178,6 +178,7 @@ export function editSubjects(
         ...(!seen.length && looked.length ? { looked } : {}),
         ...(!seen.length && unread.length ? { unread } : {}),
         maybe: [...(e.maybe ?? [])],
+        ...(e.byDefault ? { byDefault: e.byDefault } : {}),
         ...(e.lines ? { lines: e.lines } : {}),
         ...(notes.length ? { notes } : {}),
         ...(rows.length ? { rows } : {}),

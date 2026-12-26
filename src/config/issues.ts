@@ -4,6 +4,7 @@
 // «expected» and the example all come from it, and `issues.test.ts` checks that it names every key of the
 // schema, so a new field cannot be left without words.
 import type { ZodError } from "zod";
+import { kindWords } from "../text/form-words.js";
 
 type Issue = ZodError["issues"][number];
 
@@ -61,6 +62,10 @@ export const FIELDS: Record<string, Field> = {
     what: "`same` (both versions draw one randomness: ids a page makes match) or `native` (each its browser's own)",
     example: "random: same",
   },
+  reasons: {
+    what: "`on` (the branch's agent tells the branch as reasons, the review shows them; the default) or `off` (the list as before)",
+    example: "reasons: off",
+  },
   services: {
     what: "a mapping of at least one service, each with a name and how it starts",
     example: "services: { web: { command: npm run dev, portEnv: PORT } }",
@@ -114,14 +119,22 @@ export const FIELDS: Record<string, Field> = {
   "login.path": { what: "the sign-in page path", example: "path: /login" },
   "login.user": { what: "the test user's name", example: "user: tester" },
   "login.password": {
-    what: "the test user's password (a test one, the file is committed)",
+    what: "the test user's password (a test one, the file is plain text)",
     example: "password: test",
+  },
+  "login.create": {
+    what: "the command that makes this user in both versions' databases, after the seed (its script in `.twinfork/` is brought to each version)",
+    example: "create: npx --no-install tsx .twinfork/test-user.ts",
   },
 };
 
 /** Where the person goes when the file is too far off to repair by hand. */
 const REWRITE =
   "To write a fresh one: `npx twinfork init --yes --force` (the old file is kept as a .bak).";
+
+/** No service at all: `init` found none in the project and would write the same file again. */
+const NAME_A_SERVICE =
+  "`init` found no server in the project, so it cannot fill this in: add the command that starts it. An agent can find it: only this file changes, the project stays as it is.";
 
 /** The path as written in the table: names the person chose become `*`. */
 function pattern(path: readonly PropertyKey[]): string {
@@ -239,11 +252,14 @@ function problem(raw: unknown, issue: Issue): string[] {
     return [`${where}: missing${expectation ? ` — ${expectation}` : ""}${example}`];
   }
   const was = `got ${got}`;
-  // the schema's own check (a template of services.<name>.env) knows what is wrong better than the table
-  if (issue.code === "custom" && pattern(path) === "services.*.env.*") {
+  // the schema's own check (a template of services.<name>.env, a user with no database) knows better than the table
+  if (issue.code === "custom" && ["services.*.env.*", "login.create"].includes(pattern(path))) {
     return [`${where}: ${was} — ${issue.message}`];
   }
-  return [`${where}: ${was}${expectation ? `, ${expectation}` : ` — ${issue.message}`}${example}`];
+  // a key the table has no words for: its kind alone — the message here is the library's
+  return [
+    `${where}: ${was}${expectation ? `, ${expectation}` : ` — it ${kindWords(issue)}`}${example}`,
+  ];
 }
 
 /** The problems of `issues`, one per line (a key with two problems has two lines), indented. */
@@ -255,5 +271,6 @@ export function describeIssues(raw: unknown, issues: readonly Issue[]): string[]
 export function configErrorText(where: string, raw: unknown, issues: readonly Issue[]): string {
   const lines = describeIssues(raw, issues);
   const count = lines.length === 1 ? "1 problem" : `${lines.length} problems`;
-  return `${where}: ${count}\n${lines.join("\n")}\n${REWRITE}`;
+  const noService = issues.every((i) => i.path.length === 1 && i.path[0] === "services");
+  return `${where}: ${count}\n${lines.join("\n")}\n${noService ? NAME_A_SERVICE : REWRITE}`;
 }

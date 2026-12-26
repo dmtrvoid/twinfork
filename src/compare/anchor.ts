@@ -45,6 +45,41 @@ export type AnchorFit = "key" | "path";
 /** How many elements up `wornBy` goes: a style further above is the page's, not this element's. */
 const WORN_DEPTH = 8;
 
+/**
+ * The roles HTML gives elements a snapshot writes no role for (`implicitRole`, src/agent/capture.ts): the comparison has no use
+ * for them, but an agent names a paragraph so — by the accessibility tree its own browser shows it.
+ */
+const HTML_ROLES: Readonly<Record<string, string>> = {
+  article: "article",
+  blockquote: "blockquote",
+  caption: "caption",
+  code: "code",
+  dd: "definition",
+  del: "deletion",
+  details: "group",
+  div: "generic",
+  dt: "term",
+  em: "emphasis",
+  fieldset: "group",
+  figure: "figure",
+  hr: "separator",
+  ins: "insertion",
+  meter: "meter",
+  option: "option",
+  output: "status",
+  p: "paragraph",
+  progress: "progressbar",
+  span: "generic",
+  strong: "strong",
+  sub: "subscript",
+  sup: "superscript",
+  time: "time",
+};
+
+/** `x` has the role: its own, or — a snapshot has none for it — the one HTML gives such an element. */
+const hasRole = (x: SnapNode, role: string): boolean =>
+  (x.role ?? (Object.hasOwn(HTML_ROLES, x.tag) ? HTML_ROLES[x.tag] : undefined)) === role;
+
 /** The words of the role + text tier: what a person reads on the element. */
 export const wordsOf = (x: SnapNode): string | null => {
   if (!x.meaningful) return null;
@@ -229,16 +264,20 @@ export class AnchorIndex {
     return data ? { ...a, data } : a;
   }
 
-  /** Nodes matching an anchor's own fields under `scope` (-1 — the whole page), page order. */
-  private matches(a: Anchor, scope: number): number[] {
+  /**
+   * Nodes matching an anchor's own fields under `scope` (-1 — the whole page), page order. `byName` — its words are the name of
+   * an element that is no control, or the words of its code (`SnapNode.called`), not what is drawn on it.
+   */
+  private matches(a: Anchor, scope: number, byName = false): number[] {
     const out: number[] = [];
     const test = (x: SnapNode) =>
       (a.testid === undefined || x.testid === a.testid) &&
       (a.id === undefined || x.id === a.id) &&
       (a.name === undefined || x.name === a.name) &&
       (a.tag === undefined || x.tag === a.tag) &&
-      (a.role === undefined || x.role === a.role) &&
-      (a.text === undefined || x.text === a.text || x.label === a.text);
+      (a.role === undefined || hasRole(x, a.role)) &&
+      (a.text === undefined ||
+        (byName ? x.called === a.text : x.text === a.text || x.label === a.text));
     if (scope < 0) {
       for (const x of this.nodes) if (test(x)) out.push(x.i);
       return out;
@@ -261,7 +300,7 @@ export class AnchorIndex {
       const found = this.nodes.filter(
         (x) =>
           (a.tag === undefined || x.tag === a.tag) &&
-          (a.role === undefined || x.role === a.role) &&
+          (a.role === undefined || hasRole(x, a.role)) &&
           hasData(x, data),
       );
       if (found.length === 1) return { i: (found[0] as SnapNode).i, fit: "key" };
@@ -276,7 +315,9 @@ export class AnchorIndex {
     if (!Object.values(own).some((v) => v !== undefined)) {
       return scope >= 0 ? { i: scope, fit: "path" } : null;
     }
-    const found = this.matches(own, scope);
+    const said = this.matches(own, scope);
+    // Words first: a dialog named by its heading must not take the anchor of the heading.
+    const found = said.length || own.text === undefined ? said : this.matches(own, scope, true);
     if (nth !== undefined) {
       const i = found[nth];
       return i === undefined ? null : { i, fit: found.length === 1 ? "key" : "path" };

@@ -158,6 +158,10 @@ export const isShortcut = (s: Step): boolean =>
 /** A step of input (`StepKind.input`). */
 export const isInput = (s: Step): boolean => STEP_KINDS[s.type].input;
 
+/** A step done on an element of the page, as a person does it: what the slow show points at first (showing.ts). */
+export const isPointed = (s: Step): boolean =>
+  ["click", "input", "keys", "key", "drag"].includes(s.type);
+
 /** Escape, Tab or an arrow: a key the engine always carried (`STEP_KEYS`). */
 export const isStepKey = (key: string): key is StepKey =>
   (STEP_KEYS as readonly string[]).includes(key);

@@ -8,6 +8,7 @@
 // This file only joins the four.
 
 import type { AgentConfig, PortalMessage, Started } from "../compare/protocol.js";
+import type { Step } from "../compare/steps.js";
 import { ActionWindow, placeIn } from "./action-window.js";
 import { askedSince } from "./asking.js";
 import { blockedIn } from "./blocking.js";
@@ -26,6 +27,8 @@ export interface MirrorHost extends Omit<PerformerHost, "net"> {
   onChannel?: NetworkSink["channel"];
   /** Every request of the page has its answer now (Network.unanswered went false). */
   onAnswered?: NetworkSink["answered"];
+  /** Every script the page added has come (Network.unanswered may have gone false). */
+  onScripted?: NetworkSink["scripted"];
 }
 
 export class Mirror {
@@ -55,6 +58,7 @@ export class Mirror {
       origin: host.onRequest,
       channel: host.onChannel,
       answered: host.onAnswered,
+      scripted: host.onScripted,
     });
     this.performer = new Performer({ ...host, net: this.net });
     // A page's own focus() while the person is in the other version is held, not taken from them (stand-in.ts).
@@ -68,6 +72,10 @@ export class Mirror {
     });
     // A real page load ends this document before the action's window does: report it now,
     // or the other version never hears of the click that led away.
+    addEventListener("beforeunload", () => {
+      const step = this.performer.doing;
+      host.post({ type: "leaving", ...(step ?? {}) });
+    });
     addEventListener("pagehide", () => {
       this.recorder.settleTyping();
       this.actionWindow.leave();
@@ -76,6 +84,11 @@ export class Mirror {
 
   perform(m: Extract<PortalMessage, { type: "perform" }>): Promise<void> {
     return this.performer.perform(m);
+  }
+
+  /** The element a step would be done on (Performer.aimOf). */
+  aimOf(step: Step, timeoutMs: number): Promise<Element | null> {
+    return this.performer.aimOf(step, timeoutMs);
   }
 
   /** The leading version's field as the person types it, shown here (Performer.echo). */

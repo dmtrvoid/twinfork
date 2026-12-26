@@ -41,40 +41,54 @@ The full guide — every step, the screen, the commands, `config.yml` — is [do
   `Makefile`/`justfile`; for another stack check the proposed `.twinfork/config.yml` by hand.
 
 ## Let your agent install it
-Paste this into your agent (Claude Code or any other that can run commands), in the repository you want to review:
+Paste this into your agent (Claude Code or any other that can run commands), in the repository you want to review.
+It ends with your first review on screen — or, when no branch has work yet, with the agent asking what to change:
+the review comes up after that change, in the same chat.
 
 ```text
-Set up Twinfork (a local review of AI agents' branches) in this repository. Do not edit the project's code:
-Twinfork only adds a `.twinfork/` folder.
+Set up Twinfork (a local review of AI agents' branches: the app before and after, side by side) in this repository and
+bring me to my first review. Do not edit the project's code: Twinfork only adds a `.twinfork/` folder.
 
 1. Check macOS, Node 22+ and git (`node --version`, `git --version`). If one is missing, stop and tell me what to install.
-2. Run `twinfork --version`. If the command is not found, run `npm install -g twinfork@latest`. If it is found,
-   run `npx twinfork update --check` and tell me whether a newer version exists; update (`npx twinfork update`)
-   only after I say yes. If `update` is an unknown command, the install is older: say so and offer
-   `npm install -g twinfork@latest`.
-3. Run `npx twinfork init --questions` and read its JSON. Ask me every question that has no safe default, then
-   run `npx twinfork init --yes --answer=<id>=<value>` (once per answer). Show me the resulting `.twinfork/config.yml`.
-4. Run `npx twinfork plugin` and run the commands it prints (the Claude Code plugin; skip this step if you are
-   not Claude Code). Then tell me to start the session anew: Claude Code reads plugins when a session starts.
-5. Report: the installed version, the path of the config, what you asked me and what I still have to do.
-   Do not start a review and do not merge anything.
+2. Run `twinfork --version`. If the command is not found, run `npm install -g twinfork@latest`. If it is found, run
+   `npx twinfork update --check` and tell me whether a newer version exists; update only after I say yes.
+3. Run `npx twinfork plugin` and run the commands it prints (the Claude Code plugin; skip them if you are not Claude Code).
+   The folder in its first command is the installed package. The plugin works from the next session on; in this
+   session do its work by hand — steps 4–6.
+4. Read `adapters/claude-code/commands/twinfork-open.md` in that package folder and do what it says: it sets the project
+   up, asking me only what has no default, and starts the review of the current branch.
+   If I am on the main branch, or the branch has nothing over main, there is nothing to review yet: set the project up
+   and do not start a review.
+5. Read `.twinfork/agents-block.md` and follow it for every change you make in this session.
+6. Finish in a few lines:
+   - a review is up — give me its address as a link at once and stop there: do not write reasons or scenarios for
+     work you did not write, unless I ask;
+   - no review — say that Twinfork is ready and ask me what to change. When I ask: a branch first, never main; as soon
+     as the code is done run `npx twinfork review --reasons-follow` and give me the link at once, then write what the
+     block asks for — after every change, until this session ends;
+   - other branches with work that is not in main (`git branch --no-merged`) — name them, I may want one reviewed;
+   - what you wrote into `.twinfork/config.yml`, in one line, and anything only I can do.
+   Do not merge anything, do not commit `.twinfork/config.yml` or a script it runs (they are mine to commit to main),
+   and do not ask me to run commands in a terminal.
 ```
 
 ## Quick start
 ```bash
-npm install -g twinfork@0.1.0-beta.4   # a pre-release: name the exact version
+npm install -g twinfork@0.1.0-beta.5   # a pre-release: name the exact version
 cd your-project
 npx twinfork                           # the portal: the “Branches” screen, a review of any branch by a button
 ```
 
-The first run detects the project and writes `.twinfork/config.yml` (commit it with the project). It
-asks one thing in a terminal, and only when the front falls back to a `localhost` port no service of
-the config listens on: the start command of that server. `npx twinfork review [branch]` starts the
-same review from a terminal.
+The first run detects the project and writes `.twinfork/config.yml` into the main folder: a local file,
+out of git (to share it with a team, `git add -f .twinfork/config.yml` on main). It asks one thing in a
+terminal, and only when the front falls back to a `localhost` port no service of the config listens
+on: the start command of that server. `npx twinfork review [branch]` starts the same review from a
+terminal.
 
 ## How a review goes
 1. **Two versions.** base and the branch start whole — their own worktrees, Postgres servers,
-   backend and frontend on their own ports. Your running dev servers and database are not touched.
+   backend and frontend on their own ports. Your running dev servers and your Postgres are not touched; a database
+   other than Postgres is [not isolated](docs/guide.md#what-twinfork-does-not-do).
 2. **Comparison.** Overlaid (a switch) or side by side; what you do in one version is repeated in the other.
 3. **The list.** The branch's changes, read from its diff before any page is opened: one change in
    the code is one item, however many pages it shows on. What the comparison finds — changed elements,
@@ -102,6 +116,7 @@ npx twinfork status [branch]    # the state of the branch's review
 npx twinfork merge [branch]     # merge a reviewed branch
 npx twinfork discard [branch]   # delete a reviewed branch, print how to get it back
 npx twinfork stop --all         # stop every review; nothing is deleted
+npx twinfork reset              # remove Twinfork from this repository, decisions and config included; asks first
 npx twinfork plugin             # how to install the Claude Code plugin
 npx twinfork update             # replace this install with the latest version (--check: only look, --skip: not this one)
 ```

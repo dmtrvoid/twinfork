@@ -26,6 +26,7 @@ import { playsSteps, type QueueView } from "../../../../compare/replay.js";
 import { rowUid, screenRows } from "../../../../compare/rows.js";
 import { stepCauses } from "../../../../compare/step-cause.js";
 import { acceptsOf, type ByEye } from "../../../../review/by-eye.js";
+import { acceptedChanges } from "../../../../review/changes.js";
 import {
   countsEntry,
   countsItem,
@@ -35,6 +36,8 @@ import {
   rootsOf,
 } from "../../../../review/counting.js";
 import { saysReadyToMerge } from "../../../../review/list-ready.js";
+import { isOfNow, isQuestion, liveNotes, owedNotes } from "../../../../review/notes.js";
+import { heldNames } from "../../../../review/readiness.js";
 import { isEdit } from "../../../../review/subject.js";
 import {
   acceptOf,
@@ -43,11 +46,8 @@ import {
   conversationOf,
   fixOf,
   isOpenVerdict,
-  isQuestion,
   isTaskWords,
   lastRemark,
-  liveNotes,
-  notesOfRound,
   notTaken,
   type Owed,
   objectionsByEdit,
@@ -65,6 +65,8 @@ import type {
   BranchNote as BranchNoteRecord,
   Readiness,
   ReviewItem,
+  Round,
+  ToldStanding,
   Verdict,
 } from "../../../../review/types.js";
 import { fileUid } from "../../../../review/uid.js";
@@ -73,6 +75,7 @@ import { pathname, samePage } from "../../../../text/address.js";
 import type { Side } from "../../../../types.js";
 import type { CompareState } from "../model";
 import { canDecide, useCompare } from "../model";
+import { stoppedAt } from "../panel/agent-work";
 import { comparingNow } from "../screenSays";
 import { type MergeBlock, mergeBlockOf } from "./merge-block";
 import {
@@ -207,6 +210,8 @@ export interface ReviewView {
   readiness: NonNullable<CompareState["review"]>["readiness"];
   /** Rounds so far; the thread shows «round N» from the second on. */
   round: number;
+  /** The rounds themselves: which of them a comment is of (`noteRound`). */
+  rounds: readonly Round[];
   branch: string;
   /** Everything said is with the agent, its commit is awaited (`allOut`). */
   sent?: boolean;
@@ -220,6 +225,8 @@ export interface ReviewView {
   slice?: RoundSlice | null;
   /** The comments on the whole branch, every round's (`ReviewFile.branchNotes`); absent — none. */
   branchNotes?: BranchNoteRecord[];
+  /** The keys of the changes of a branch told as reasons, and of their parts, the person accepted (`acceptedChanges`). */
+  accepted?: ReadonlySet<string>;
   /** The edits the review is made of, and which each difference comes from; null or absent — not made of edits. */
   edits?: EditIndex | null;
   /** The open objections each edit holds through its differences (`objectionsByEdit`); absent — none. */
@@ -239,6 +246,30 @@ const views = new WeakMap<
 export function useReviewView(): ReviewView | null {
   const { state } = useCompare();
   return viewOf(state.review, state.branchmap?.round);
+}
+
+/**
+ * Sent, and nobody has taken it — for the screen: `ReviewView.notTaken`, but not while a turn runs that works through what was
+ * sent, nor once that agent has stopped. Its line in the head (AgentLine.tsx), its card (StoppedCard.tsx) say more.
+ */
+export function useNotTaken(): boolean {
+  const { state } = useCompare();
+  const stopped = useStoppedAt() !== null;
+  return useReviewView()?.notTaken === true && state.agent?.turn?.asked !== "review" && !stopped;
+}
+
+/**
+ * When the agent stopped on what was sent, with no commit and no answer (`stoppedAt`); null — it did not, or it is not known.
+ * The moment it is first said comes as a state of the store: the controller asks the keeper anew then.
+ */
+export function useStoppedAt(): number | null {
+  const { state } = useCompare();
+  return stoppedAt({
+    review: state.review?.review ?? null,
+    stopped: state.agent?.stopped,
+    pair: state.pair,
+    now: Date.now(),
+  });
 }
 
 /** The record is an item of a review made of edits, or was one: not something inside an edit, nor beside the items. */
@@ -262,12 +293,14 @@ export function viewOf(review: CompareState["review"], code?: RoundCode): Review
       : {}),
     readiness: review.readiness,
     round,
+    rounds: review.review.rounds,
     branch: review.review.branch,
     sent: allOut(review.review),
     notTaken: notTaken(review.review),
     toTell: withdrawalsToTell(review.review),
     conflict: review.review.conflict?.files.length ?? 0,
     branchNotes: review.review.branchNotes ?? [],
+    accepted: acceptedChanges(review.review),
     // Of a review made of edits the round brought edits: the differences and the files are inside them.
     slice: roundSlice(
       [...byId.values()].filter((i) => !edits || isItself(i, edits)),
@@ -481,6 +514,8 @@ export interface Count {
   remarks: number;
   /** This round's comments on the whole branch (`Readiness.notes`): each holds the merge as a comment on an item does. */
   notes: number;
+  /** Of them, those on its changes. */
+  onChanges: number;
   /** Of `total` and `accepted`, the files (`Readiness.files`): only files — «Nothing to accept». */
   files: Readiness["files"];
   /** The files accepted by looking, where the comparison did not see the edit (review/by-eye.ts). */
@@ -491,7 +526,19 @@ export interface Count {
   earlier: number;
   /** The «Round N» tab — its round and what it lists (gone ones are told, not counted); absent — round 1. */
   round?: { n: number; count: number };
+  /** The chip «All» of the list: `total`, or — the branch told as changes — what Twinfork's own list holds. */
+  listed: number;
+  /** What the hold of `standing` is about, by name (`heldNames`). */
+  held: string[];
+  /** The branch is told as changes (`Readiness.told`): the numbers above are theirs. Absent — the list is what is decided. */
+  told?: ToldStanding;
+  /** Of a branch told as changes, the items of Twinfork's own list the person spoke on: they hold the merge. */
+  openInList: number;
 }
+
+/** `Count` of a branch told as changes. */
+export type ToldCount = Count & { told: ToldStanding };
+export const isToldCount = (c: Count): c is ToldCount => c.told !== undefined;
 
 /** What the screen knows of the merge besides the review (`mergeStandingOf`). */
 type ScreenKnowledge = Omit<StandingKnowledge, "readiness">;
@@ -524,10 +571,14 @@ export function countOf(
       unseen,
       remarks,
       notes: 0,
+      onChanges: 0,
       files: { total: 0, accepted: 0, byWait: noFileWaits(), partPages: 0, unshownLines: 0 },
       byEye: { paths: [], inPart: false },
       blind: [],
       earlier: entries.filter(isEarlier).length,
+      listed: total,
+      held: [],
+      openInList: 0,
     };
   }
   const { objections } = view.readiness;
@@ -535,21 +586,31 @@ export function countOf(
   // Decisions, not items: a group is one, a step under its element goes with it. The keeper counts them from the
   // review's own subjects, so the sidebar, the CLI and the merge say the same two numbers.
   const { total, accepted, recheck, earlier } = view.readiness.decisions;
+  const { told } = view.readiness;
+  const byLook = acceptsOf([...view.byId.values()], view.round);
   return {
     accepted,
     total,
-    left: total - accepted,
+    // Of the changes, those the person still has to decide: one that waits for the agent is not theirs.
+    left: told ? told.open.length : total - accepted,
+    listed: told ? chips.all : total,
+    held: heldNames(view.readiness, standing),
+    openInList: told ? view.readiness.open.length : 0,
+    ...(told ? { told } : {}),
     recheck,
     objections,
     standing,
     ready: standing === "ready",
     decided: isDecided(standing),
     unseen: chips.unseen,
-    // «Comments 0» at «To the whole branch 2»: this round's notes to the branch are comments too.
-    remarks: chips.remarks + notesOfBranch(view).now.length,
+    // «Comments 0» at «To the whole branch 2»: what the agent owes on the branch and on its changes are comments too.
+    // Told as changes, those stand by the changes: the chips are of the list under them.
+    remarks: chips.remarks + (told ? 0 : notesOfBranch(view).owed.length),
     notes: view.readiness.notes,
+    onChanges: view.readiness.onChanges,
     files: view.readiness.files,
-    ...acceptsOf([...view.byId.values()], view.round),
+    // What of the list was accepted by a look, or without one, is said of the list: the changes say their own.
+    ...(told ? { byEye: { ...byLook.byEye, paths: [] }, blind: view.readiness.unviewed } : byLook),
     earlier,
     ...(view.slice ? { round: { n: view.slice.n, count: roundCount(view.slice) } } : {}),
   };
@@ -570,11 +631,17 @@ function useSettled(): boolean {
 }
 
 /** The count of the review on screen (`countOf`): one per review and list, however many places read it. */
-export function useCount(): Count {
+export const useCount = (): Count => useCountBut(null);
+
+/** The same count as if the merge were not blocked by `but`, nor the pair say so: what else stands before the merge. */
+export function useCountBut(but: MergeBlock["kind"] | null): Count {
   const { state } = useCompare();
   const view = useReviewView();
-  const over = useSettled();
-  const block = useMergeBlock();
+  const settled = useSettled();
+  const known = useMergeBlock();
+  const skip = but !== null && known?.kind === but;
+  const over = settled && !skip;
+  const block = skip ? null : known;
   const paused = neitherAnswers(state.unavailable);
   const comparing = comparingNow(state);
   return useMemo(
@@ -637,10 +704,10 @@ export const editsOf = (review: CompareState["review"]): EditIndex | null =>
  */
 export function openingStep(
   s: Pick<CompareState, "entries" | "review" | "selection" | "path"> &
-    Partial<Pick<CompareState, "alone" | "landed">>,
+    Partial<Pick<CompareState, "alone" | "landed" | "app">>,
   landed: boolean,
   leads: Leads = () => false,
-): { select: string } | { open: string } | null {
+): OpeningStep | null {
   // A task the person picked is a choice too.
   if (s.selection) return null;
   const index = editsOf(s.review);
@@ -653,8 +720,23 @@ export function openingStep(
   }
   if (landed) return null;
   const uid = nextUnseen(onPages, s.review, "");
-  const page = onPages.find((e) => e.uid === uid)?.page;
-  return page && page !== s.path ? { open: page } : null;
+  return pageOf(
+    onPages.find((e) => e.uid === uid),
+    s,
+  );
+}
+
+/** What the screen does by itself as it opens: `app` — the page is of that web app, not of the one on screen. */
+export type OpeningStep = { select: string } | { open: string; app?: string };
+
+/** The page a difference was seen on, unless it is the one on screen. */
+function pageOf(
+  e: Entry | undefined,
+  s: Pick<CompareState, "path"> & Partial<Pick<CompareState, "app">>,
+): OpeningStep | null {
+  if (!e?.page) return null;
+  if (e.app && s.app && e.app !== s.app) return { open: e.page, app: e.app };
+  return e.page !== s.path ? { open: e.page } : null;
 }
 
 /** Choosing the edit opens another page: the one its code is on (edit-way.ts). */
@@ -668,11 +750,11 @@ export type Leads = (row: EditRow) => boolean;
  */
 function openingEdit(
   s: Pick<CompareState, "entries" | "review" | "path"> &
-    Partial<Pick<CompareState, "alone" | "landed">>,
+    Partial<Pick<CompareState, "alone" | "landed" | "app">>,
   index: EditIndex,
   landed: boolean,
   leads: Leads,
-): { select: string } | { open: string } | null {
+): OpeningStep | null {
   const byId = new Map(s.review?.review.items.map((i) => [i.id, i]));
   const { here, next } = editRows(s.entries, index, s.path, undefined, s.alone, s.landed);
   const left = (r: EditRow) => isOpenMark(markOf(byId.get(r.uid)));
@@ -681,8 +763,10 @@ function openingEdit(
   if (landed || here.length) return null;
   const open = next.filter(left);
   if (open[0] && !leadOf(open[0]) && leads(open[0])) return { select: open[0].uid };
-  const page = open.flatMap((r) => leadOf(r)?.page || [])[0];
-  return page && page !== s.path ? { open: page } : null;
+  return pageOf(
+    open.map(leadOf).find((e) => e?.page),
+    s,
+  );
 }
 
 type OpeningView = Pick<
@@ -699,7 +783,7 @@ type OpeningScreen = OpeningView & {
    * on their way; absent — a screen that has none to wait for.
    */
   placesKnown?: boolean;
-} & Partial<Pick<CompareState, "branchmap" | "failed" | "alone" | "landed">>;
+} & Partial<Pick<CompareState, "branchmap" | "failed" | "alone" | "landed" | "app">>;
 
 /**
  * The edits of the branch are not in the review yet, or the map that knows their pages is not here, or the places that know their
@@ -741,12 +825,12 @@ export const pageCompared = (s: OpeningView): boolean =>
 export class Opening {
   private at:
     | { phase: "wait"; from?: string }
-    | { phase: "landing"; from: string; to: string }
+    | { phase: "landing"; from: string; to: string; app?: string }
     | { phase: "chosen"; uid: string }
     | null = { phase: "wait" };
 
   /** What to do now; null — nothing yet, or nothing any more. */
-  next(s: OpeningScreen, leads?: Leads): { select: string } | { open: string } | null {
+  next(s: OpeningScreen, leads?: Leads): OpeningStep | null {
     // A scenario plays — the agent's, walked on opening (scenarios/autoplay.ts), or the person's: its last step is where
     // the screen stands, the opening is over. The screen's own way to the first item's page is no scenario (`playsSteps`).
     if (playsSteps(s.scenarios)) this.at = null;
@@ -755,8 +839,9 @@ export class Opening {
     if (!at || at.phase === "chosen") return null;
     if (!pageCompared(s)) return null;
     if (at.phase === "landing") {
-      if (s.path === at.from) return null; // still on the way
-      if (s.path !== at.to) {
+      const there = s.path === at.to && (!at.app || s.app === at.app);
+      if (!there && s.path === at.from) return null; // still on the way
+      if (!there) {
         this.at = null; // the person went elsewhere
         return null;
       }
@@ -783,7 +868,7 @@ export class Opening {
     this.at = !step
       ? null
       : "open" in step
-        ? { phase: "landing", from: s.path, to: step.open }
+        ? { phase: "landing", from: s.path, to: step.open, ...(step.app ? { app: step.app } : {}) }
         : { phase: "chosen", uid: step.select };
     return step;
   }
@@ -965,7 +1050,8 @@ export function cardAddresses(file: MapFile, links: Record<Side, ScreenLink[]>):
 export function decisionOf(view: ReviewView, map: MapFile[], configured: readonly string[] = []) {
   // The review's one count (`countOf`): `recheck` — accepted earlier, not seen since.
   const { accepted, total, left, objections, recheck } = countOf(view, []);
-  const waiting = unseenFiles(map, view);
+  // Told as changes, a file nobody has seen is a line of the check under them: no reason to send the branch back.
+  const waiting = view.readiness.told ? [] : unseenFiles(map, view);
   const files = waiting.length;
   // Those with no block of their own that says what to do: the note at the head of «Off the page» speaks of them.
   const unseen = waiting.filter((f) => fileWait(f.at) === "not-checked");
@@ -975,7 +1061,7 @@ export function decisionOf(view: ReviewView, map: MapFile[], configured: readonl
   // A remembered conflict with main is a reason to send the branch back by itself.
   const conflict = view.conflict ?? 0;
   // A comment on the whole branch in this round is something to send back, with nothing else to say.
-  const branch = notesOfBranch(view).now.length;
+  const branch = notesOfBranch(view).owed.length;
   // A note taken back once the agent had it: the agent has to hear of it.
   const withdrawn = view.toTell?.length ?? 0;
   const canReturn =
@@ -1018,21 +1104,24 @@ export const returnScopeCounts = (comments: number, notes: number, accepted: num
 export type BranchNote = Omit<BranchNoteRecord, "question"> & { question: boolean };
 
 /**
- * The notes to the whole branch — `now`, those of the round on screen (what «Send back» counts),
+ * The notes to the whole branch and to its changes — `now`, those of the round on screen; `owed`, those of them the agent has
+ * not answered (what «Send back» counts and sends);
  * and `earlier`, those of rounds that already went back (the block folds them). `question`: marked, or ending in «?».
  * `withdrawn`: of the round on screen, taken back by the person — shown struck out, counted nowhere.
  */
 export function notesOfBranch(view: ReviewView | null): {
   now: BranchNote[];
+  owed: BranchNote[];
   withdrawn: BranchNote[];
   earlier: BranchNote[];
 } {
   const all = (view?.branchNotes ?? []).map((n): BranchNote => ({ ...n, question: isQuestion(n) }));
-  const ofRound = notesOfRound(all, view?.round ?? 1);
+  const rounds = view?.rounds ?? [];
   return {
-    now: liveNotes(all, view?.round ?? 1),
-    withdrawn: ofRound.filter((n) => n.withdrawn),
-    earlier: all.filter((n) => n.round < (view?.round ?? 1)),
+    now: liveNotes(all, rounds),
+    owed: owedNotes(all, rounds),
+    withdrawn: all.filter((n) => n.withdrawn && isOfNow(n, rounds)),
+    earlier: all.filter((n) => !isOfNow(n, rounds)),
   };
 }
 
@@ -1066,6 +1155,12 @@ export function toRework(view: ReviewView | null): {
     questions: pick((o) => !!o.remark && isQuestion(o.remark)),
     objected: pick((o) => o.objections.length > 0),
   };
+}
+
+/** How many comments «Send» takes: on items, on changes and on the whole branch — an item with a comment and an objection once. */
+export function commentsToSend(view: ReviewView): number {
+  const { redo, questions, objected } = toRework(view);
+  return new Set([...redo, ...questions, ...objected]).size + notesOfBranch(view).owed.length;
 }
 
 export const split = (path: string): { dir: string; name: string } => {

@@ -4,9 +4,12 @@
 // sees (the page is not laid out anew). `useViewLayout` is the one place the stage, the toolbar and the lens read the
 // view's geometry from.
 import { useSyncExternalStore } from "react";
+import { showsSlowly } from "../../../compare/replay.js";
+import type { Side } from "../../../types.js";
 import { createStore } from "../store";
 import { useDeviceScreen } from "./device";
 import {
+  aboveStrip,
   canvasScreen,
   clampZoom,
   type Pan,
@@ -18,7 +21,7 @@ import {
   type Zoom,
   zoomStep,
 } from "./geometry";
-import { useCompare } from "./model";
+import { type CompareState, useCompare } from "./model";
 import { useSplitAxis } from "./split-axis";
 
 interface ViewZoom {
@@ -37,8 +40,44 @@ const store = createStore<ViewZoom>(FIT);
 
 export const useViewZoom = (): ViewZoom => useSyncExternalStore(store.subscribe, store.get);
 
-/** The layout the view has now: the stage, the site's window (a device, a desktop size or the canvas), the view and the zoom. */
+/** The strip of a change's code stands under the site: open, and not away for the slow show. */
+export const stripUp = (s: Pick<CompareState, "changeCode" | "scenarios">): boolean =>
+  s.changeCode !== null && !showsSlowly(s.scenarios);
+
+/** The view with the strip of code over the stage's lower part (geometry.ts `aboveStrip`); null — no strip stands there. */
+function useAboveStrip(full: ViewLayout & { screen: SiteScreen }) {
+  const { state } = useCompare();
+  const size = useStageSize();
+  const axis = useSplitAxis();
+  if (!stripUp(state)) return null;
+  const { mode, top, showing, uncovered } = state;
+  // What a show has just brought there is where the show says; it is the same place after.
+  const at = showing?.kind === "place" ? showing.rects : uncovered;
+  const view = { mode, axis, bezel: !!full.screen.frame };
+  return aboveStrip(
+    full,
+    size,
+    view,
+    mode === "split" ? [at?.base ?? null, at?.branch ?? null] : [at?.[top] ?? null, null],
+  );
+}
+
+/** The px of each version's window left above the strip; null — it does not stand there. */
+export function useStripRooms(): Record<Side, number> | null {
+  const above = useAboveStrip(useFullLayout());
+  const { mode } = useCompare().state;
+  return above && { base: above.rooms[0], branch: above.rooms[mode === "split" ? 1 : 0] };
+}
+
+/** The layout the view has now, over the strip of code while it stands. */
 export function useViewLayout(): ViewLayout & { screen: SiteScreen } {
+  const full = useFullLayout();
+  const above = useAboveStrip(full);
+  return above ? { ...above.layout, screen: full.screen } : full;
+}
+
+/** As if nothing stood over it: the stage, the site's window (a device, a desktop size or the canvas), the view and the zoom. */
+export function useFullLayout(): ViewLayout & { screen: SiteScreen } {
   const { state } = useCompare();
   const size = useStageSize();
   const axis = useSplitAxis();

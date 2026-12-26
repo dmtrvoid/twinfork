@@ -15,6 +15,7 @@ import {
   STEP_KINDS,
   type Step,
 } from "../compare/steps.js";
+import { kindWords, OWN_WORDS } from "../text/form-words.js";
 import { NAME_MAX, NAME_RE } from "./names.js";
 
 export { defaultName, slugOf, validName } from "./names.js";
@@ -76,6 +77,20 @@ const AnchorSchema: z.ZodType<Anchor> = z
   .refine((a) => ANCHOR_FIELDS.some((f) => a[f] !== undefined), {
     message: `empty anchor: needs at least one of ${ANCHOR_FIELDS.join(", ")}`,
   });
+
+/** An anchor written by hand, outside a step: the element a reason or a part is looked at. */
+export function parseAnchor(
+  raw: unknown,
+): { ok: true; anchor: Anchor } | { ok: false; error: string } {
+  const read = AnchorSchema.safeParse(raw, OWN_WORDS);
+  if (read.success) return { ok: true, anchor: read.data };
+  const issue = read.error.issues[0];
+  const field = issue?.path.join(".");
+  return {
+    ok: false,
+    error: `${field ? `field “${field}”: ` : ""}${issue ? issue.message || wording(issue) : "not an element"}`,
+  };
+}
 
 const share = z.number().min(0, "a share from 0 to 1").max(1, "a share from 0 to 1");
 const PointSchema = z.object({ x: share, y: share });
@@ -242,15 +257,20 @@ const TYPE_WORD: Record<string, string> = {
 };
 const typeWord = (t: string) => TYPE_WORD[t] ?? t;
 
+/** What a value of a JSON file is, by the names `typeWord` takes; `undefined` — the field is not there. */
+const kindOf = (value: unknown): string =>
+  value === null ? "null" : Array.isArray(value) ? "array" : typeof value;
+
+/** The words of an issue of a parse with `OWN_WORDS`: a message it has is the schema's own. */
 function wording(issue: z.core.$ZodIssue): string {
   if (issue.code === "invalid_type") {
-    const received = /received (\w+)/.exec(issue.message)?.[1];
-    return received === "undefined"
+    const got = kindOf(issue.input);
+    return got === "undefined"
       ? "missing field"
-      : `expected: ${typeWord(issue.expected)}${received ? `, got: ${typeWord(received)}` : ""}`;
+      : `expected: ${typeWord(issue.expected)}, got: ${typeWord(got)}`;
   }
   if (issue.code === "unrecognized_keys") return `unknown fields: ${issue.keys.join(", ")}`;
-  return issue.message;
+  return issue.message || kindWords(issue);
 }
 
 export type ParseResult = { ok: true; scenario: ScenarioFile } | { ok: false; error: string };
@@ -266,7 +286,7 @@ export function parseScenario(
   if (typeof json !== "object" || json === null || Array.isArray(json)) {
     return { ok: false, error: "The file must be a JSON object: { start, steps, … }" };
   }
-  const parsed = ScenarioSchema.safeParse(json);
+  const parsed = ScenarioSchema.safeParse(json, OWN_WORDS);
   if (!parsed.success) {
     const issue = parsed.error.issues[0];
     if (!issue) return { ok: false, error: "The file failed validation" };

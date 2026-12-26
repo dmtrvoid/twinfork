@@ -9,6 +9,7 @@
 import type { SchemaChange, Windows } from "../../../backend/types.js";
 import type { BaseTestsReply, TestsMode } from "../../../basetests/types.js";
 import type { BranchMap } from "../../../branchmap/types.js";
+import type { Anchor } from "../../../compare/anchor.js";
 import {
   type AnsweringEvent,
   answering,
@@ -19,12 +20,14 @@ import {
   unavailable,
   unavailableSides,
 } from "../../../compare/answering.js";
+import type { ChangesTold } from "../../../compare/change-numbers.js";
 import { type EditRow, editRows } from "../../../compare/edit-rows.js";
 import type { Command } from "../../../compare/engine.js";
 import type { PointedGroup } from "../../../compare/highlight.js";
 import { type FrameIntent, frameIntent, isLastWord } from "../../../compare/inbound.js";
 import { MIRROR_TIMING_GLOBAL, type MirrorTimingGlobal } from "../../../compare/mirror-timing.js";
 import type { Effect } from "../../../compare/observation.js";
+import { type PartsAsked, partOf } from "../../../compare/parts-here.js";
 import {
   type AgentMessage,
   type DecisionKey,
@@ -42,19 +45,21 @@ import {
 import { CompareSession } from "../../../compare/session.js";
 import { sayAlong } from "../../../compare/step-cause.js";
 import { isKeeperStep } from "../../../compare/steps.js";
+import type { UncoverAsk } from "../../../compare/uncover.js";
 import type { PairView } from "../../../compare/view.js";
 import type { NoisyField } from "../../../data/types.js";
 import type { PressStep } from "../../../places/press.js";
-import type { SayInput, SeenUpdate } from "../../../review/types.js";
+import type { MergeAsk, SayInput, SeenUpdate } from "../../../review/types.js";
 import type { RoundKind } from "../../../round/slice.js";
 import { EDIT_WORDS } from "../../../text/edit-words.js";
 import { READ_ONLY_HINT } from "../../../text/older-words.js";
 import type { PanelPlace } from "../../../text/review-words.js";
-import { AUTO_HIDE_MS } from "../../../text/rules.js";
+import { AGENT_STOPPED_AFTER_MS, AUTO_HIDE_MS } from "../../../text/rules.js";
 import { PAUSED_ACCEPT_HINT } from "../../../text/unavailable-words.js";
 import { type Pair, reviewedCommit, SIDES, type Side, seededPoint } from "../../../types.js";
-import { type KeeperClient, keeper, type ReviewState } from "../../keeper.js";
+import { type AgentHere, type KeeperClient, keeper, type ReviewState } from "../../keeper.js";
 import { modalLayerOpen } from "../shell/layers";
+import { openChange } from "./auto-lens";
 import { DataProbe } from "./data-probe";
 import { DecideJournal } from "./decide-journal";
 import { aroundOf, takeWay, wayOf } from "./edit-way";
@@ -62,24 +67,35 @@ import { keyPressed } from "./key-hint";
 import { navigate } from "./keys";
 import { onSnapSend, snapped } from "./lens-snap";
 import {
+  type ChangeCodeOf,
   type CompareStore,
   canAccept,
   canDecide,
   composerActions,
   initialState,
   type LoadPart,
+  openCodeAction,
   openFileAction,
   pointAt,
   type Sheet,
   simpleStore,
 } from "./model";
 import { withoutEdits } from "./older-review";
+import { changeDecided, isTold, openChangeNow, partHandsNow } from "./panel/reason-mode";
 import { type PlaceSearch, placeSearch } from "./place-search";
 import { placesOfEdit } from "./places-view";
 import { editsOf, nextUnseen, Opening, pageCompared } from "./review/state";
 import { unseenOf } from "./review/unseen";
 import { comparingNow } from "./screenSays";
 import { selfCheckSnap } from "./self-check-snap";
+import { setStandRect } from "./stand-rect";
+
+/** A turn past its moment is no longer said to run (`AgentTurn.until`). */
+const claimedNow = (agent: AgentHere): AgentHere => {
+  if (!agent.turn || agent.turn.until > Date.now()) return agent;
+  const { turn: _over, ...rest } = agent;
+  return rest;
+};
 
 /** The branch commit a screen stands on: a snapshot's is the commit it was taken on; none known — no claim. */
 const shownCommit = (pair: Pair | null): string | undefined =>
@@ -98,6 +114,8 @@ export const WAIT_VIEW_MS = 60_000;
 const POLL_MS = 250;
 /** The search of a record waits this long after the person's last act: their next one may follow. */
 const ACT_QUIET_MS = 2000;
+/** How long an item chosen while the first web app comes on screen waits for it. */
+const ARRIVE_MS = 10_000;
 /** What a version says of the person acting on its page — a click, a key, a scroll, a pointer, a move to another page. */
 const PERSON_ACTS: ReadonlySet<string> = new Set([
   "action",
@@ -180,8 +198,11 @@ export function createCompareController(
 ): CompareStore {
   const session = new CompareSession();
   let hideTimer = 0;
+  let showTimer = 0;
   let pollTimer = 0;
   let retryTimer = 0;
+  /** To the moment the agent's turn on screen is no longer claimed (`AgentTurn.until`). */
+  let turnTimer = 0;
   /** The next read of the tests' state while its run goes (a run takes seconds to minutes; the keeper pushes nothing). */
   let testsTimer = 0;
   /** Between attach and dispose: the screen is up. */
@@ -422,6 +443,8 @@ export function createCompareController(
      * What the documents drew, until the versions have caught up with each other: a version that did the person's click draws
      * the next screen before the other is there, and «the same in both» would be said of a page nobody compared.
      */
+    /** The open change whose place is followed on the branch's page (`tellChanges`), as one word. */
+    let standsFor = "null";
     let drew: Array<{ side: Side; app?: string; said: Extract<FrameIntent, { kind: "drawn" }> }> =
       [];
     const tellDrawn = () => {
@@ -488,6 +511,11 @@ export function createCompareController(
         clearTimeout(hideTimer);
         hideTimer = window.setTimeout(() => run(session.showMarks()), AUTO_HIDE_MS);
       }
+      // The show of a change counts in tenths of a second, the clock's beat is longer: it is asked when the show needs it.
+      clearTimeout(showTimer);
+      const wakes = live ? session.wakesAt : null;
+      if (wakes !== null)
+        showTimer = window.setTimeout(() => run(session.poll()), Math.max(0, wakes - Date.now()));
       openOnFirst();
       goWanted();
       lookAtLed();
@@ -511,13 +539,21 @@ export function createCompareController(
 
     /** The item to go to once its app is on screen and compared; the person's next choice takes its place. */
     let wanted: string | null = null;
+    /**
+     * The screen opened on another web app by itself, and its page is not here yet: its frames answer no step. An item the person
+     * chooses meanwhile waits for it — until this moment, and no longer than a version that draws nothing takes to say so.
+     */
+    let arriving: number | null = null;
+    /** The pair as it is viewed has that web app. */
+    const hasApp = (service: string) => !!get().view?.apps.some((a) => a.service === service);
     /** An item of another web app: that app comes on screen first, then the way to the item. */
     const goTo = (uid: string | null, here: () => Command[]) => {
       const away = session.elsewhere(uid);
       wanted = null;
-      if (!away || !get().view?.apps.some((a) => a.service === away.app)) return run(here());
-      actions.setApp(away.app, away.path);
-      wanted = uid;
+      const goes = !!away && hasApp(away.app);
+      if (goes) actions.setApp(away.app, away.path);
+      if (goes || (uid !== null && arriving !== null)) wanted = uid;
+      else run(here());
     };
     const goStep = (d: 1 | -1) => {
       const next = session.stepTarget(d);
@@ -577,7 +613,18 @@ export function createCompareController(
       }
     };
     const goWanted = () => {
-      if (wanted === null || !canPlay(get().answering) || !pageCompared(get())) return;
+      const s = get();
+      const here = canPlay(s.answering) && pageCompared(s);
+      if (wanted === null) {
+        if (here) arriving = null;
+        return;
+      }
+      // Nothing more will come of the app the screen opened on: the choice is taken all the same, it is not lost.
+      const undrawn = s.diff.state === "not-drawn" || s.diff.state === "login-failed";
+      const gaveUp =
+        arriving !== null && ((canPlay(s.answering) && undrawn) || Date.now() >= arriving);
+      if (!here && !gaveUp) return;
+      arriving = null;
       const uid = wanted;
       wanted = null;
       run(session.select(uid));
@@ -585,11 +632,21 @@ export function createCompareController(
     };
 
     const openOnFirst = () => {
+      // A branch told as reasons opens on its first change, not on an item of the list (panel/open-change.tsx).
+      if (isTold(hash)) return;
+      // The person chose an item already: it waits for its app, and the opening does not choose over it.
+      if (wanted !== null) return;
       // Not from under the person's hands: a dialog opened or a field filled meanwhile keeps the page.
       const leads = (row: EditRow) =>
         session.asLoaded() && wayOf(row, aroundOf(get()))?.kind === "page";
       const step = opening.next({ ...get(), placesKnown: placesKnown() }, leads);
-      if (step && "open" in step) actions.open(step.open);
+      // Another web app of the pair comes on screen first: the address is one of its own.
+      if (step && "open" in step && step.app) {
+        if (hasApp(step.app)) {
+          actions.setApp(step.app, step.open);
+          arriving = Date.now() + ARRIVE_MS;
+        }
+      } else if (step && "open" in step) actions.open(step.open);
       else if (step) actions.select(step.select);
     };
 
@@ -728,12 +785,30 @@ export function createCompareController(
     readPlaces = loadPlaces;
     refresh = () => run([]);
     /** Can an agent take a remark of the branch, and how to connect one (the ladder's rungs 2 and 3). */
+    let agentAsks = 0;
+    let agentTold = 0;
     const loadAgent = async () => {
+      const ask = ++agentAsks;
       try {
         const { agent } = await keeperClient.review.wakeState(hash);
-        if (agent) set({ agent });
+        // Asked at each word of the keeper: an earlier ask answered late says what was, not what is.
+        if (!agent || ask < agentTold || !live) return;
+        agentTold = ask;
+        clearTimeout(turnTimer);
+        const claimed = claimedNow(agent);
+        set({ agent: claimed });
+        // The turn may be heard of without an event, its moment moved: asked once more when this one comes.
+        // An agent that stopped is said to have a little later (`stoppedAt`): asked again then too — a next turn may have begun,
+        // its session may have ended since and can be continued.
+        const at = claimed.turn
+          ? claimed.turn.until
+          : claimed.stopped && claimed.stopped.at + AGENT_STOPPED_AFTER_MS;
+        const wait = at === undefined ? 0 : at - Date.now();
+        if (wait > 0) turnTimer = window.setTimeout(loadAgent, wait);
       } catch {
         // Not known: the card asks for nothing it cannot say.
+        const { agent } = get();
+        if (agent) set({ agent: claimedNow(agent) });
       }
     };
     const LOAD: Record<LoadPart, () => Promise<void>> = {
@@ -751,6 +826,7 @@ export function createCompareController(
             runChecked = false;
             void LOAD.review();
             void LOAD.branchmap();
+            void loadAgent();
             // A keeper started anew has no proxies for this screen until the view is asked for again —
             // the frames at the old addresses would find nobody: the view is read once the pair is up (`pairChanged`).
             if (restarted) keeperRestarted = true;
@@ -762,10 +838,17 @@ export function createCompareController(
           setReview(e);
           void loadAgent();
         },
+        sessions: (e) => {
+          const branch = get().pair?.branch;
+          if (branch === undefined || e.branches.includes(branch)) void loadAgent();
+        },
         branchmap: (e) => {
           if (e.hash !== hash) return;
           setBranchMap(e.map);
           void loadPlaces();
+        },
+        reasons: (e) => {
+          if (e.hash === hash) set({ reasonsRev: get().reasonsRev + 1 });
         },
         places: ({ hash: of, ...reply }) => {
           if (of !== hash) return;
@@ -856,7 +939,7 @@ export function createCompareController(
       };
       set({ view: { ...view, subject: p.subject, sides }, frameLoads: get().frameLoads + 1 });
       framesAnew();
-      run([]);
+      run(session.leaveShow());
       void loadSchema();
       void loadBaseTests();
       void loadReview();
@@ -882,11 +965,18 @@ export function createCompareController(
         goTo(id, () => session.select(id, back));
         leadOn();
       },
+      selectShown: (id: string) => {
+        // The person is where it is: no way is owed to anything chosen before.
+        wanted = null;
+        led = null;
+        run(session.selectShown(id));
+      },
       selectTask: (uid: string | null) => run(session.selectTask(uid)),
       next: () => goStep(1),
       prev: () => goStep(-1),
       setPanelOpen: (panelOpen: boolean) => set({ panelOpen }),
       openLens: (id: string | null) => run(session.openLens(id)),
+      setLensPart: (on: boolean) => run(session.setLensPart(on)),
       openGroupLens: (key: string | null) => run(session.openGroupLens(key)),
       pickInGroupLens: (uid: string) => run(session.pickInGroupLens(uid)),
       measureLens: () => run(session.measureLens()),
@@ -895,6 +985,7 @@ export function createCompareController(
       setApp: (service: string, path?: string) => {
         if (service === get().app) return;
         wanted = null;
+        arriving = null;
         resetList(path ?? get().view?.routes[0] ?? "/", service);
         set({ app: service });
         framesAnew();
@@ -929,6 +1020,18 @@ export function createCompareController(
       stepTo: (target: number) => run(session.stepTo(target)),
       playScenarios: (items: PlayItem[], mode: "all" | "step", auto?: boolean) =>
         run(session.playScenarios(items, mode, auto)),
+      showPlace: (place: Anchor) => run(session.showPlace(place)),
+      placeParts: (asked: PartsAsked | null) => run(session.placeParts(asked)),
+      tellChanges: (told: ChangesTold | null) => {
+        // Another change, or another place of it: where the last one stood says nothing of it.
+        const place = JSON.stringify(told?.open ?? null);
+        if (place !== standsFor) setStandRect(null);
+        standsFor = place;
+        run(session.tellChanges(told));
+      },
+      choosePart: (part: number | null, lens?: boolean) => run(session.choosePart(part, lens)),
+      skipShow: () => run(session.skipShow()),
+      liftShow: () => run(session.liftShow()),
       startRecording: () => run(session.startRecording()),
       stopRecording: () => {
         const r = session.stopRecording();
@@ -951,6 +1054,13 @@ export function createCompareController(
         for (const c of sayAlong(item, input, get().entries))
           await keeperClient.review.say(hash, c.uid, c.input);
       },
+      // The keeper's answer is the review after it: the screen has it by then, whenever the event comes.
+      acceptChanges: async (keys: readonly string[], on: boolean, unseen = false) => {
+        decides();
+        if (on && !canAccept(get())) throw new Error(PAUSED_ACCEPT_HINT);
+        set({ decisionPoint: null });
+        setReview(await keeperClient.review.acceptReason(hash, keys, on, unseen));
+      },
       startOver: async () => {
         decides();
         set({ decisionPoint: null });
@@ -966,7 +1076,7 @@ export function createCompareController(
         const next = nextUnseen(get().entries, get().review, item, get());
         if (next) actions.select(next);
       },
-      returnWork: async (opts?: { updateFromMain?: boolean }) => {
+      returnWork: async (opts?: { updateFromMain?: boolean; commit?: boolean }) => {
         decides();
         return keeperClient.review.returnWork(hash, opts);
       },
@@ -977,16 +1087,19 @@ export function createCompareController(
       },
       codeOf: async (paths: readonly string[]) =>
         (await keeperClient.review.code(hash, paths)).files,
-      merge: async (force: boolean, checked?: readonly string[]) => {
+      merge: async (force: boolean, how?: MergeAsk) => {
         decides();
         const sheet = get().sheet;
-        return keeperClient.review.merge(
-          hash,
-          force,
-          sheet?.kind === "merge" ? sheet.seen : undefined,
-          checked,
-        );
+        const seen = sheet?.kind === "merge" ? sheet.seen : undefined;
+        return keeperClient.review.merge(hash, force, { seen, ...how });
       },
+      uncommittedWork: async () => (await keeperClient.review.uncommitted(hash)).work,
+      commitWork: async (of: string, message: string) => {
+        decides();
+        return keeperClient.review.commitWork(hash, of, message);
+      },
+      folderKept: async () => (await keeperClient.review.folderKept(hash)).stays,
+      switchToMain: () => keeperClient.review.switchToMain(hash),
       discard: () => keeperClient.review.discard(hash),
       // A merge dialog remembers the commit the screen stood on as it opened — not the one it stands on
       // later, the pair moves on by itself.
@@ -998,13 +1111,16 @@ export function createCompareController(
               : sheet,
         }),
       ...composerActions(set, get),
-      pointDecision: (kind: DecisionKey | null) => set(pointAt(get(), kind)),
+      pointDecision: (kind: DecisionKey | null, item?: string) =>
+        set(pointAt(get(), kind, item === undefined ? changeDecided(get()) : undefined)),
       reload: () => {
         for (const part of get().failed) void LOAD[part]();
       },
       openTestCard: (uid: string | null) => set({ testCard: uid }),
       openData: (uid: string | null) => set({ dataBand: uid }),
       openFile: (path: string | null): void => openFileAction(set, get, () => actions)(path),
+      openCode: (of: ChangeCodeOf | null): void => openCodeAction(set, get, () => actions)(of),
+      uncover: (ask: UncoverAsk | null) => run(session.uncover(ask)),
       runBaseTestsAgain: () => {
         void keeperClient.baseTestsAgain(hash).then(() => {
           testsPolls = 0;
@@ -1107,7 +1223,7 @@ export function createCompareController(
       // knows itself is where its focus is. (A page can still draw the focus into its frame by script and speak for the
       // person there: a known limit.)
       const holdsFocus =
-        (e.data.type === "hotkey" || e.data.type === "view") &&
+        (e.data.type === "hotkey" || e.data.type === "pick" || e.data.type === "view") &&
         document.activeElement === frames[side];
       // While a dialog, a sheet or a menu is open the person's keys are its own, from a frame too.
       const intent = frameIntent(e.data, { holdsFocus, layerOpen: modalLayerOpen() });
@@ -1141,6 +1257,22 @@ export function createCompareController(
         case "navigate":
           navigate(intent.key, get(), actions);
           keyPressed(intent.key);
+          return;
+        // A change's number pressed on the page, or what is outlined ⌘ + clicked.
+        case "pick": {
+          acted();
+          const uid = session.changeAt(side, intent.seq, intent.i);
+          const part = partOf(uid);
+          const change = session.changeNumberAt(side, intent.seq, intent.i);
+          if (part !== null) partHandsNow()?.choose(part);
+          // The number is a change's: that change opens, as by its tile.
+          else if (change !== null) openChangeNow(change);
+          else if (uid) openChange(uid, get(), actions);
+          return;
+        }
+        // Where the open change's place stands now.
+        case "stands":
+          if (side === "branch" && session.isStand(intent.seq, intent.i)) setStandRect(intent.rect);
           return;
         // A or C pressed in the site: the panel points at the button; the focus stays where it is.
         case "point":
@@ -1187,7 +1319,7 @@ export function createCompareController(
         framesAnew();
         // The versions loaded anew (a new round, a restart): the probe asks for its ports and judges again.
         probe?.reset();
-        run(session.forgetData());
+        run([...session.leaveShow(), ...session.forgetData()]);
         void loadSchema();
         void loadBaseTests();
         void loadReview();
@@ -1320,7 +1452,9 @@ export function createCompareController(
     onSnapSend(null);
     sendZoom = null;
     unsubscribe();
+    clearTimeout(showTimer);
     clearTimeout(hideTimer);
+    clearTimeout(turnTimer);
     clearTimeout(retryTimer);
     clearTimeout(testsTimer);
     clearInterval(pollTimer);

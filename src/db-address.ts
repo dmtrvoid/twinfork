@@ -28,12 +28,19 @@ import {
 /**
  * Why a step stopped: an address elsewhere (`foreign`); a host that is a variable reference no
  * one expanded (`reference`); a Postgres on this machine while the config has no `database` to
- * redirect it to (`no-database`).
+ * redirect it to (`no-database`); the same of an address that does not say whether it is a Postgres
+ * (`unsure`).
  */
-export type AddressProblem = "foreign" | "reference" | "no-database";
+export type AddressProblem = "foreign" | "reference" | "no-database" | "unsure";
 
 const FIX_IN_CONFIG =
   "Twinfork does not edit the project: set it to {{db.url}} in services.<name>.env of the config";
+
+/** A half of an address (DB_HOST alone): both ways on, as lines of the config. `init` finds no such address, so it is not sent for. */
+function unsureWords(name: string): string {
+  const kind = `${dbPart(name)?.prefix ?? "DB_"}CONNECTION`;
+  return `variable ${name} leads to a database on this machine and does not say which kind it is, and the config has no \`database\`: the step could work in the user's own database, not in a review one. Say which it is in .twinfork/config.yml. Postgres: \`database: { env: DATABASE_URL, url: "postgres://user@localhost:5432/<database name>" }\` — the review gets a server of its own, and this address leads to it. Another database: \`${kind}: mysql\` (or mariadb, mongodb, sqlserver, oracle) in services.<name>.env — Twinfork then runs no migrate and no seed in it, and the services get its address as it is. Twinfork does not edit the project`;
+}
 
 export class DatabaseAddressError extends Error {
   constructor(
@@ -42,11 +49,13 @@ export class DatabaseAddressError extends Error {
     readonly problem: AddressProblem = "foreign",
   ) {
     super(
-      problem === "reference"
-        ? `variable ${name} holds an unexpanded variable reference \${…} in the host of a Postgres address: Twinfork does not guess which host it leads to. ${FIX_IN_CONFIG} (or write the host and port into it), or remove it from the start environment`
-        : problem === "no-database"
-          ? `variable ${name} points to a Postgres on this machine, and the config has no \`database\`: run \`npx twinfork init\` or add it — without it the step would work in the user's database, not in a review one; with it, the review database's address is {{db.url}}. Twinfork does not edit the project`
-          : `variable ${name} points to the user's database (${where}), not the review database. ${FIX_IN_CONFIG} (or make sure it is not needed), or remove it from the start environment`,
+      problem === "unsure"
+        ? unsureWords(name)
+        : problem === "reference"
+          ? `variable ${name} holds an unexpanded variable reference \${…} in the host of a Postgres address: Twinfork does not guess which host it leads to. ${FIX_IN_CONFIG} (or write the host and port into it), or remove it from the start environment`
+          : problem === "no-database"
+            ? `variable ${name} points to a Postgres on this machine, and the config has no \`database\`: run \`npx twinfork init\` or add it — without it the step would work in the user's database, not in a review one; with it, the review database's address is {{db.url}}. Twinfork does not edit the project`
+            : `variable ${name} points to the user's database (${where}), not the review database. ${FIX_IN_CONFIG} (or make sure it is not needed), or remove it from the start environment`,
     );
   }
 }
@@ -86,6 +95,11 @@ interface Address {
    * without a port beside it; a host left to libpq's defaults (PGPORT alone) or to a service file.
    */
   certain: boolean;
+  /**
+   * Not certain because half of it is not written: DB_HOST without a port, DB_PORT=5432 without a
+   * host. It may be a Postgres, it may be MySQL.
+   */
+  half?: boolean;
   /** The values that point it at `ours` (with `auth`, when given), and the lines for the step journal. */
   pin(ours: number, auth?: Credentials): { values: Record<string, string>; notes: string[] };
 }
@@ -385,6 +399,9 @@ function groupAddress(
     leads: off?.leads ?? "local",
     // PGPORT alone: libpq's host is this machine's socket — a Postgres for sure
     certain: strong || (parsed.length > 0 && port !== undefined),
+    // An empty DB_HOST beside no port names nothing.
+    half:
+      !strong && (port === undefined ? parsed.some((p) => env[p.name]?.trim()) : !parsed.length),
     pin: (ours, auth) => {
       const values: Record<string, string> = {};
       // the credentials of the group: <prefix>USER and <prefix>PASSWORD (PGUSER, DB_PASSWORD), and
@@ -561,10 +578,17 @@ export function pinDatabaseAddresses(
  * one only a service file knows — is silence: a project may mean it, and needs no Postgres of ours.
  * The caller gives the project's own variables, not the person's shell: a PGHOST=localhost in the
  * shell must not stop every project without a database. A weak name (DB_HOST) counts only beside a
- * port a Postgres listens on by convention, or a driver setting that says Postgres: without a
- * database in the config nothing else says it is not MySQL.
+ * port a Postgres listens on by convention, or a driver setting that says Postgres. Half of a weak
+ * address says neither, and silence would send migrate and seed into the person's database: it stops
+ * the step too, unless the project shows another database elsewhere (`otherDatabase`, asked only then).
  */
-export function refuseLocalPostgres(env: Record<string, string>): void {
-  const local = findAddresses(env, [5432]).find((a) => a.leads === "local" && a.certain);
-  if (local) throw new DatabaseAddressError(local.name, "", "no-database");
+export function refuseLocalPostgres(
+  env: Record<string, string>,
+  otherDatabase: () => boolean = () => false,
+): void {
+  const local = findAddresses(env, [5432]).filter((a) => a.leads === "local");
+  const sure = local.find((a) => a.certain);
+  if (sure) throw new DatabaseAddressError(sure.name, "", "no-database");
+  const half = local.find((a) => a.half);
+  if (half && !otherDatabase()) throw new DatabaseAddressError(half.name, "", "unsure");
 }

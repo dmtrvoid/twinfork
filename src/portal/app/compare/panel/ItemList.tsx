@@ -34,6 +34,7 @@ import {
   markIn,
   matchesMark,
   openIn,
+  useCount,
   useFixTurn,
   useReviewView,
   useUnviewedRoutes,
@@ -70,6 +71,7 @@ import {
   DivergedCard,
   ElsewhereTasks,
   HeldRow,
+  PartLines,
   PausedRow,
   StateLines,
   TooLargeRow,
@@ -77,9 +79,12 @@ import {
   UnmeasuredRow,
 } from "./Notes";
 import { PageNoiseBlock } from "./PageNoise";
+import { Filter } from "./PanelHead";
+import { Reasons } from "./Reasons";
 import { ReviewGone } from "./ReviewGone";
 import { RoundList } from "./RoundList";
 import type { CardMode } from "./RowParts";
+import { useReasonsOn } from "./reason-mode";
 import { usePanelRows } from "./rows";
 import { StepCard } from "./StepCard";
 import { TaskEdits } from "./TaskEdits";
@@ -116,10 +121,13 @@ function blocksOf(rows: readonly Row[]): Block[] {
 
 export function ItemList({
   filter,
+  onFilter,
   mode = "inline",
   className,
 }: {
   filter: ItemFilter;
+  /** The chips of Twinfork's own list, when the branch is told as changes: they stand in its fold, not in the head. */
+  onFilter?: (f: ItemFilter) => void;
   /** `inline` — the selected item opens in its card; `list` — the bottom panel shows it aside (`SelectedCard`). */
   mode?: Exclude<CardMode, "aside">;
   className?: string;
@@ -130,6 +138,10 @@ export function ItemList({
   const view = useReviewView();
   const fixTurn = useFixTurn();
   const [folded, setFolded] = useState<Record<string, boolean>>({});
+  // A branch told as reasons: they are what the person decides; the list's own rows are a check under them.
+  const reasonsOn = useReasonsOn();
+  const { told, listed: inList } = useCount();
+  const [ownList, setOwnList] = useState(false);
   const scroller = useRef<HTMLDivElement | null>(null);
   const place = useHoldPlace();
   const { bind } = place;
@@ -465,7 +477,7 @@ export function ItemList({
   useDecisionOrder(walked, false, filter !== "all");
 
   // The «Round N» tab — what the round brought, in its own sections (RoundList.tsx), and nothing else of the list.
-  if (filter === "round")
+  if (filter === "round" && !reasonsOn)
     return (
       <div
         ref={bindList}
@@ -483,7 +495,9 @@ export function ItemList({
       className={cn("min-h-0 overflow-y-auto px-1.5 pt-0.5 pb-1.5", className)}
       data-list
     >
-      {place.above && (
+      {/* The rows here are the list's items. In reasons mode those are folded under the changes, and what moves there is the
+          open card growing — nothing new came over the top. */}
+      {place.above && !reasonsOn && (
         // Takes no room (`h-0`): a line that pushed the rows would be the shift it tells about.
         <div className="sticky top-0 z-10 h-0">
           <button
@@ -497,200 +511,240 @@ export function ItemList({
         </div>
       )}
       <ReviewGone />
-      {/* The agent's scenario walked on opening: items are still coming. */}
-      <AgentWay />
-      <PausedRow />
-      <DivergedCard />
-      <HeldRow />
-      <UnmeasuredRow />
-      <TooLargeRow />
-      <ApiElsewhereCard />
-      {line === "reading" && (
-        // Until the page's requests are read, its data items may still come — said by the
-        // empty list only; with something on screen the data item to come has its own row (`CheckingRow`).
-        <p
-          data-requests="reading"
-          className="flex items-center gap-2 px-1 py-2.5 text-ui text-muted-foreground"
+      <Reasons />
+      {/* In reasons mode the comments on a reason are comments on the whole branch: they stay in sight, not folded. */}
+      {reasonsOn && <BranchNotes />}
+      {reasonsOn && (
+        <button
+          type="button"
+          data-own-list
+          onClick={() => setOwnList(!ownList)}
+          className="flex w-full items-center gap-1 px-1 pt-3 text-caption text-muted-foreground uppercase hover:text-foreground"
         >
-          <Loader2 className="size-3.25 animate-spin" />
-          {CHECKING_WORDS}
-        </p>
+          {ownList ? "▾" : "▸"} Twinfork's own list — a check
+          {inList > 0 && ` · ${inList}`}
+        </button>
       )}
-      {line === "hidden" && hint && (
-        // The banner says why the
-        // page is not shown; the list says it too, so an empty panel is not read as «no changes».
-        <p data-testid="login-hidden" className="px-1 pt-2.5 pb-2 text-meta text-muted-foreground">
-          <span className="block font-medium text-foreground">
-            Logged in, this page is not shown
-          </span>
-          <span className="mt-0.75 block">
-            Nothing to compare here: the app{" "}
-            {hint.why === "redirect" ? (
-              <>
-                takes a logged-in user to <code className="font-mono text-caption">{hint.to}</code>
-              </>
-            ) : (
-              "shows a logged-in user a placeholder"
-            )}
-            , not the branch's page.
-          </span>
-        </p>
+      {told && (!reasonsOn || ownList) && onFilter && (
+        <>
+          <Filter className="mt-1.5 px-1" value={filter} onChange={onFilter} />
+          <PartLines className="mt-1.5 px-1" />
+        </>
       )}
-      {state.diff.state === "both-error" && !says.stopped && (
-        <p
-          data-both-error={state.diff.errorStatus}
-          className="px-1 py-2.5 text-ui text-muted-foreground"
-        >
-          {QUIET.bothError(state.diff.errorStatus ?? 0)}
-        </p>
+      {reasonsOn && ownList && filter === "round" && (
+        <>
+          <PausedRow />
+          <RoundList mode={mode} />
+        </>
       )}
-      {state.diff.state !== "both-error" && state.diff.errorStatus && !says.stopped && (
-        <p
-          data-drew-despite={state.diff.errorStatus}
-          className="px-1 py-2.5 text-ui text-muted-foreground"
-        >
-          {QUIET.drewDespite(state.diff.errorStatus)}
-        </p>
-      )}
-      {state.diff.state === "not-drawn" && state.diff.notDrawn && !says.stopped && (
-        <p data-not-drawn-list className="px-1 py-2.5 text-ui text-muted-foreground">
-          {notDrawnList(state.diff.notDrawn)}
-        </p>
-      )}
-      {/* While the agent's scenario walks, «nothing differs» would be said of a page the screen is leaving. */}
-      {line === "match" && !walking && !(edits && same) && (
-        <p
-          className="px-1 py-2.5 text-ui text-muted-foreground"
-          data-diverged={state.diverged ? true : undefined}
-        >
-          {/* Two different states on screen — «no difference» would claim a comparison. */}
-          {state.diverged
-            ? QUIET.diverged
-            : pages.length || earlier.length || found
-              ? QUIET.noDifferenceHere
-              : unviewed
-                ? QUIET.noDifferenceYet(state.path, unviewed)
-                : state.branchmap?.files.some((f) => fileWait(f.at) === "after-action")
-                  ? QUIET.noDifferenceOpened
-                  : QUIET.noDifference}
-        </p>
-      )}
-      <JustAccepted rows={taken} entries={entries} />
-      {fixes.length > 0 && (
-        <section data-section="fixes">
-          <div className="px-1 pt-2.5 text-caption text-muted-foreground uppercase">
-            {SECTION_WORDS.head(FIX_ROUND.section, fixes.length)}
-          </div>
-          <ul
-            className={cn("m-0 flex list-none flex-col gap-1.25 p-0 pt-1.5", waits && "opacity-50")}
-          >
-            {fixes.map((e) => (
-              <EntryCard key={e.uid} entry={e} mode={mode} />
-            ))}
-          </ul>
-        </section>
-      )}
-      {editsIn && edits && (
-        <EditList
-          fixed={editsIn.fixed}
-          here={editsIn.here}
-          same={same && filter !== "remarks"}
-          now={editsIn.next.find(
-            (r) => r.uid === state.walk.on.came && r.uid === pickedEdit(state.selection),
+      {(!reasonsOn || (ownList && filter !== "round")) && (
+        <>
+          {/* The agent's scenario walked on opening: items are still coming. */}
+          <AgentWay />
+          <PausedRow />
+          <DivergedCard />
+          <HeldRow />
+          <UnmeasuredRow />
+          <TooLargeRow />
+          <ApiElsewhereCard />
+          {line === "reading" && (
+            // Until the page's requests are read, its data items may still come — said by the
+            // empty list only; with something on screen the data item to come has its own row (`CheckingRow`).
+            <p
+              data-requests="reading"
+              className="flex items-center gap-2 px-1 py-2.5 text-ui text-muted-foreground"
+            >
+              <Loader2 className="size-3.25 animate-spin" />
+              {CHECKING_WORDS}
+            </p>
           )}
-          next={editsIn.next}
-          loose={editsIn.loose}
-          waiting={edits.waiting}
-          mode={mode}
-          faint={waits}
-        />
-      )}
-      {sections.map(({ section, big, small, singles: own, backend: off }) => {
-        if (section === "tests")
-          return <TestsSection key={section} entries={tests} mode={mode} faint={waits} />;
-        const here = pagesIn(section);
-        const groupsHere = big.length + small.length;
-        if (!groupsHere && !here.length && !off.length) return null;
-        const rows =
-          off.length +
-          here.reduce(
-            (n, p) =>
-              n + p.areas.reduce((m, a) => m + a.rows.filter((r) => "entry" in r).length, 0),
-            0,
-          );
-        return (
-          // The decisions by cause — Behaviour, Elements, Layout; each its
-          // groups first (largest first, decide-v3), then its rows. Under «All» the groups' rows stay below as well.
-          <section key={section} data-section={section}>
-            <div className="px-1 pt-2.5 text-caption text-muted-foreground uppercase">
-              {SECTION_WORDS.head(
-                SECTION_WORDS[section],
-                decide ? groupsHere + own.length : groupsHere + rows,
-              )}
-            </div>
-            {groupsHere > 0 && (
-              <div data-testid="groups" className="flex flex-col gap-1.5 px-1 pt-1.5 pb-1">
-                {big.map(card)}
-                {small.length > 0 && (
+          {line === "hidden" && hint && (
+            // The banner says why the
+            // page is not shown; the list says it too, so an empty panel is not read as «no changes».
+            <p
+              data-testid="login-hidden"
+              className="px-1 pt-2.5 pb-2 text-meta text-muted-foreground"
+            >
+              <span className="block font-medium text-foreground">
+                Logged in, this page is not shown
+              </span>
+              <span className="mt-0.75 block">
+                Nothing to compare here: the app{" "}
+                {hint.why === "redirect" ? (
                   <>
-                    <button
-                      type="button"
-                      data-small-groups
-                      onClick={() => setSmallOpen(!smallOpen)}
-                      className="flex items-center gap-1 rounded-md border border-dashed border-border px-2 py-1 text-left text-meta text-muted-foreground"
-                    >
-                      <span aria-hidden>{smallOpen ? "⌄" : "›"}</span>
-                      {GROUP.smallGroups(
-                        small.length,
-                        small.reduce((n, g) => n + g.members.length, 0),
-                      )}
-                    </button>
-                    {(smallOpen || small.some((g) => g.key === chosen)) && small.map(card)}
+                    takes a logged-in user to{" "}
+                    <code className="font-mono text-caption">{hint.to}</code>
                   </>
+                ) : (
+                  "shows a logged-in user a placeholder"
                 )}
+                , not the branch's page.
+              </span>
+            </p>
+          )}
+          {state.diff.state === "both-error" && !says.stopped && (
+            <p
+              data-both-error={state.diff.errorStatus}
+              className="px-1 py-2.5 text-ui text-muted-foreground"
+            >
+              {QUIET.bothError(state.diff.errorStatus ?? 0)}
+            </p>
+          )}
+          {state.diff.state !== "both-error" && state.diff.errorStatus && !says.stopped && (
+            <p
+              data-drew-despite={state.diff.errorStatus}
+              className="px-1 py-2.5 text-ui text-muted-foreground"
+            >
+              {QUIET.drewDespite(state.diff.errorStatus)}
+            </p>
+          )}
+          {state.diff.state === "not-drawn" && state.diff.notDrawn && !says.stopped && (
+            <p data-not-drawn-list className="px-1 py-2.5 text-ui text-muted-foreground">
+              {notDrawnList(state.diff.notDrawn)}
+            </p>
+          )}
+          {/* While the agent's scenario walks, «nothing differs» would be said of a page the screen is leaving. */}
+          {line === "match" && !walking && !(edits && same) && (
+            <p
+              className="px-1 py-2.5 text-ui text-muted-foreground"
+              data-diverged={state.diverged ? true : undefined}
+            >
+              {/* Two different states on screen — «no difference» would claim a comparison. */}
+              {state.diverged
+                ? QUIET.diverged
+                : pages.length || earlier.length || found
+                  ? QUIET.noDifferenceHere
+                  : unviewed
+                    ? QUIET.noDifferenceYet(state.path, unviewed)
+                    : state.branchmap?.files.some((f) => fileWait(f.at) === "after-action")
+                      ? QUIET.noDifferenceOpened
+                      : QUIET.noDifference}
+            </p>
+          )}
+          <JustAccepted rows={taken} entries={entries} />
+          {fixes.length > 0 && (
+            <section data-section="fixes">
+              <div className="px-1 pt-2.5 text-caption text-muted-foreground uppercase">
+                {SECTION_WORDS.head(FIX_ROUND.section, fixes.length)}
               </div>
-            )}
-            <div className={cn(waits && "opacity-50")}>
-              {drawPages(here, section)}
-              {off.length > 0 && (
-                <ul className="m-0 flex list-none flex-col gap-1.25 p-0 pt-2" data-backend-items>
-                  {off.map((e) => (
-                    <EntryCard key={e.uid} entry={e} mode={mode} />
-                  ))}
-                </ul>
+              <ul
+                className={cn(
+                  "m-0 flex list-none flex-col gap-1.25 p-0 pt-1.5",
+                  waits && "opacity-50",
+                )}
+              >
+                {fixes.map((e) => (
+                  <EntryCard key={e.uid} entry={e} mode={mode} />
+                ))}
+              </ul>
+            </section>
+          )}
+          {editsIn && edits && (
+            <EditList
+              fixed={editsIn.fixed}
+              here={editsIn.here}
+              same={same && filter !== "remarks"}
+              now={editsIn.next.find(
+                (r) => r.uid === state.walk.on.came && r.uid === pickedEdit(state.selection),
               )}
-            </div>
-          </section>
-        );
-      })}
-      {edits &&
-        !order.length &&
-        filter !== "all" &&
-        !(filter === "remarks" && commentedFiles.length) && (
-          <p className="px-1 py-5 text-center text-ui text-muted-foreground">No items</p>
-        )}
-      {!edits &&
-        entries.some((e) => !isStateLine(e) && !e.left) &&
-        !shownGroups.length &&
-        !(filter === "remarks" && commentedFiles.length > 0) &&
-        !fixes.length &&
-        !entries.some((e) => !isStateLine(e) && !e.left && matches(e)) && (
-          <p className="px-1 py-5 text-center text-ui text-muted-foreground">No items</p>
-        )}
-      <PageNoiseBlock />
-      <StateLines lines={lines} />
-      <EarlierStates />
-      <HiddenTestOnly />
-      <ElsewhereTasks />
-      <UncomparedRow />
-      <NoisyRow />
-      {/* The pages of `routes` nobody opened, and what of the branch cannot change what the app does. */}
-      <UnviewedRoutes />
-      {edits && <Basket />}
-      {filter === "remarks" && <CommentedFiles />}
-      {decide && <CommentedFiles fixed />}
-      <BranchNotes />
-      <ScenariosSection />
+              next={editsIn.next}
+              loose={editsIn.loose}
+              waiting={edits.waiting}
+              mode={mode}
+              faint={waits}
+            />
+          )}
+          {sections.map(({ section, big, small, singles: own, backend: off }) => {
+            if (section === "tests")
+              return <TestsSection key={section} entries={tests} mode={mode} faint={waits} />;
+            const here = pagesIn(section);
+            const groupsHere = big.length + small.length;
+            if (!groupsHere && !here.length && !off.length) return null;
+            const rows =
+              off.length +
+              here.reduce(
+                (n, p) =>
+                  n + p.areas.reduce((m, a) => m + a.rows.filter((r) => "entry" in r).length, 0),
+                0,
+              );
+            return (
+              // The decisions by cause — Behaviour, Elements, Layout; each its
+              // groups first (largest first, decide-v3), then its rows. Under «All» the groups' rows stay below as well.
+              <section key={section} data-section={section}>
+                <div className="px-1 pt-2.5 text-caption text-muted-foreground uppercase">
+                  {SECTION_WORDS.head(
+                    SECTION_WORDS[section],
+                    decide ? groupsHere + own.length : groupsHere + rows,
+                  )}
+                </div>
+                {groupsHere > 0 && (
+                  <div data-testid="groups" className="flex flex-col gap-1.5 px-1 pt-1.5 pb-1">
+                    {big.map(card)}
+                    {small.length > 0 && (
+                      <>
+                        <button
+                          type="button"
+                          data-small-groups
+                          onClick={() => setSmallOpen(!smallOpen)}
+                          className="flex items-center gap-1 rounded-md border border-dashed border-border px-2 py-1 text-left text-meta text-muted-foreground"
+                        >
+                          <span aria-hidden>{smallOpen ? "⌄" : "›"}</span>
+                          {GROUP.smallGroups(
+                            small.length,
+                            small.reduce((n, g) => n + g.members.length, 0),
+                          )}
+                        </button>
+                        {(smallOpen || small.some((g) => g.key === chosen)) && small.map(card)}
+                      </>
+                    )}
+                  </div>
+                )}
+                <div className={cn(waits && "opacity-50")}>
+                  {drawPages(here, section)}
+                  {off.length > 0 && (
+                    <ul
+                      className="m-0 flex list-none flex-col gap-1.25 p-0 pt-2"
+                      data-backend-items
+                    >
+                      {off.map((e) => (
+                        <EntryCard key={e.uid} entry={e} mode={mode} />
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              </section>
+            );
+          })}
+          {edits &&
+            !order.length &&
+            filter !== "all" &&
+            !(filter === "remarks" && commentedFiles.length) && (
+              <p className="px-1 py-5 text-center text-ui text-muted-foreground">No items</p>
+            )}
+          {!edits &&
+            entries.some((e) => !isStateLine(e) && !e.left) &&
+            !shownGroups.length &&
+            !(filter === "remarks" && commentedFiles.length > 0) &&
+            !fixes.length &&
+            !entries.some((e) => !isStateLine(e) && !e.left && matches(e)) && (
+              <p className="px-1 py-5 text-center text-ui text-muted-foreground">No items</p>
+            )}
+          <PageNoiseBlock />
+          <StateLines lines={lines} />
+          <EarlierStates />
+          <HiddenTestOnly />
+          <ElsewhereTasks />
+          <UncomparedRow />
+          <NoisyRow />
+          {/* The pages of `routes` nobody opened, and what of the branch cannot change what the app does. */}
+          <UnviewedRoutes />
+          {edits && <Basket />}
+          {filter === "remarks" && <CommentedFiles />}
+          {decide && <CommentedFiles fixed />}
+          {!reasonsOn && <BranchNotes />}
+          <ScenariosSection />
+        </>
+      )}
     </div>
   );
 }

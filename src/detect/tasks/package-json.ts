@@ -340,12 +340,9 @@ function scriptSource(cwd: string, key: string): string {
   return cwd === "." ? `package.json#scripts.${key}` : `${cwd}/package.json#scripts.${key}`;
 }
 
-export const detectPackageJsonTasks: Detector = (project) => {
-  const findings: Finding[] = [];
-  const rootPkg = safeParseJson(project.read("package.json"));
-  const pmInfo = detectPm(project);
-  if (pmInfo.installFinding) findings.push(pmInfo.installFinding);
-
+/** The root package, the workspaces and the apps beside the root that no workspace declares: each with its `package.json`. */
+// biome-ignore lint/suspicious/noExplicitAny: parsed, untyped package.json contents
+function packagesOf(project: ProjectFiles, rootPkg: any): Workspace[] {
   const patterns = getWorkspacePatterns(project, rootPkg);
   const workspaceDirs = expandWorkspaceGlobs(project, patterns);
 
@@ -362,6 +359,97 @@ export const detectPackageJsonTasks: Detector = (project) => {
     const base = dir.split("/").pop() ?? dir;
     entries.push({ cwd: dir, name: base, pkg });
   }
+  return entries;
+}
+
+type ServiceFinding = Extract<Finding, { kind: "service" }>;
+
+/** The script `key` of a package as a service: its command, and how its server takes the port. */
+function scriptAsService(
+  entry: Workspace,
+  key: string,
+  script: string,
+  confidence: ServiceFinding["confidence"],
+  pmInfo: PmInfo,
+): ServiceFinding {
+  // A script that opens a browser, and is one command: its line runs past the script, without the flag.
+  const open = withoutOpenFlag(script);
+  const cut = open && !CHAIN.test(script) ? open.body : undefined;
+  let fixed: FlagPort | undefined = flagPort(cut ?? script, pmInfo);
+  if (cut && fixed && !fixed.past) {
+    fixed = { ...fixed, past: pastWithEnv(`${cut} ${fixed.flag} "$PORT"`, pmInfo.exec) };
+  }
+  return {
+    kind: "service",
+    name: entry.name,
+    cwd: entry.cwd,
+    command: cut ? pastWithEnv(cut, pmInfo.exec) : `${pmInfo.name} run ${key}`,
+    source: scriptSource(entry.cwd, key),
+    confidence,
+    ...(readsPort(script) ? { readsPort: true } : {}),
+    ...(open ? { opensBrowser: { flag: open.removed, removed: !!cut } } : {}),
+    ...(fixed ? { flagPort: fixed } : {}),
+  };
+}
+
+/** The flags that name the package a script is run in: its folder or its name. */
+const IN_PACKAGE = new Set([
+  "-w",
+  "--workspace",
+  "--prefix",
+  "-C",
+  "--dir",
+  "--cwd",
+  "-F",
+  "--filter",
+]);
+
+/** `npm run dev -w apps/web` → the package it names (none — the root) and the script; undefined — not one plain script. */
+function plainScriptRun(command: string): { at?: string; script: string } | undefined {
+  const inFolder = /^cd\s+([\w@./-]+)\s*&&\s*(.+)$/.exec(command.trim());
+  const words = (inFolder?.[2] ?? command).trim().split(/\s+/);
+  if (!/^(npm|pnpm|yarn|bun)$/.test(words.shift() ?? "")) return undefined;
+  let at = inFolder?.[1];
+  const rest: string[] = [];
+  for (let i = 0; i < words.length; i++) {
+    const [flag = "", inline] = (words[i] as string).split("=", 2);
+    if (IN_PACKAGE.has(flag)) at = inline ?? words[++i];
+    else if (flag === "workspace" && !rest.length) at = words[++i];
+    else rest.push(words[i] as string);
+  }
+  if (rest[0] === "run" || rest[0] === "run-script") rest.shift();
+  const [script, ...more] = rest;
+  // An argument after the script, a chain, a variable: the line says more than the script does.
+  if (!script || more.length || !/^[\w:.-]+$/.test(script)) return undefined;
+  return { ...(at ? { at } : {}), script };
+}
+
+/**
+ * The service behind a line that only runs a script of a package (`npm run dev -w apps/web` of a Procfile): the script
+ * says which folder it lives in and how its server takes the port, the line does not.
+ */
+export function serviceOfScriptRun(
+  project: ProjectFiles,
+  command: string,
+): ServiceFinding | undefined {
+  const run = plainScriptRun(command);
+  if (!run) return undefined;
+  const at = run.at?.replace(/^\.\//, "").replace(/\/$/, "") ?? ".";
+  const entry = packagesOf(project, safeParseJson(project.read("package.json"))).find(
+    (e) => e.cwd === at || (at !== "." && e.pkg?.name === at),
+  );
+  const script = entry?.pkg?.scripts?.[run.script];
+  if (!entry || typeof script !== "string") return undefined;
+  return scriptAsService(entry, run.script, script, "sure", detectPm(project));
+}
+
+export const detectPackageJsonTasks: Detector = (project) => {
+  const findings: Finding[] = [];
+  const rootPkg = safeParseJson(project.read("package.json"));
+  const pmInfo = detectPm(project);
+  if (pmInfo.installFinding) findings.push(pmInfo.installFinding);
+
+  const entries = packagesOf(project, rootPkg);
 
   const serviceFindings: Array<{ finding: Finding; isRoot: boolean }> = [];
 
@@ -373,26 +461,9 @@ export const detectPackageJsonTasks: Detector = (project) => {
     for (const { key, confidence } of SERVICE_SCRIPTS) {
       const scriptValue = scripts[key];
       if (typeof scriptValue === "string") {
-        // A script that opens a browser, and is one command: its line runs past the script, without the flag.
-        const open = withoutOpenFlag(scriptValue);
-        const cut = open && !CHAIN.test(scriptValue) ? open.body : undefined;
-        let fixed: FlagPort | undefined = flagPort(cut ?? scriptValue, pmInfo);
-        if (cut && fixed && !fixed.past) {
-          fixed = { ...fixed, past: pastWithEnv(`${cut} ${fixed.flag} "$PORT"`, pmInfo.exec) };
-        }
         serviceFindings.push({
           isRoot: entry.cwd === ".",
-          finding: {
-            kind: "service",
-            name: entry.name,
-            cwd: entry.cwd,
-            command: cut ? pastWithEnv(cut, pmInfo.exec) : `${pmInfo.name} run ${key}`,
-            source: scriptSource(entry.cwd, key),
-            confidence,
-            ...(readsPort(scriptValue) ? { readsPort: true } : {}),
-            ...(open ? { opensBrowser: { flag: open.removed, removed: !!cut } } : {}),
-            ...(fixed ? { flagPort: fixed } : {}),
-          },
+          finding: scriptAsService(entry, key, scriptValue, confidence, pmInfo),
         });
         break; // priority chain: dev, else start:dev, else serve, else start
       }

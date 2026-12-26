@@ -1,8 +1,8 @@
 // Small pieces shared by the narrow window's pages and the status screen: the page's column and its top line,
 // the repository's name, the «⋯» of a review and the confirmation of removing one. (The old status chip is
 // gone: a review's state is `ReviewStateBadge`, its words the rows' and the status header's.)
-import { MoreHorizontal } from "lucide-react";
-import { type ReactNode, useState } from "react";
+import { ChevronDown, ChevronRight, MoreHorizontal } from "lucide-react";
+import { type ComponentProps, type ReactNode, useState } from "react";
 import {
   AlertDialog,
   AlertDialogCancel,
@@ -19,8 +19,10 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { FOCUS_OUTLINE } from "@/components/ui/work";
 import { cn } from "@/lib/utils";
-import { REVIEW_DIALOG, STATUS_WORD } from "../../../text/shell-words.js";
+import { shellQuote } from "../../../shell.js";
+import { REVIEW_DIALOG, restoreCommand, STATUS_WORD } from "../../../text/shell-words.js";
 import { ThemeButton } from "../theme";
 
 /** The narrow window's page: the shell's tint, one column the width of the window. */
@@ -41,6 +43,39 @@ export function TopBar({ children }: { children: ReactNode }) {
       {children}
       <ThemeButton className="grid size-5.5 shrink-0 place-items-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground [&_svg]:size-3.25" />
     </header>
+  );
+}
+
+/** What is there for whoever wants it, shut: a quiet line that opens it. */
+export function Fold({
+  label,
+  open,
+  onToggle,
+  children,
+  ...rest
+}: {
+  label: string;
+  open: boolean;
+  onToggle: () => void;
+  children: ReactNode;
+} & ComponentProps<"div">) {
+  const Icon = open ? ChevronDown : ChevronRight;
+  return (
+    <div {...rest}>
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={onToggle}
+        className={cn(
+          "inline-flex cursor-pointer items-center gap-1 rounded-sm text-ui text-muted-foreground hover:text-foreground",
+          FOCUS_OUTLINE,
+        )}
+      >
+        <Icon aria-hidden className="size-3" strokeWidth={1.8} />
+        {label}
+      </button>
+      {open && <div className="mt-2">{children}</div>}
+    </div>
   );
 }
 
@@ -71,7 +106,11 @@ export function DeleteReviewDialog({
           <AlertDialogTitle>
             {REVIEW_DIALOG.removeTitle} <span className="font-mono">{branch}</span>?
           </AlertDialogTitle>
-          <AlertDialogDescription>{REVIEW_DIALOG.removeText}</AlertDialogDescription>
+          <AlertDialogDescription>
+            {REVIEW_DIALOG.removeText}{" "}
+            <span className="font-mono">{restoreCommand(shellQuote(branch))}</span>{" "}
+            {REVIEW_DIALOG.removeTextTail}
+          </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
           <AlertDialogCancel variant="soft" size="24">

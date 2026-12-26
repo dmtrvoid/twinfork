@@ -6,6 +6,7 @@ import { useSyncExternalStore } from "react";
 import { createStore } from "../store";
 import { LENS_ZOOM_MAX, LENS_ZOOM_MIN, LENS_ZOOMS, type LensZoom } from "./geometry";
 import type { CompareActions } from "./model";
+import { rowLeft } from "./review/refusal";
 
 type WideView = "side" | "swipe";
 type NarrowView = "stacked" | "side" | "swipe";
@@ -25,13 +26,10 @@ export interface LensView {
   scrollX: number;
   /** The band's height the person dragged it to; null — its own (right under the element). */
   band: number | null;
+  /** The person asked for the whole element where the lens shows the chosen edit's part of it; until another choice. */
+  whole: boolean;
   /** The row J / K stand on (a change's id); null — none yet. */
   row: string | null;
-  /**
-   * What was said at a row and refused — said under that row until the next word at a row
-   * or a step of J / K (lens-rows.ts `markAtRow`); null — none.
-   */
-  refusal: { row: string; text: string } | null;
 }
 
 export const lensView = createStore<LensView>({
@@ -42,21 +40,23 @@ export const lensView = createStore<LensView>({
   scroll: 0,
   scrollX: 0,
   band: null,
+  whole: false,
   row: null,
-  refusal: null,
 });
 
 export const useLensView = (): LensView => useSyncExternalStore(lensView.subscribe, lensView.get);
 
 /** Open the lens of an item, or close it (null): the row starts anew either way. */
 export function openLens(actions: Pick<CompareActions, "openLens">, uid: string | null) {
-  lensView.set({ row: null, refusal: null, scroll: 0, scrollX: 0 });
+  rowLeft();
+  lensView.set({ row: null, scroll: 0, scrollX: 0 });
   actions.openLens(uid);
 }
 
 /** Open the lens of a group (its key), or close the lens (null): the row starts anew either way. */
 export function openGroupLens(actions: Pick<CompareActions, "openGroupLens">, key: string | null) {
-  lensView.set({ row: null, refusal: null, scroll: 0, scrollX: 0 });
+  rowLeft();
+  lensView.set({ row: null, scroll: 0, scrollX: 0 });
   actions.openGroupLens(key);
 }
 
@@ -66,7 +66,8 @@ export function stepRow(ids: readonly string[], by: 1 | -1) {
   const at = ids.indexOf(lensView.get().row ?? "");
   const next =
     at < 0 ? (by > 0 ? 0 : ids.length - 1) : Math.min(ids.length - 1, Math.max(0, at + by));
-  lensView.set({ row: ids[next] ?? null, refusal: null });
+  rowLeft();
+  lensView.set({ row: ids[next] ?? null });
 }
 
 /** ← → move the swipe's curtain by a tenth of the frame. */
