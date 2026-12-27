@@ -7,9 +7,10 @@
 // looked at uncommitted work (commit it); the review is stopped and the new code waits for it; new
 // code the review takes up by itself.
 
+import { baseOf } from "../branch-start.js";
 import {
-  baseOf,
   codeMoved,
+  commitsBetween,
   isAncestor,
   mainRef,
   newestCodeCommit,
@@ -18,7 +19,7 @@ import {
 import { isSnapshot } from "../git/snapshot.js";
 import { shellQuote } from "../shell.js";
 import { BASE_MOVED, MERGE_REFUSAL } from "../text/review-words.js";
-import type { Pair } from "../types.js";
+import { followsStopped, type Pair } from "../types.js";
 import { leftOut } from "./commit-work.js";
 import { type MergeRefused, refuse } from "./merge.js";
 import type { Round } from "./types.js";
@@ -64,8 +65,13 @@ export async function reviewedCodeRefusal(
   }
   if (!checked) return refuse("not-reviewed", words.notReviewed);
   // The same code on another merge-base is another change against main.
-  if (main && (await baseOf(root, rev, main)) !== checked.base) {
-    return refuse("base-moved", BASE_MOVED);
+  const base = main && (await baseOf(root, branch, rev, main));
+  if (base && base !== checked.base) {
+    // An earlier base: the branch was reset past the merge that brought main in.
+    const said = (await isAncestor(root, base, checked.base))
+      ? words.newCommit(await newestCodeCommit(root, base, rev), true)
+      : BASE_MOVED;
+    return refuse("base-moved", said);
   }
   // The commit the person saw when the dialog opened (`seen`) is what goes — the pair coming up on a new
   // commit by itself makes it the «reviewed code» of a later round, but not the one that was on the screen.
@@ -77,9 +83,11 @@ export async function reviewedCodeRefusal(
         : null;
   if (!from) return null;
   const commit = await newestCodeCommit(root, from, rev);
-  return pair?.status === "stopped" && !pair.autoFollow
-    ? refuse("stopped", words.stopped(commit))
-    : refuse("new-commit", words.newCommit(commit));
+  // Other code with no commit of code on top: the branch was reset to an earlier one.
+  const back = !(await commitsBetween(root, rev, [from], 1)).count;
+  return pair?.status === "stopped" && !followsStopped(pair)
+    ? refuse("stopped", words.stopped(commit, back))
+    : refuse("new-commit", words.newCommit(commit, back));
 }
 
 /** Is there code in `rev` the screen of `seen` did not have? A commit the keeper cannot read is not the one that was seen. */

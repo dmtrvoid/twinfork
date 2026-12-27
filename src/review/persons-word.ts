@@ -1,6 +1,6 @@
 // The person's word is taken only from the portal. A copy of the review that comes from the branch (`.twinfork/state.json`)
 // is written by the agent whose work is reviewed: once the keeper has the review itself, such a copy brings the agent's
-// answers and nothing said for the person — nothing accepted, nothing taken back. A keeper with no review of its own
+// answers and nothing said for the person — nothing accepted or read, nothing taken back. A keeper with no review of its own
 // (another machine, a draft that was lost) reads the copy whole: the decisions travel with the branch. Pure.
 import { isLive } from "./notes.js";
 import { isTaskText } from "./start-over.js";
@@ -13,6 +13,7 @@ const spoke = (r: ReviewFile): boolean =>
   r.startedOverAt !== undefined ||
   !!r.branchNotes?.length ||
   !!r.changes?.length ||
+  !!r.reads?.length ||
   r.items.some((i) => i.thread.some((m) => isPersons(m) && !isTaskText(i, m)));
 
 /** All the person said on the item is comments: they ask for work, none of them decides or takes anything back. */
@@ -35,7 +36,7 @@ function answersOnly({ accepted: _a, withdrawn: _w, ...note }: BranchNote): Bran
  */
 export function agentsPart(mine: ReviewFile, theirs: ReviewFile): ReviewFile {
   const silent = !spoke(mine);
-  const { branchNotes, changes: _c, startedOverAt: _s, joined: _j, ...rest } = theirs;
+  const { branchNotes, changes: _c, reads: _r, startedOverAt: _s, joined: _j, ...rest } = theirs;
 
   const own = new Set(mine.branchNotes?.map((n) => n.id));
   const notes = (branchNotes ?? [])

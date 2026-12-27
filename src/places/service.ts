@@ -3,11 +3,12 @@
 // said here. In memory only: a new commit starts it over. It never touches the review: a record opened out of sight shows
 // nothing to the person.
 import type { BranchPlaces } from "../branchmap/places-at.js";
-import { routeOf } from "../branchmap/templates.js";
+import { addressesOf, routeOf } from "../branchmap/templates.js";
 import { pathname } from "../text/address.js";
 import type { Pair } from "../types.js";
 import { hasParam, nounOf } from "./addresses.js";
 import { PlaceSearch, placeKey } from "./search.js";
+import { lookedInto, soughtOut } from "./sought.js";
 import type {
   EditPlace,
   EditPlaces,
@@ -32,6 +33,10 @@ interface PairPlaces {
   /** The walks by buttons, by `app␟address`, and the way each found to an edit (uid). */
   pressed: Map<string, PressSearch>;
   ways: Map<string, PressedWay>;
+  /** The places a page of whose list did not answer: what records stand behind it nobody knows. */
+  unlisted: Set<string>;
+  /** The edits (uids) the walk saw on a page as it opened: that is no way by buttons, and no «nothing showed» either. */
+  opening: Set<string>;
 }
 
 export class Places {
@@ -49,6 +54,8 @@ export class Places {
         now,
         pressed: new Map(),
         ways: new Map(),
+        unlisted: new Set(),
+        opening: new Set(),
         search: new PlaceSearch(
           (app) => fresh.now.templates(app),
           (app, path) => fresh.now.opened.some((o) => o.app === app && o.page === path),
@@ -64,9 +71,11 @@ export class Places {
 
   async reply(pair: Pair): Promise<PlacesReply> {
     const p = await this.of(pair);
+    const edits = p ? p.now.edits.map((e) => editPlaces(e, p)) : [];
+    if (p) tellSought(p, edits);
     return {
       sha: pair.sides.branch.sha,
-      edits: p ? p.now.edits.map((e) => editPlaces(e, p)) : [],
+      edits,
       ...(p?.pressed.size ? { pressed: [...p.pressed.values()] } : {}),
     };
   }
@@ -95,7 +104,9 @@ export class Places {
     if (done) {
       const at = p.search.current;
       if (at) p.search.hear(at.app, done.links);
-      if (!p.search.readList(done.n))
+      if (p.search.readList(done.n)) {
+        if (done.unread && at) p.unlisted.add(placeKey(at.app, at.template));
+      } else
         p.search.looked(
           done.n,
           done.unread || !at
@@ -124,6 +135,7 @@ export class Places {
     const late = !!had && had.state !== "looking" && walk.state === "looking" && walk.tried > 0;
     if (!late) p.pressed.set(key, walk);
     // What the page shows as it opens is no way by buttons: its address is.
+    if (look && !look.steps.length) await this.seenOpening(p, look, app, path);
     const found = look?.steps.length ? await this.shownBy(p, look, app, path) : new Map();
     for (const [uid, told] of found) {
       const way: PressedWay = { app, path, steps: look?.steps ?? [], ...told };
@@ -133,6 +145,13 @@ export class Places {
     }
     await this.tell(pair);
     return look?.kept ? [] : [...found.keys()];
+  }
+
+  private async seenOpening(p: PairPlaces, look: PressLook, app: string | null, path: string) {
+    const template = routeOf(p.now.templates(app), path) ?? path;
+    const { maybe } = p.now.explain(look.entries, app, template);
+    for (const uid of [...(await this.shownBy(p, look, app, path)).keys(), ...maybe])
+      p.opening.add(uid);
   }
 
   /** The edits a button showed, with what told each; a button left to the person — those written where it is. */
@@ -190,6 +209,22 @@ export class Places {
   }
 }
 
+/**
+ * Tell the branch of which edits everything was looked through and no way found (sought.ts), and of which that is not so — only
+ * of those this keeper has looked into.
+ */
+function tellSought(p: PairPlaces, edits: readonly EditPlaces[]): void {
+  const walks = [...p.pressed.values()];
+  const out: string[] = [];
+  const not: string[] = [];
+  for (const e of edits) {
+    const doubt = p.opening.has(e.uid) || e.places.some((x) => x.search && p.unlisted.has(x.key));
+    if (!doubt && soughtOut(e, walks)) out.push(e.uid);
+    else if (doubt || lookedInto(e, walks)) not.push(e.uid);
+  }
+  p.now.sought(out, not);
+}
+
 /** How sure a way is: shown there; told by words, by code that ran; behind a button nobody pressed. */
 const doubt = ({ by, kept }: PressedWay): number => (kept ? 3 : by?.how === "ran" ? 2 : by ? 1 : 0);
 
@@ -197,10 +232,12 @@ function editPlaces(
   { uid, where, shownAt }: BranchPlaces["edits"][number],
   { now, search, ways }: PairPlaces,
 ): EditPlaces {
-  const places = where.places.map(({ app = null, template, source, screen }): EditPlace => {
+  const places = where.places.map((place): EditPlace => {
+    const { app = null, template, also, source, screen } = place;
     const templates = now.templates(app);
     const here = (at: { app: string | null; page: string }) =>
-      (!app || !at.app || at.app === app) && routeOf(templates, at.page) === template;
+      (!app || !at.app || at.app === app) &&
+      addressesOf(place).includes(routeOf(templates, at.page) ?? "");
     const records = search.records(app, template);
     const said = (path: string): Instance => ({
       path,
@@ -222,6 +259,7 @@ function editPlaces(
       key: placeKey(app, template),
       app,
       template,
+      ...(also ? { also } : {}),
       source,
       ...(screen ? { screen } : {}),
       known: plain ? 1 : records.length,

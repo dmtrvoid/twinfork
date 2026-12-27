@@ -3,15 +3,21 @@
 // it), the stream back after a break. No ticking but of the row that counts (PreparePanel.tsx): the window may stand open for
 // hours — one timeout, to the moment time alone changes the panel (`until`).
 import { useEffect, useState } from "react";
+import type { ReasonsFile } from "../../../reasons/types.js";
 import type { Pair } from "../../../types.js";
 import { keeper } from "../../keeper";
 import { agentConnected, type Prepare, prepareOf, type Telling, tellingFrom } from "./prepare";
+import { useWays } from "./use-ways";
 
 export function usePrepare(pair: Pair): Prepare {
   const { hash, branch } = pair;
   // A telling is of the pair's commits: of others it is not known yet.
   const at = `${pair.sides.base.sha}..${pair.sides.branch.sha}`;
-  const [telling, setTelling] = useState<{ at: string; of: Telling } | null>(null);
+  const [telling, setTelling] = useState<{
+    at: string;
+    of: Telling;
+    file?: ReasonsFile;
+  } | null>(null);
   const [agent, setAgent] = useState<boolean | null>(null);
   /** How many times the keeper said that the telling, or who is on the branch, changed. */
   const [told, setTold] = useState(0);
@@ -43,7 +49,8 @@ export function usePrepare(pair: Pair): Prepare {
   useEffect(() => {
     let alive = true;
     keeper.review.reasons(hash).then(
-      (r) => alive && setTelling({ at, of: tellingFrom(r) }),
+      (r) =>
+        alive && setTelling({ at, of: tellingFrom(r), ...("version" in r ? { file: r } : {}) }),
       // What was known stays; nothing was — nobody told it, as far as anyone can say: the screen is not held by a refusal.
       () => alive && setTelling((had) => (had?.at === at ? had : { at, of: { told: null } })),
     );
@@ -64,14 +71,23 @@ export function usePrepare(pair: Pair): Prepare {
     };
   }, [hash, came]);
 
+  const known = telling?.at === at ? telling : null;
+  /** The panel was drawn: it does not give way to «Loading…» for a moment. */
+  const [drawn, setDrawn] = useState(false);
+  // Only an agent names the ways to its changes: a model's telling is of the diff alone.
+  const opening = useWays(pair, known?.file?.by.who === "agent" ? known.file : null, drawn);
+
   /** The clock as it was last looked at. */
   const [now, setNow] = useState(Date.now);
   const shown = prepareOf({
     pair,
-    telling: telling?.at === at ? telling.of : null,
+    telling: known?.of ?? null,
     agent,
+    opening,
     now,
   });
+  const panel = shown.view === "panel";
+  useEffect(() => setDrawn(panel), [panel]);
   const until = shown.view === "panel" ? shown.until : undefined;
   useEffect(() => {
     if (until === undefined) return;

@@ -49,15 +49,23 @@ export interface BranchEdit {
 /** An edit as the lines it holds: what a cut of a diff is checked by. */
 export type Cut = Pick<BranchEdit, "tier" | "parts">;
 
-/** `roots` — the folders of the project's services and packages (`readDiff`): what kind a file is is read below them. */
-export function editsOf(files: readonly EditedFile[], roots: readonly string[]): BranchEdit[] {
-  const inBasket = (f: EditedFile) => unshownKind(f.path, roots) !== null || TOOLS.test(f.path);
+/**
+ * `roots` — the folders of the project's services and packages (`readDiff`): what kind a file is is read below them.
+ * `loaded` — the texts the app loads (`readDiff`): not documents, each whole one edit.
+ */
+export function editsOf(
+  files: readonly EditedFile[],
+  roots: readonly string[],
+  loaded: ReadonlySet<string> = new Set(),
+): BranchEdit[] {
+  const notCode = (f: EditedFile) => unshownKind(f.path, roots) !== null || TOOLS.test(f.path);
+  const inBasket = (f: EditedFile) => notCode(f) && !loaded.has(f.path);
   const around = aroundOf(files, (f) => !inBasket(f) && !isLockfile(f.path));
   // Nothing but documents changed: they are the branch's whole edit, and a site may draw them as its pages.
-  const documents = files.every((f) => inBasket(f) || isLockfile(f.path));
+  const documents = files.every((f) => notCode(f) || isLockfile(f.path));
   const pieces = files.flatMap((f) => {
-    if (documents && unshownKind(f.path, roots) === "doc" && f.hunks.length)
-      return [wholeFile(f, "item")];
+    const isText = loaded.has(f.path) || (documents && unshownKind(f.path, roots) === "doc");
+    if (isText && f.hunks.length) return [wholeFile(f, "item")];
     const tier = inBasket(f) ? "basket" : "item";
     if (!f.hunks.length) return [lineless(f, tier)];
     // With no text to compare nothing says that it changes nothing.

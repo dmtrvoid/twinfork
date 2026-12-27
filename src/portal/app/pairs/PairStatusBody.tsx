@@ -14,9 +14,10 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { StateIcon } from "@/components/work";
 import { cn } from "@/lib/utils";
 import { FAILING_TAIL, failingLines, failingTitle } from "../../../text/failing-words.js";
+import { END } from "../../../text/review-words.js";
 import { REVIEW_WORD, STATUS_WORD } from "../../../text/shell-words.js";
 import { START_WORDS } from "../../../text/start-words.js";
-import type { Pair } from "../../../types.js";
+import { followsStopped, opensRounds, type Pair } from "../../../types.js";
 import { LimitDialog } from "../branches/LimitDialog";
 import { useStartReview } from "../branches/start";
 import { Link, navigate } from "../router";
@@ -73,9 +74,11 @@ function Title({ pair: p, elapsed }: { pair: Pair; elapsed: string }) {
       : p.status === "failed" && failed
         ? STEP_NAMES[failed.id].toLowerCase()
         : "";
-  const head = { starting: "Starting", ready: "Ready", failed: "Step failed:", stopped: "Stopped" }[
-    p.status
-  ];
+  const head = isMergedOver(p)
+    ? END.merged.title
+    : { starting: "Starting", ready: "Ready", failed: "Step failed:", stopped: "Stopped" }[
+        p.status
+      ];
   return (
     <h1 className="text-lg font-semibold" data-testid="status-title">
       <span className={cn(p.status === "failed" && "text-danger")}>{head}</span>
@@ -89,9 +92,21 @@ function Title({ pair: p, elapsed }: { pair: Pair; elapsed: string }) {
   );
 }
 
+/**
+ * Merged, and its versions stopped: the review is over, nothing here calls the person back to it. One merged here stays
+ * over when its branch is deleted or gets a commit of the agent's own files alone; with new code on the branch it is not.
+ */
+const isMergedOver = (p: Pair) =>
+  p.status === "stopped" &&
+  (p.liveness === "merged" ||
+    (!!p.mergeStopped && p.liveness !== "reset" && !p.behind?.branch && !p.follow));
+
+/** The next work opens here by itself (`END.merged.over`): on a branch that is gone it cannot. */
+const nextWork = (p: Pair) => p.liveness !== "branch-gone" && opensRounds(p);
+
 /** «Follow the branch»: one switch, and what it does said under it. */
 function FollowSwitch({ pair: p }: { pair: Pair }) {
-  const on = p.autoFollow === true;
+  const on = followsStopped(p);
   const [busy, setBusy] = useState(false);
   // A deleted branch has no next commit: nothing to switch. Its agent's folder gone, it is followed; merged
   // or set back to main, the agent's next commit is a round again.
@@ -163,7 +178,7 @@ function Head({
       <div className="ml-auto flex shrink-0 items-center gap-1.5">
         {stopped ? (
           <Button
-            variant="pri"
+            variant={isMergedOver(p) ? "soft" : "pri"}
             size="24"
             disabled={busy || !!start.busy}
             onClick={() => void start.restart(p.hash, p.branch)}
@@ -206,7 +221,7 @@ function Plaque({ children, danger }: { children: ReactNode; danger?: boolean })
   );
 }
 
-/** The steps under the prompt of a project that did not start: there for whoever wants them, shut. */
+/** The steps under the prompt of a project that did not start, or of a review that is over: there for whoever wants them, shut. */
 function FoldedSteps({ children }: { children: ReactNode }) {
   const [open, setOpen] = useState(false);
   return (
@@ -257,6 +272,7 @@ function Status({ pair: p, inPanel }: { pair: Pair; inPanel: boolean }) {
   const took = upMs === null ? "" : ` Up in ${dur(upMs)}.`;
   const elapsed = p.status === "starting" && start !== null ? dur(now - start) : "";
   const ready = p.status === "ready";
+  const over = isMergedOver(p);
   const failing = { base: p.sides.base.failing, branch: p.sides.branch.failing };
   const failingHead = ready ? failingTitle(failing) : null;
   // An older commit's screen sends nothing: the review takes words for the latest commit only.
@@ -290,6 +306,12 @@ function Status({ pair: p, inPanel }: { pair: Pair; inPanel: boolean }) {
       <div className="min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto flex w-full max-w-185 flex-col gap-3 px-4 py-4">
           <Title pair={p} elapsed={elapsed} />
+          {over && (
+            <div className="flex flex-col gap-2 text-ui leading-snug">
+              <p className="font-semibold">{END.merged.over(nextWork(p))}</p>
+              <p className="text-muted-foreground">{END.merged.record(p.branch)}</p>
+            </div>
+          )}
           <FollowSwitch pair={p} />
           <ActionError scope={pairScope(p.hash)} />
           {setup && message && (
@@ -343,7 +365,7 @@ function Status({ pair: p, inPanel }: { pair: Pair; inPanel: boolean }) {
               {STATUS_WORD.startingEnd}
             </Plaque>
           )}
-          {p.status === "stopped" && <Plaque>{STATUS_WORD.stopped}</Plaque>}
+          {p.status === "stopped" && !over && <Plaque>{STATUS_WORD.stopped}</Plaque>}
           {ready ? (
             <Tabs value={tab} onValueChange={(v) => setTab(v as Tab)} className="gap-3">
               <TabsList variant="pill">
@@ -361,7 +383,7 @@ function Status({ pair: p, inPanel }: { pair: Pair; inPanel: boolean }) {
                 <Logs pair={p} />
               </TabsContent>
             </Tabs>
-          ) : setup ? (
+          ) : setup || over ? (
             <FoldedSteps>{steps}</FoldedSteps>
           ) : (
             steps

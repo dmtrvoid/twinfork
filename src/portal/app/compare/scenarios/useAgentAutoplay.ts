@@ -1,7 +1,8 @@
 // On opening the review the screen walks the agent's scenarios by itself (autoplay.ts says when and which), once per
-// commit of the branch in this browser. Mount once in the compare screen, after `useReplayFromCli` (which loads the list).
-// Not on a branch told as reasons: there the reason in focus plays its own way (panel/open-change.tsx). Both at once put the
-// screen of one change under the card of another, for minutes, with the walk's plate folded away.
+// commit of the branch in this browser, and once more after each «Start over». Mount once in the compare screen, after
+// `useReplayFromCli` (which loads the list). Not on a branch told as reasons: there the reason in focus plays its own way
+// (panel/open-change.tsx). Both at once put the screen of one change under the card of another, for minutes, with the walk's
+// plate folded away.
 // The walk is the session's ordinary queue, like «▶ Play all» over the agent's files, marked as the screen's
 // (`QueueView.auto`), so the canvas says what goes on (AgentWay.tsx). Any input of the person's ends it: Stop, Esc, a click
 // in a site (the session hears it as an action, or the window's blur with a frame focused), R, an address opened,
@@ -15,7 +16,7 @@ import { useCompare } from "../model";
 import { autoplayKey, toWalk, walking } from "./autoplay";
 import { playAuto, useLayer } from "./runs";
 
-/** The pair's commits walked (or left to the person) in this browser: a reload or a second visit does not walk again. */
+/** The marks walked (or left to the person) in this browser (`playMark`): a reload or a second visit does not walk again. */
 const walked = marks("twinfork.walked:", "walked");
 
 /** The walk's plate stands: the player under the site keeps quiet meanwhile — one voice for one run. */
@@ -34,6 +35,7 @@ export function useAgentAutoplay(hash: string) {
     sha: state.view?.sides.branch.sha ?? null,
     recording: state.recording,
     scenarios: state.scenarios,
+    review: state.review?.review ?? null,
   };
   const list = L.hash === hash ? L.list : null;
   const key = autoplayKey(screen, list);

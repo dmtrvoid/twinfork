@@ -5,7 +5,7 @@
 import { useSyncExternalStore } from "react";
 import { SIDES } from "../../../types.js";
 import { createStore } from "../store";
-import { type Snaps, takeSnaps } from "./lens-snap";
+import { pictureOf, type Snaps, takeSnaps } from "./lens-snap";
 import type { CompareState } from "./model";
 
 /** `draw` — the live page dimmed, its picture on the way; `stand` — the picture in its place; `lift` — it fades out. */
@@ -35,7 +35,7 @@ export function keepPage(scale: number, leave: () => void) {
       const go = next;
       next = null;
       if (!go) return;
-      const any = pics && SIDES.some((s) => pics[s] && pics[s] !== "failed");
+      const any = pics && SIDES.some((s) => pictureOf(pics[s]));
       put(any ? { phase: "stand", pics } : null);
       go();
     });

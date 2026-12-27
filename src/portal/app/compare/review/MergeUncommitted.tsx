@@ -89,7 +89,7 @@ export function MergeUncommitted({
   const readyWithout =
     ready ||
     (count.standing === "untold" &&
-      count.blind.length === 0 &&
+      count.toRead === 0 &&
       count.held.every((place) => isPlaceIn(place, files)));
 
   const without = rest && readyWithout;

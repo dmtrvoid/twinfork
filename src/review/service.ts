@@ -10,7 +10,8 @@ import { HttpError } from "../http-error.js";
 import type { ScenarioDirs } from "../scenarios/dirs.js";
 import { ScenarioStore } from "../scenarios/store.js";
 import { type SummaryPreview, summarize, summaryPreview } from "../summary/summary.js";
-import { untoldPieces, unviewedList } from "../text/hold-words.js";
+import { untoldPieces } from "../text/hold-words.js";
+import { READ } from "../text/pile-words.js";
 import {
   BRANCH_NOTES,
   COMMIT_WORK,
@@ -50,7 +51,13 @@ import { branchReviewNow, readBranchReview, stateAtTip } from "./branch-review.j
 import { checkedAccept } from "./by-eye.js";
 import type { Told } from "./changes.js";
 import { type CommitFiles, commitToBranch } from "./commit.js";
-import { feedbackSubject, mergeSubject, resultSubject, workMessage } from "./commit-words.js";
+import {
+  feedbackSubject,
+  leftWords,
+  mergeSubject,
+  resultSubject,
+  workMessage,
+} from "./commit-words.js";
 import { commitWork, leftOut } from "./commit-work.js";
 import { codeChangesOf, notCheckedOf } from "./counting.js";
 import { type FeedbackContext, renderFeedback, TASKS } from "./feedback.js";
@@ -59,6 +66,7 @@ import {
   type DiscardResult,
   deleteBranch,
   discardRefusal,
+  earlierRefusal,
   type MergeRefused,
   type MergeResult,
   mergeBranch,
@@ -68,7 +76,7 @@ import {
 } from "./merge.js";
 import { writeMergeNews } from "./merge-news.js";
 import { toBranch } from "./notes.js";
-import { readiness } from "./readiness.js";
+import { heldNames, readiness } from "./readiness.js";
 import { takeBackByItself } from "./refactoring.js";
 import { reviewedCodeRefusal } from "./reviewed-code.js";
 import { ReviewStore } from "./store.js";
@@ -96,12 +104,17 @@ export interface ReviewsDeps {
 }
 
 /**
- * Why a merge is refused: what is not accepted, the open objections to Effects and the accepted items the
- * going round `round` has not seen.
+ * Why a merge is refused: what is not accepted — to show, or the block to accept —, the open objections to Effects, the accepted
+ * items the going round `round` has not seen, what cannot be shown and is not read.
  */
 export function notReady(r: Readiness, round: number): string {
-  const { total, accepted, earlier, recheck } = r.decisions;
+  const { total, accepted, earlier, recheck, toShow, toAccept, toRead } = r.decisions;
   const left = total - accepted;
+  // The person's comment on what is only read: no decision of the count, and it holds the merge all the same.
+  const reads = new Set(r.reads.map((x) => x.id));
+  const said = r.told
+    ? r.told.commented.filter((x) => x.pile === "read").length
+    : r.open.filter((id) => reads.has(id)).length;
   const toLook = r.files.byWait["cannot-see"];
   const notChecked = notCheckedOf(r.files.byWait);
   // The files of «Code changed» and those seen by their route whose edit may not have run.
@@ -110,13 +123,14 @@ export function notReady(r: Readiness, round: number): string {
   const lines = r.files.unshownLines;
   const parts = [
     ...(left ? [`${left} of ${total} not accepted`] : []),
+    ...leftWords({ toShow, toAccept }),
     ...(earlier ? [EARLIER.count(earlier)] : []),
     ...(code ? [REFACTORING.head(code)] : []),
     ...(lines ? [UNSHOWN.head(lines)] : []),
     ...(r.files.partPages ? [QUIET.pagesToLook(r.files.partPages)] : []),
     ...(toLook ? [QUIET.toLook(toLook)] : []),
     ...(notChecked ? [QUIET.notChecked(notChecked)] : []),
-    ...(r.objections || (!r.told && !left && !recheck && !r.notes && !r.unviewed.length)
+    ...(r.objections || (!r.told && !left && !recheck && !r.notes && !toRead && !said)
       ? [OBJECTION.count(r.objections)]
       : []),
     ...(recheck ? [RECHECK.refusal(recheck, round)] : []),
@@ -127,7 +141,8 @@ export function notReady(r: Readiness, round: number): string {
     ...(r.told?.untold.length
       ? [`${untoldPieces(r.told.untold.length)}: ${r.told.untold.join(", ")}`]
       : []),
-    ...(r.unviewed.length ? [`${unviewedList(r.unviewed.length)} ${r.unviewed.join(", ")}`] : []),
+    ...(said && !r.notes ? [READ.waits(said)] : []),
+    ...(toRead ? [`${leftWords({ toRead })}: ${heldNames(r, "unread").join(", ")}`] : []),
   ];
   return left ? parts.join(" · ") : `Not ready: ${parts.join(" · ")}`;
 }
@@ -326,6 +341,7 @@ export class Reviews {
     const ctx: FeedbackContext = {
       intent,
       base: pair.sides.base.sha,
+      ...(pair.start ? { begunOn: pair.start.from } : {}),
       branch: pair.sides.branch.sha,
       scenarios,
       told,
@@ -490,6 +506,12 @@ export class Reviews {
       throw refused(refuse("new-commit", MERGE_REFUSAL.newCommit(rev.slice(0, 7))));
     }
     await this.mustBeReviewedCode(store, pair, rev, seen, undefined, without);
+    // The branch it began on goes first, and nothing decided here changes that: said before what is left to decide, so that no
+    // `--force` is offered which would not pass.
+    if (pair.start) {
+      const first = await earlierRefusal(root, pair.branch, rev, await mainRef(root));
+      if (first) return first;
+    }
     // «I checked these N myself» of the dialog: each such file is accepted with the note «checked by the person» before
     // anything else is read — the final review committed below says it. Only files that wait on such places, and never one
     // the person has an open comment on: that is their last word on it.
@@ -560,13 +582,13 @@ export class Reviews {
    */
   private async tellMerged(pair: Pair, sha: string, d: DecisionCount): Promise<boolean> {
     try {
-      const { accepted, total, unseen } = d;
+      const { accepted, total, toShow, toAccept, toRead } = d;
       const main = localName(await mainRef(this.deps.root));
       const waits = this.deps.agentWaits?.(pair) ?? false;
       const at = Date.now();
       writeMergeNews(this.deps.root, {
         ...{ branch: pair.branch, main, sha, at, accepted, total },
-        ...(unseen ? { unseen } : {}),
+        ...{ toShow, toAccept, toRead },
       });
       return waits;
     } catch (e) {

@@ -1,9 +1,11 @@
 // The card at the top of the item list once nothing is left to decide before it the screen said nothing after the last click. Four states, one place:
 //   complete — everything accepted: «Merge into main…», «Back to chat» (when the agent has one), «Discard branch…»; with a
-//              file accepted without viewing, a round not compared, a page being compared now — what holds it, nothing main;
+//              round not compared, a page being compared now — what holds it, nothing main; with changes not read — they by name,
+//              and «Read the next one» the main button;
 //   comments — everything looked at, some comments: «Send back to agent» is the main one, «Merge anyway…» the quiet one;
-//   sent     — all the comments went out: waiting for the agent's next commit, a new round opens by itself;
-//   merged   — the branch is in main: the review is closed, «Stop environments».
+//   sent     — all the comments went out: waiting for the agent's next commit, the line over the pages will offer it;
+//   merged   — the branch is in main: that is all, both versions stopped by themselves; a quiet «Stop environments» only
+//              for ones that run all the same (started again, or merged past Twinfork).
 // The state is a function of the review and of the pair (`endStateOf`, pure); the card only draws it.
 import { type ComponentProps, useMemo } from "react";
 import { Button } from "@/components/ui/button";
@@ -11,16 +13,18 @@ import { cn } from "@/lib/utils";
 import { lastRemark } from "../../../../review/thread.js";
 import { shellQuote } from "../../../../shell.js";
 import { noteAbout } from "../../../../text/comment-words.js";
-import { HOLD_WORDS, unviewedList } from "../../../../text/hold-words.js";
+import { HOLD_WORDS } from "../../../../text/hold-words.js";
+import { MERGE } from "../../../../text/pile-words.js";
 import { BRANCH_NOTES, DECISION, END, NOT_TAKEN } from "../../../../text/review-words.js";
 import { STATUS_WORD } from "../../../../text/shell-words.js";
-import { reviewedCommit } from "../../../../types.js";
+import { opensRounds, reviewedCommit } from "../../../../types.js";
 import { actOnPair, usePairs } from "../../pairs/store";
 import { navigate } from "../../router";
 import { decides } from "../fresh-press";
 import { canDecide, useCompare } from "../model";
 import { ChatButton } from "./ChatButton";
 import { endStateOf, isOver } from "./end-state";
+import { useGoToLeft } from "./left";
 import { isHeld } from "./merge-standing";
 import { NoteWithdraw } from "./NoteWithdraw";
 import { PathList } from "./PathList";
@@ -30,14 +34,14 @@ import { type Count, notesOfBranch, toRework, useCount, useNotTaken, useReviewVi
 const Btn = (p: ComponentProps<typeof Button>) => <Button className="w-full" size="24" {...p} />;
 
 /** The card of a review where everything is accepted: complete, or what holds the merge. */
-function completeCopy({ standing, accepted, total, blind }: Count) {
+function completeCopy({ standing, accepted, total, held }: Count) {
   if (!isHeld(standing))
     return { glyph: "✓", title: END.complete.title, text: END.complete.text(total) };
   const { title, text } = HOLD_WORDS[standing].card;
   return {
     glyph: standing === "comparing" ? "…" : "!",
     title,
-    text: text(accepted, total, blind.length),
+    text: text(accepted, total, held.length),
   };
 }
 
@@ -46,6 +50,7 @@ export function EndCard() {
   const view = useReviewView();
   const notTaken = useNotTaken();
   const count = useCount();
+  const goToLeft = useGoToLeft();
   const { pairs } = usePairs();
   const hash = state.view?.hash ?? state.pair?.hash;
   const pair = hash ? pairs.get(hash) : undefined;
@@ -55,14 +60,14 @@ export function EndCard() {
   const { owed: notes, withdrawn } = notesOfBranch(view);
   const onItems = rework.redo.length + rework.questions.length + rework.objected.length;
   const comments = onItems + notes.length;
-  const { byEye, blind } = count;
+  const { byEye } = count;
   const kind = endStateOf({
     liveness: known?.liveness,
     canDecide: canDecide(state),
     ready: count.decided,
     conflict: view?.conflict ?? 0,
     total: count.total,
-    unseen: count.told ? count.told.open.length : count.unseen,
+    unseen: count.piled ? count.left : count.unseen,
     recheck: count.recheck,
     comments,
     returned: view?.sent ?? false,
@@ -82,6 +87,7 @@ export function EndCard() {
   const reviewed = known ? reviewedCommit(known) : "";
   // Everything accepted, but not «complete»: the merge is held (merge-standing.ts), and the card says by what.
   const held = kind === "complete" && !count.ready;
+  const unread = held && count.standing === "unread";
   const copy = {
     complete: completeCopy(count),
     comments: { glyph: "✎", title: END.comments.title(comments), text: END.comments.text },
@@ -130,6 +136,11 @@ export function EndCard() {
           )}
         </ul>
       )}
+      {kind === "merged" && (
+        <p className="leading-snug font-medium" data-testid="end-over">
+          {END.merged.over(!!known && opensRounds(known))}
+        </p>
+      )}
       <p className="leading-snug text-muted-foreground">
         {copy.text}
         {kind === "reset" && (
@@ -169,13 +180,13 @@ export function EndCard() {
           {BRANCH_NOTES.willTell(toTell)}
         </p>
       )}
-      {kind === "complete" && blind.length > 0 && (
+      {unread && (
         <div
-          data-testid="end-blind"
+          data-testid="end-unread"
           className="rounded-md bg-kind-changed-soft px-2 py-1.5 text-kind-changed-ink"
         >
-          <b className="font-semibold">{unviewedList(blind.length)}</b>
-          <PathList paths={blind} />
+          <b className="font-semibold">{MERGE.notRead(count.held.length)}</b>
+          <PathList paths={count.held} />
         </div>
       )}
       {kind === "complete" && byEye.paths.length > 0 && (
@@ -191,6 +202,11 @@ export function EndCard() {
       <div className="flex flex-col gap-1.5">
         {kind === "complete" && (
           <>
+            {unread && (
+              <Btn variant="pri" onClick={() => goToLeft("read")}>
+                {MERGE.readNext}
+              </Btn>
+            )}
             <Btn variant={held ? "soft" : "pri"} {...decides("merge")} onClick={open("merge")}>
               {DECISION.merge}
             </Btn>
@@ -228,10 +244,13 @@ export function EndCard() {
         )}
         {(kind === "merged" || kind === "reset") && (
           <>
-            {pair?.status === "stopped" ? (
+            {known?.desired === "stopped" ? (
               <p className="text-muted-foreground">{END.merged.stopped}</p>
             ) : (
-              <Btn variant="pri" onClick={() => void actOnPair(hash, "stop")}>
+              <Btn
+                variant={kind === "merged" ? "soft" : "pri"}
+                onClick={() => void actOnPair(hash, "stop")}
+              >
                 {STATUS_WORD.stop}
               </Btn>
             )}

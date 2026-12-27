@@ -1,9 +1,39 @@
 # Changelog
 
 All notable changes to Twinfork are listed here. Pre-release versions are named exactly
-(`npx twinfork@0.1.0-beta.5`); a range such as `^0.1.0` does not pick them.
+(`npx twinfork@0.1.0-beta.6`); a range such as `^0.1.0` does not pick them.
 
 ## Unreleased
+
+## 0.1.0-beta.6 — 2026-12-27
+
+### Changed
+
+- **If your app's server works with Google Sheets, the review no longer starts it. When the table is a test one or the server only
+  reads it, add `serverSheets: allow` to `.twinfork/config.yml`.** Pages of a review do not write to Google Sheets either.
+- **If you pasted Twinfork's block into `AGENTS.md` or `CLAUDE.md`, replace it with the new one.** Twinfork now starts nothing in a chat
+  where you did not ask for a review: say “show it in Twinfork” or use `/twinfork-open`.
+- **If signing in fails in a review of an app that checks its own address (403, or the form again), replace `{{app.url}}` in that address
+  (`APP_URL`, `NEXTAUTH_URL` and the like) in `.twinfork/config.yml`** with the one you open the app at, and set that service's `userPort`
+  to its port. New configs are written this way, and a slow sign-in is now waited for.
+- **You accept one by one only what you saw.** What is the same in both versions stands in “Nothing differs” and takes one accept; what
+  cannot be shown is for you to read, with the agent's reason. “Accept without seeing” is gone. The head and the merge dialog say
+  what is left: to show, to accept, to read.
+- **The version you are looking at no longer changes under you.** A line over the pages says when the branch has moved, and “Show latest”
+  takes you there; the agent does it at most once a turn. After a merge both versions stop by themselves.
+
+### Added
+
+- **A new request can have a branch and a review of its own before the earlier work is merged.** In a chat with a review the agent
+  asks where to do it, and the new review lists only what the request changed (`twinfork branch <name>`).
+- **More changes open by themselves, and this is checked before Twinfork says “ready”.** Actions that work once (pay, archive, delete)
+  can be shown again, a scenario can send a request to the server directly, and pages are found in SvelteKit, Nuxt, Remix, TanStack
+  Router and plain HTML sites. `npx twinfork init --check` tells whether your app starts with the config.
+
+### Fixed
+
+- **What the review says is truer.** A change is not “shown” while “Before” stands on another page or when the difference is not its own,
+  tests confirm a refactoring only when they pass on the base branch too, and pages no longer stay blank for minutes under load.
 
 ## 0.1.0-beta.5 — 2026-12-26
 

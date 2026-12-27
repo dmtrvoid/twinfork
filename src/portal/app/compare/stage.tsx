@@ -7,6 +7,7 @@
 // lay itself out anew and the element's rect the agent reported stays true.
 import { type CSSProperties, useEffect, useRef, useState } from "react";
 import { DATA_FRAME, LOOK_FRAME, markLook } from "../../../compare/protocol.js";
+import { baseWord } from "../../../text/new-branch-words.js";
 import { branchWord } from "../../../text/older-words.js";
 import { SIDES, type Side } from "../../../types.js";
 import { usePageChange } from "./auto-lens";
@@ -348,16 +349,20 @@ export function Stage() {
             <div
               key={side}
               data-split-label={side}
-              className={`pointer-events-none absolute z-10 inline-flex items-center rounded-full px-2 text-meta font-medium ${
+              className={`pointer-events-none absolute z-10 inline-block truncate rounded-full px-2 text-meta font-medium ${
                 state.leader === side ? LABEL_LEAD[side] : LABEL_PLAIN[side]
               }`}
               style={{
                 left: visible(n).left,
                 top: Math.max(geo.cells[cellOf(n)].top, visible(n).top) - LABEL - 2,
                 height: LABEL - 2,
+                lineHeight: `${LABEL - 2}px`,
+                maxWidth: visible(n).width,
               }}
             >
-              {side === "base" ? "Before · base" : `After · ${branchWord(state.pair?.older)}`}
+              {side === "base"
+                ? `Before · ${baseWord(state.pair?.start)}`
+                : `After · ${branchWord(state.pair?.older)}`}
             </div>
           ),
         )}

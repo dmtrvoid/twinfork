@@ -197,9 +197,8 @@ function foundLines(config: Config): string[] {
   for (const [name, svc] of Object.entries(config.services)) {
     lines.push(`service ${name}: ${svc.command}${svc.cwd === "." ? "" : ` (in ${svc.cwd})`}`);
     for (const [key, value] of Object.entries(svc.env)) {
-      // Its own address (`BASE_URL` of the app) is no link to tell about.
       const to = linkTarget(value);
-      if (to && to !== name) lines.push(`${name} → ${to} (${key})`);
+      if (to) lines.push(`${name} → ${to} (${key})`);
     }
   }
   if (config.database) lines.push("database: Postgres — each version gets a server of its own");

@@ -1,23 +1,25 @@
 // The open change of a branch told as reasons: what it is, the way to it, and two rows of buttons — to decide (Accept,
-// Comment) and to look (Show the way, Lens, Code). Accepted, it can be taken back; not shown, the ladder of a change nobody
-// has seen orders the main button (ladder.ts): the agent is asked to show it, or how to connect one is said.
+// Comment) and to look (Show the way or Show again, Lens, Code). Accepted, it can be taken back; not shown, there is no accept: the
+// main button brings the person to it (shown-of.ts, ReasonMainButton.tsx), or how to connect an agent is said.
 import { Code2, Play, Search } from "lucide-react";
 import type { ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import type { Anchor } from "../../../../compare/anchor.js";
+import { type Anchor, anchorName } from "../../../../compare/anchor.js";
 import { isByCode, type Place } from "../../../../compare/look-entry.js";
 import { SHOW_WORDS } from "../../../../compare/show-words.js";
-import type { Step } from "../../../../compare/steps.js";
+import { isPointed, type Step } from "../../../../compare/steps.js";
 import { spanOf } from "../../../../reasons/span.js";
 import type { Fragment, Reason, ReasonsFile } from "../../../../reasons/types.js";
 import type { ResultLine } from "../../../../scenarios/replay-types.js";
 import { CHANGE_WORDS } from "../../../../text/change-words.js";
 import { LENS_WORDS } from "../../../../text/lens-words.js";
+import { ELEMENT_GONE } from "../../../../text/one-version-words.js";
 import { LADDER_WORDS } from "../../../../text/place-words.js";
-import { PAUSED_ACCEPT_HINT } from "../../../../text/unavailable-words.js";
+import { OLD_DATA_WORDS, resetFailed } from "../../../../text/points-words.js";
+import type { OldData } from "../fresh-play";
 import { decides } from "../fresh-press";
-import { useCanAccept, useCanDecide, useCompare } from "../model";
+import { useCanDecide, useCompare } from "../model";
 import { usePointed } from "../review/ItemActions";
 import { CardButton } from "./CardButton";
 import { type About, CommentBox, type Draft, type Send } from "./CommentBox";
@@ -26,6 +28,8 @@ import { RecordWay } from "./EditCard";
 import { ConnectAgent } from "./EditWhere";
 import { PartsList, type PartsListProps } from "./PartsList";
 import { NewChip, newWords } from "./ReasonLens";
+import { ReasonMainButton } from "./ReasonMainButton";
+import type { Main } from "./shown-of";
 
 // --- words ---------------------------------------------------------------------------------------------------------------
 
@@ -132,26 +136,36 @@ function Way({
   );
 }
 
-/** Nobody saw it: it has no steps, or they stopped on the way (the person's own «Stop» too). */
-export const notSeen = (
+/** The steps do not bring to it: none, or they stopped by themselves — the agent's to mend. */
+export const notReached = (
   reason: Pick<Reason, "scenario">,
   verdict: ResultLine | undefined,
-): boolean => !reason.scenario || (!!verdict && !verdict.ok);
+): boolean => !reason.scenario || (!!verdict && !verdict.ok && !verdict.cancelled);
 
-/** The steps do not bring to it: none, or they stopped by themselves — the agent's to mend. */
-export const notReached = (reason: Reason, verdict: ResultLine | undefined): boolean =>
-  notSeen(reason, verdict) && !verdict?.cancelled;
+/**
+ * What the button that shows the change is called; null — nothing shows it. A way with no step to point at is no way to a person:
+ * once its place was `shown`, the press shows it again. Until then "again" would be untrue.
+ */
+export const wayWords = (reason: Reason, shown: boolean): string | null => {
+  if (!reason.scenario) return null;
+  const again = shown && !reason.scenario.steps.some(isPointed);
+  return again ? SHOW_WORDS.again : SHOW_WORDS.slow;
+};
 
 export interface ReasonCardProps {
   /** The change's key. */
   id: string;
   reason: Reason;
   verdict: ResultLine | undefined;
+  /** What the button that shows it is called (`wayWords`). */
+  way: string | null;
   /** The step of its way playing now (0-based; −1 — the start page); null — it does not play. */
   playing: number | null;
   isNew: boolean;
   accepted: boolean;
-  /** The agent was asked to show it, and has not answered with a commit yet. */
+  /** What its main button does now. */
+  main: Main;
+  /** The agent was asked to show it, or a part of it nobody has seen, and has not answered with a commit yet. */
   asked: boolean;
   /** The card's comment box is open. */
   writing: boolean;
@@ -172,10 +186,13 @@ export interface ReasonCardProps {
   busy: boolean;
   /** What the review refused last. */
   error: string | null;
-  onAccept: () => void;
+  onMain: () => void;
   onUndo: () => void;
-  onAsk: () => void;
   onShow: () => void;
+  /** Its way was last played on other data than the review began with; null — on that very data, or not at all. */
+  oldData: OldData | null;
+  /** Puts that data back and shows it; null — there is none to put back. */
+  onPutBack: (() => void) | null;
   onLens: () => void;
   onCode: () => void;
   onWrite: (open: boolean) => void;
@@ -218,7 +235,11 @@ export function ReasonCard(p: ReasonCardProps) {
       )}
       {stopped && (
         <div className="mt-1 text-meta text-amber-400">
-          Did not reach it: {verdict.detail ?? `stopped at step ${verdict.stoppedAt}`}
+          {p.oldData && !verdict.cancelled ? (
+            <OldDataSaid {...p} verdict={verdict} oldData={p.oldData} />
+          ) : (
+            <>Did not reach it: {stoppedBy(verdict)}</>
+          )}
           {reason.scenario?.note && (
             <div className="text-muted-foreground">{reason.scenario.note}</div>
           )}
@@ -247,7 +268,7 @@ export function ReasonCard(p: ReasonCardProps) {
       )}
       {p.parts && <PartsList {...p.parts} />}
       <div className="mt-2.25 flex flex-wrap gap-1.25 border-t border-border pt-2" data-reason-look>
-        {reason.scenario && <WayButton onClick={p.onShow} />}
+        {p.way && !(can && showsWhole(p)) && <WayButton words={p.way} onClick={p.onShow} />}
         {p.lens !== null && (
           <CardButton of="lens" data-lens-reason aria-pressed={p.lens} onClick={p.onLens}>
             <Search /> {LENS_WORDS.button}
@@ -259,10 +280,40 @@ export function ReasonCard(p: ReasonCardProps) {
   );
 }
 
-/** «Show the way»: in the card, and under the lens with the panel folded. */
-export const WayButton = ({ onClick }: { onClick: () => void }) => (
+const stoppedBy = (v: ResultLine) => v.detail ?? `stopped at step ${v.stoppedAt}`;
+
+/** Why the way did not get there: what it presses may be used up. The data can go back — what that takes, before it is pressed. */
+function OldDataSaid({
+  reason,
+  verdict,
+  oldData,
+  accepted,
+  onPutBack,
+}: Pick<ReasonCardProps, "reason" | "accepted" | "onPutBack"> & {
+  verdict: ResultLine;
+  oldData: OldData;
+}) {
+  const step = reason.scenario?.steps[(verdict.stoppedAt ?? 0) - 1];
+  const gone = step?.type === "click" && !!verdict.detail?.endsWith(ELEMENT_GONE);
+  return (
+    <>
+      <div data-old-data={oldData.sure ? "changed" : "unsure"}>
+        Did not reach it:{" "}
+        {gone ? OLD_DATA_WORDS.gone(anchorName(step.target)) : `${stoppedBy(verdict)}.`}{" "}
+        {oldData.sure ? OLD_DATA_WORDS.changed : OLD_DATA_WORDS.unsure}
+      </div>
+      {oldData.refused && <div role="alert">{resetFailed(oldData.refused)}</div>}
+      {onPutBack && !accepted && (
+        <div className="text-muted-foreground">{OLD_DATA_WORDS.takes}</div>
+      )}
+    </>
+  );
+}
+
+/** «Show the way», or «Show again» (`wayWords`): in the card, and under the lens with the panel folded. */
+export const WayButton = ({ words, onClick }: { words: string; onClick: () => void }) => (
   <CardButton of="record" data-show-reason onClick={onClick}>
-    <Play className="fill-current" /> {SHOW_WORDS.slow}
+    <Play className="fill-current" /> {words}
   </CardButton>
 );
 
@@ -273,122 +324,89 @@ export const CodeButton = ({ pressed, onClick }: { pressed: boolean; onClick: ()
   </CardButton>
 );
 
+/** The way to it is the main button: it stands with those that decide. */
+export const showsWhole = ({ accepted, main }: { accepted: boolean; main: Main }): boolean =>
+  !accepted && main.is === "show" && main.part === undefined;
+
 /**
- * The row that decides: accepted — taken back; seen — accepted; not seen — the rung's main button, the accept quiet. On an older
- * commit nothing decides, and while the comparison is paused nothing is accepted, as an item's own buttons (review/ItemActions.tsx).
+ * The row that decides: accepted — taken back; else its main button. On an older commit nothing decides, and while the comparison is
+ * paused nothing is accepted, as an item's own buttons (review/ItemActions.tsx).
  */
 function Decide(p: ReasonCardProps) {
   const { state } = useCompare();
   const can = useCanDecide();
-  const paused = !useCanAccept();
   const pointed = { accept: usePointed("accept", p.id), remark: usePointed("remark", p.id) };
-  const { reason, verdict } = p;
-  const parts = reason.parts?.length ?? 0;
-  const blind = !p.accepted && notSeen(reason, verdict);
-  const missed = blind && notReached(reason, verdict);
-  const agent = state.agent;
-  const canAsk = can && missed && !!agent?.on && !p.asked;
-  // The next change opens where this one stood: its «Accept» takes no press meant for the one before.
-  const accepts = {
-    ...decides(`accept ${reason.name}`),
-    pointed: pointed.accept,
-    disabled: paused,
-    title: paused ? PAUSED_ACCEPT_HINT : undefined,
-  };
-  const comment = can && (
-    <CardButton
-      of="remark"
-      data-comment-reason
-      pointed={pointed.remark}
-      aria-pressed={p.writing}
-      onClick={() => p.onWrite(!p.writing)}
-    >
-      ✎ Comment
-    </CardButton>
+  const { reason, verdict, main } = p;
+  const { agent } = state;
+  const button = (of: Main, onPress: () => void, soft?: boolean) => (
+    // The next change opens where this one stood: its «Accept» takes no press meant for the one before.
+    <ReasonMainButton
+      at="card"
+      main={of}
+      accept={CHANGE_WORDS.accept(reason.parts?.length ?? 0)}
+      what={reason.name}
+      way={p.way}
+      soft={soft}
+      pointed={pointed.accept}
+      busy={p.busy}
+      onPress={onPress}
+    />
   );
-  const row = (children: ReactNode) => (
-    <div className="mt-2 flex flex-wrap items-center gap-1.25" data-reason-decide>
-      {children}
-    </div>
-  );
-  if (p.accepted)
-    return row(
-      <>
-        <span data-reason-accepted className="mr-0.5 text-ui font-medium text-emerald-400">
-          ✓ Accepted
-        </span>
-        {can && (
-          <Button
-            size="22"
-            variant="soft"
-            data-undo-reason
-            onClick={p.onUndo}
-            {...decides(`undo ${reason.name}`)}
-          >
-            Undo accept
-          </Button>
-        )}
-        {comment}
-      </>,
-    );
-  if (!blind)
-    return (
-      can &&
-      row(
-        <>
-          <CardButton
-            of="accept"
-            variant="pri"
-            data-accept-reason
-            onClick={p.onAccept}
-            {...accepts}
-          >
-            {CHANGE_WORDS.accept(parts)}
-          </CardButton>
-          {comment}
-        </>,
-      )
-    );
+  // Seen, and walked to again: the data did not let it — it can go back all the same.
+  const back = main.is !== "put-back" && !!verdict && !verdict.ok && !verdict.cancelled;
+  const nobody = main.is === "none" && !p.accepted;
   return (
     <>
-      {missed && p.asked && (
+      {nobody && p.asked && (
         <div className="mt-1 text-meta text-muted-foreground">{LADDER_WORDS.askedShow}</div>
       )}
-      {missed && agent && !agent.on && (
+      {nobody && agent && !agent.on && (
         <div className="mt-1">
           <ConnectAgent />
         </div>
       )}
-      {row(
-        <>
-          {canAsk && (
-            <Button
-              size="22"
-              variant="pri"
-              data-ask-reason
-              disabled={p.busy}
-              onClick={p.onAsk}
-              {...decides(`ask ${reason.name}`)}
-            >
-              ✎ {LADDER_WORDS.askShow}
-            </Button>
-          )}
-          {/* R is «Show the way» where there is a way to play. */}
-          {missed && !agent?.on && !state.recording && <RecordWay keyed={!reason.scenario} />}
-          {comment}
-          {can && (
-            <CardButton
-              of="accept"
-              variant="ghost"
-              data-accept-reason
-              onClick={p.onAccept}
-              {...accepts}
-            >
-              {CHANGE_WORDS.acceptUnseen(parts)}
-            </CardButton>
-          )}
-        </>,
-      )}
+      <div className="mt-2 flex flex-wrap items-center gap-1.25 empty:hidden" data-reason-decide>
+        {p.accepted ? (
+          <>
+            <span data-reason-accepted className="mr-0.5 text-ui font-medium text-emerald-400">
+              ✓ Accepted
+            </span>
+            {can && (
+              <Button
+                size="22"
+                variant="soft"
+                data-undo-reason
+                onClick={p.onUndo}
+                {...decides(`undo ${reason.name}`)}
+              >
+                Undo accept
+              </Button>
+            )}
+          </>
+        ) : (
+          <>
+            {button(main, p.onMain)}
+            {/* R is «Show the way» where there is a way to play. */}
+            {nobody && !agent?.on && !state.recording && <RecordWay keyed={!reason.scenario} />}
+          </>
+        )}
+        {can && (
+          <CardButton
+            of="remark"
+            data-comment-reason
+            pointed={pointed.remark}
+            aria-pressed={p.writing}
+            onClick={() => p.onWrite(!p.writing)}
+          >
+            ✎ Comment
+          </CardButton>
+        )}
+        {!p.accepted &&
+          back &&
+          p.oldData &&
+          p.onPutBack &&
+          button({ is: "put-back" }, p.onPutBack, true)}
+      </div>
     </>
   );
 }

@@ -40,11 +40,17 @@ const noTerminal = (tty: string) => /^\?+$/.test(tty);
  * processes were told to go, the data folders whose Postgres was stopped, and `unread` — the processes or their
  * folders could not be read as they are: nothing ended.
  */
-export async function endStrays(
-  mainRoot: string,
-  repoName: string,
-): Promise<{ ended: number; postgres: string[]; unread?: true }> {
-  const folder = repoCache(mainRoot, repoName);
+export const endStrays = (mainRoot: string, repoName: string): Promise<EndedStrays> =>
+  endStraysIn(repoCache(mainRoot, repoName));
+
+export interface EndedStrays {
+  ended: number;
+  postgres: string[];
+  unread?: true;
+}
+
+/** `endStrays` of one folder of the cache: a pair's own (`init --check` ends what is left in its folder alone). */
+export async function endStraysIn(folder: string): Promise<EndedStrays> {
   if (!existsSync(folder)) return { ended: 0, postgres: [] };
   if (!pathsReadable(folder)) return { ended: 0, postgres: [], unread: true };
   const forms = folderForms(folder);

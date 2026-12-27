@@ -8,6 +8,7 @@
 // parts later), goes out with the agent in what came so far, and the rest flows as it comes.
 // Strings are latin1, which round-trips any byte sequence (the charset is unknown).
 import { Transform, type TransformCallback } from "node:stream";
+import { attribute } from "../text/html-tag.js";
 import { HTML_WAIT_MS, MAX_HTML_HELD } from "../text/rules.js";
 
 const HEAD_END = /<\/head\s*>/i;
@@ -29,6 +30,30 @@ export function insertionPoint(html: string): number {
   return spot ? spot.index + spot[0].length : 0;
 }
 
+/** A `<script>` that waits for the page (a module, `defer`) or is data runs after the agent; any other in front of it, before. */
+function runsAtOnce(tag: string): boolean {
+  const type = attribute(tag, "type")?.trim().toLowerCase() ?? "";
+  if (/\sasync(?=[\s=/>]|$)/i.test(tag)) return true;
+  if (type === "module") return false;
+  if (type && !/^(?:text|application)\/(?:x-)?(?:java|ecma)script$/.test(type)) return false;
+  return !(/\sdefer(?=[\s=/>]|$)/i.test(tag) && attribute(tag, "src") !== null);
+}
+
+/**
+ * `before` (what stands in front of the agent) with `tag` ahead of the page's first script, when the page has code that runs
+ * before the agent; else `before` as it is.
+ */
+export function aheadOfScripts(before: string, tag: string): string {
+  const scripts = before.replace(/<!--[\s\S]*?-->/g, (c) => " ".repeat(c.length));
+  let first = -1;
+  let early = false;
+  for (const m of scripts.matchAll(/<script(?=[\s/>])([^>]*)>/gi)) {
+    if (first < 0) first = m.index;
+    early ||= runsAtOnce(m[1] ?? "");
+  }
+  return early ? before.slice(0, first) + tag + before.slice(first) : before;
+}
+
 /** What stands in front of the agent in `html`. */
 export const beforeAgent = (html: string) => html.slice(0, insertionPoint(html));
 
@@ -41,6 +66,8 @@ export function injectIntoHtml(html: string, snippet: string): string {
 export interface Injection {
   /** The snippet for this page, given the text in front of its place; asked once. */
   snippet(before: string): string;
+  /** The text in front of the snippet as it goes out, asked before `snippet`; absent — as it came. */
+  before?(before: string): string;
   /**
    * The page goes out now, right after `snippet`: its length when it came whole, undefined when the
    * rest is still coming.
@@ -85,8 +112,9 @@ export class AgentInjection extends Transform {
     const html = this.text();
     this.held = [];
     const at = insertionPoint(html);
+    const before = html.slice(0, at);
     const body = Buffer.from(
-      html.slice(0, at) + this.how.snippet(html.slice(0, at)) + html.slice(at),
+      (this.how.before?.(before) ?? before) + this.how.snippet(before) + html.slice(at),
       "latin1",
     );
     this.how.open(whole ? body.length : undefined);

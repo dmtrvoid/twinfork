@@ -31,13 +31,17 @@ const real = (p: string) => {
   }
 };
 
+/** The folder a branch is open in; `head` — the branch's tip, as git lists it with the folder. */
+type OpenFolder = Omit<BranchCheckout, "dirty"> & { head?: string };
+
 /** Where each branch is open: the main folder or a linked worktree — not Twinfork's own, not gone. */
-export async function openIn(root: string): Promise<Map<string, Omit<BranchCheckout, "dirty">>> {
+export async function openIn(root: string): Promise<Map<string, OpenFolder>> {
   const mainFolder = real(root);
-  const open = new Map<string, Omit<BranchCheckout, "dirty">>();
+  const open = new Map<string, OpenFolder>();
   for (const w of await worktrees(root)) {
     if (!w.branch || isOwnWorktree(w) || !existsSync(w.path)) continue;
-    open.set(w.branch, { kind: real(w.path) === mainFolder ? "main" : "worktree", path: w.path });
+    const kind = real(w.path) === mainFolder ? "main" : "worktree";
+    open.set(w.branch, { kind, path: w.path, head: w.head });
   }
   return open;
 }
@@ -86,9 +90,13 @@ function keptAnswers(root: string) {
   };
 }
 
-const withDirty = async (c: Omit<BranchCheckout, "dirty">): Promise<BranchCheckout> => ({
-  ...c,
-  dirty: await dirtyCount(c.path).catch(() => 0),
+const withDirty = async ({
+  kind,
+  path,
+}: Omit<BranchCheckout, "dirty">): Promise<BranchCheckout> => ({
+  kind,
+  path,
+  dirty: await dirtyCount(path).catch(() => 0),
 });
 
 /**
@@ -100,7 +108,8 @@ export async function whereOpen(
   root: string,
   branch: string,
 ): Promise<Omit<BranchCheckout, "dirty"> | null> {
-  return (await openIn(root)).get(branch) ?? null;
+  const open = (await openIn(root)).get(branch);
+  return open ? { kind: open.kind, path: open.path } : null;
 }
 
 /** As `whereOpen`, with what is not committed there (the CLI's warning). */
@@ -109,6 +118,14 @@ export async function checkoutOf(root: string, branch: string): Promise<BranchCh
   return open ? withDirty(open) : null;
 }
 
+/** The commit a branch began on, when that is work main does not have (`startOf`, src/branch-start.ts); undefined — its own is over main. */
+type StartOf = (
+  root: string,
+  branch: string,
+  tip: string,
+  main: string,
+) => Promise<{ sha: string } | undefined>;
+
 /**
  * Local branches not merged into main, newest commit first, with where each one is open; then the
  * branches of worktrees with no commit of their own that have work in them, or are in `withAgents`.
@@ -116,6 +133,7 @@ export async function checkoutOf(root: string, branch: string): Promise<BranchCh
 export async function listBranches(
   root: string,
   withAgents: ReadonlySet<string> = new Set(),
+  startOf: StartOf = async () => undefined,
 ): Promise<BranchInfo[]> {
   const main = await mainRef(root);
   const fullMain = await fullMainRef(root);
@@ -132,9 +150,10 @@ export async function listBranches(
   const mainTip = await git(root, ["rev-parse", fullMain]);
   const kept = keptAnswers(root);
   /** Two histories with no commit in common have no branch point: no size, the branch is listed all the same. */
-  const sizeOf = async (tip: string): Promise<CodeSize | null> => {
+  const sizeOf = async (tip: string, start?: string): Promise<CodeSize | null> => {
     try {
-      const base = await kept.of(`base ${mainTip} ${tip}`, () => mergeBase(root, mainTip, tip));
+      const base =
+        start ?? (await kept.of(`base ${mainTip} ${tip}`, () => mergeBase(root, mainTip, tip)));
       return await kept.of(`size ${base} ${tip}`, () => codeSize(root, base, tip));
     } catch {
       return null;
@@ -148,10 +167,13 @@ export async function listBranches(
         const [ref = "", unix = "0", tip = ""] = line.split("\0");
         const name = ref.replace(/^refs\/heads\//, "");
         const where = open.get(name);
+        // Its own work: a branch begun on another's is counted from there, as its review is compared.
+        const start = (await startOf(root, name, tip, fullMain))?.sha;
+        const since = start ?? fullMain;
         const [head, ahead, size, checkout] = await Promise.all([
-          kept.of(`head ${tip}`, () => workHead(root, fullMain, tip)),
-          kept.of(`ahead ${mainTip} ${tip}`, () => commitsAhead(root, fullMain, name)),
-          sizeOf(tip),
+          kept.of(`head ${start ?? ""} ${tip}`, () => workHead(root, since, tip)),
+          kept.of(`ahead ${start ?? mainTip} ${tip}`, () => commitsAhead(root, since, name)),
+          sizeOf(tip, start),
           where ? withDirty(where) : null,
         ]);
         return { name, ...head, committedAt: Number(unix) * 1000, ahead, size, checkout };

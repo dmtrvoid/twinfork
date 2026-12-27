@@ -1,25 +1,12 @@
 // A screen with no address of its own, as the code draws it: a dialog the changed lines stand in, and what it is called on
 // screen — its own label or heading. Read from the markup, never guessed from a file's name. The keeper's side (it parses).
 import { parseSync } from "oxc-parser";
-import { JS_FILE, lineStarts } from "./scopes.js";
+import { JS_FILE, lineStarts, type Node, walk } from "./scopes.js";
 
 export interface Screen {
   kind: "dialog";
   /** Its words on screen; null — it has none written. */
   name: string | null;
-}
-
-type Node = { type: string; start: number; end: number; [k: string]: unknown };
-
-const isNode = (v: unknown): v is Node =>
-  !!v && typeof v === "object" && typeof (v as Node).type === "string";
-
-function* walk(n: Node): Generator<Node> {
-  yield n;
-  for (const [k, v] of Object.entries(n)) {
-    if (k === "parent") continue;
-    for (const c of Array.isArray(v) ? v : [v]) if (isNode(c)) yield* walk(c);
-  }
 }
 
 /** A library's dialog by the name everybody gives it: `<Dialog>`, `<ModalContent>`, `<AlertDialog.Content>`, `<Sheet>`. */

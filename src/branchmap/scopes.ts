@@ -68,6 +68,15 @@ export const WRAPPER = new Set([
 export const isNode = (v: unknown): v is Node =>
   !!v && typeof v === "object" && typeof (v as Node).type === "string";
 
+/** Every node under `n`, `n` first. */
+export function* walk(n: Node): Generator<Node> {
+  yield n;
+  for (const [k, v] of Object.entries(n)) {
+    if (k === "parent") continue;
+    for (const c of Array.isArray(v) ? v : [v]) if (isNode(c)) yield* walk(c);
+  }
+}
+
 /** The node is in the other, or is it. */
 export const inside = (n: Node, outer: Node): boolean =>
   n.start >= outer.start && n.end <= outer.end;

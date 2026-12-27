@@ -85,6 +85,8 @@ export interface SideState {
    */
   failing?: Record<string, { status: number; path: string; cause: string; tail?: string[] }>;
   steps: Step[];
+  /** What the packages in this version's folder were installed from (`installStamp`, src/pairs/installed.ts); absent — not known, install. */
+  installed?: string;
   /** Seed ran on this database; a reused pair keeps its data and skips it. */
   seeded: boolean;
   /** The database was made and is not whole yet: the user of `login.create` and the «after seeds» point are to come. */
@@ -138,21 +140,7 @@ export interface Uncommitted {
   count: number;
   /** When the work last changed (ms). */
   at: number;
-  /** The work is in the middle of an edit, by the last look at its code: «Always show latest» does not take it. */
-  broken?: BrokenWork;
 }
-
-/** What work not committed broke (src/pairs/whole.ts): a file that does not parse, an import of what is not there. */
-export type BrokenWork = {
-  /** The file that does not parse, or that imports. */
-  file: string;
-} & (
-  | { why: "syntax"; said: string }
-  /** `from` — the specifier of a file that is not there. */
-  | { why: "file"; from: string }
-  /** `from` — the file that does not export `name`. */
-  | { why: "name"; name: string; from: string }
-);
 
 export type PairStatus = "starting" | "ready" | "failed" | "stopped";
 
@@ -236,23 +224,50 @@ export interface Pair {
    */
   uncommitted?: Uncommitted;
   /**
-   * «Always show latest»: the keeper takes a new snapshot of the folder once its edits have been quiet a few seconds
-   * (`QUIET_MS`). Missing — only the person's «Show latest», an agent's turn and a start take one.
+   * When the code the branch's version shows was made: the commit's time, a snapshot's own. Missing — a review last started before
+   * this was kept.
    */
-  followEdits?: boolean;
+  codeAt?: number;
   /**
    * The older commit of the branch the person stopped its version on (`sides.branch.sha`); the pair does not
    * follow the tip and the review is read-only until it goes back to the tip. Missing — the pair follows the tip.
    */
   older?: string;
   /**
+   * The branch began on another branch's work and is compared with that point (`sides.base.sha`). Missing — it is compared
+   * with main; gone once main has that work: the same commit is the merge-base then.
+   */
+  start?: BranchStart;
+  /**
    * The person ticked «follow the branch» — a stopped review starts itself on the branch's new
    * code (as a running one is moved), instead of only saying «new commit». One pair per branch: the move replaces the
    * old version, nothing piles up. Missing — off.
    */
   autoFollow?: boolean;
+  /**
+   * Stopped by the merge made in the review: it is over, and its screen says so when the branch is deleted too. Gone with any
+   * start. The branch's new code does not start it again: that takes the person's word, as after a stop of their own.
+   */
+  mergeStopped?: true;
   sides: Record<Side, SideState>;
 }
+
+/** Where a branch began, when it began on work main does not have (src/branch-start.ts). */
+export interface BranchStart {
+  /** The branch it began on. */
+  from: string;
+  /** The commit: what the review compares the branch with. */
+  sha: string;
+  /** When it began (ms). */
+  at: number;
+}
+
+/** The branch's new code starts this review while it is stopped: only when the person marked it so. */
+export const followsStopped = (p: Pick<Pair, "autoFollow">): boolean => p.autoFollow === true;
+
+/** The branch's new code shows in this review: it is up and offers it (`BehindLine`), or starts for it (`followsStopped`). */
+export const opensRounds = (p: Pick<Pair, "desired" | "autoFollow">): boolean =>
+  p.desired === "running" || followsStopped(p);
 
 /**
  * A point of the pair's databases — a copy of the app's database in
@@ -316,7 +331,10 @@ export interface BranchCommit {
   code: boolean;
 }
 
-/** The branch's commits, `main..tip`, newest first; `main` — main's short name. */
+/**
+ * The branch's commits, `main..tip`, newest first; `main` — what they are counted from: main's short name, or the branch
+ * this one began on (`Pair.start`).
+ */
 export interface BranchCommits {
   tip: string;
   main: string;
@@ -331,17 +349,19 @@ export interface BehindCommit {
 
 /**
  * What moved since the commits the review is on. A side is here
- * only when it holds commits of code (outside `.twinfork/`, as the merge guard counts): the
+ * only when it holds other code (outside `.twinfork/`, as the merge guard counts): the
  * agent's answers and our own «Send back to agent» commit count for nothing.
  */
 export interface Behind {
-  /** The branch tip is ahead of the pair's branch commit. */
+  /** The branch tip is another change than the one on screen, whichever way the branch went (`branchMoved`, src/pairs/behind.ts). */
   branch?: {
     tip: string;
-    /** Commits of code in `<pair's commit>..<tip>`. */
+    /** Commits of code in `<pair's commit>..<tip>`; 0 — the branch went back, or only took main in. */
     count: number;
     /** The newest commits of the range (code or not), newest first; at most BEHIND_LIST. */
     commits: BehindCommit[];
+    /** The branch went back (`git reset`): the commits of code on screen it no longer has, counted and listed the same way. */
+    back?: { count: number; commits: BehindCommit[] };
   };
   /** Main got commits of code since the review started (`mainAt`) that the branch tip does not have. */
   main?: {

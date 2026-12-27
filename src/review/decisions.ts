@@ -19,6 +19,8 @@ export interface HeldItem {
   recheck: boolean;
   /** Under «Earlier states», nobody said a word on it. */
   quiet: boolean;
+  /** The person's comment on it waits for the agent: there is nothing for them to do. */
+  said?: boolean;
 }
 
 /**
@@ -66,20 +68,27 @@ export const stepCausesOf = (entries: readonly Entry[]): ReadonlyMap<string, str
 
 /** The decision an item is part of (`decisionOf`): its key, and for a group's decision the group and its held members. */
 export interface DecisionUnit {
-  /** One per decision: the group's own key (`group␟…`), an element's id for the steps under it, else the item's id. */
+  /** One per decision: the group's own key (`group␟…`), the block's, an element's id for the steps under it, else the item's id. */
   key: string;
   group?: { of: Group; held: number };
+  /** Of «Nothing differs», accepted as one: how many of its rows are held. */
+  block?: number;
 }
+
+/** The one decision of «Nothing differs». */
+const BLOCK = "block␟same";
 
 /**
  * The one rule of «which decision is this item part of», for the count and for every list that says decisions (the merge
  * dialog). A member of a group with two or more held members — the group's; a step under an element the count holds —
- * its element's; any other item — its own. `grouped` — false where the items are the branch's edits (`madeOfEdits`).
+ * its element's; any other item — its own. `grouped` — false where the items are the branch's edits (`madeOfEdits`). `block` —
+ * the ids of «Nothing differs» (`Readiness.same`): all of them one decision.
  */
 export function decisionOf(
   entries: readonly Entry[],
   held: { has(id: string): boolean },
   grouped = true,
+  block: ReadonlySet<string> = new Set(),
 ): (id: string) => DecisionUnit {
   const { groups, causes } = readingOf(entries);
   const unitOf = new Map<string, DecisionUnit>();
@@ -89,6 +98,8 @@ export function decisionOf(
     const unit = { key: `group␟${g.key}`, group: { of: g, held: members.length } };
     for (const uid of members) unitOf.set(uid, unit);
   }
+  const rows = [...block].filter((id) => held.has(id));
+  for (const id of rows) unitOf.set(id, { key: BLOCK, block: rows.length });
   const own = (id: string): DecisionUnit => unitOf.get(id) ?? { key: id };
   return (id) => {
     const cause = causes.get(id);
@@ -100,27 +111,48 @@ export function decisionOf(
  * The decisions of `held` (id → how the item stands: only what the count holds, `countsItem`) over the list `entries`.
  * A group with fewer than two held members is no decision of its own. A step stands with its element's decision: it is
  * accepted, open, to recheck with it. A step whose element the count does not hold is a decision of its own — it must not
- * hold the merge behind a «all accepted».
+ * hold the merge behind a «all accepted». What is left is told apart in a review made of edits alone (`grouped` false): cards to
+ * show, and the block; what is only read is not in `held`, its number is the caller's (`toRead`).
  */
 export function countDecisions(
   entries: readonly Entry[],
   held: ReadonlyMap<string, HeldItem>,
   grouped = true,
+  block?: ReadonlySet<string>,
 ): DecisionCount {
-  const unit = decisionOf(entries, held, grouped);
-  const units = new Map<string, { accepted: boolean } & Omit<HeldItem, "accepted">>();
+  const unit = decisionOf(entries, held, grouped, block);
+  /** `left` — something of it is the person's to accept now. */
+  const units = new Map<string, Omit<HeldItem, "said"> & { left: boolean }>();
   for (const [id, h] of held) {
     const { key } = unit(id);
-    const u = units.get(key) ?? { accepted: true, open: false, recheck: false, quiet: false };
+    const u = units.get(key) ?? {
+      accepted: true,
+      open: false,
+      recheck: false,
+      quiet: false,
+      left: false,
+    };
     units.set(key, {
       accepted: u.accepted && h.accepted,
       open: u.open || h.open,
       recheck: u.recheck || h.recheck,
       quiet: u.quiet || h.quiet,
+      left: u.left || (!h.accepted && !h.said),
     });
   }
-  const out: DecisionCount = { total: units.size, accepted: 0, open: 0, recheck: 0, earlier: 0 };
-  for (const u of units.values()) {
+  const out: DecisionCount = {
+    total: units.size,
+    accepted: 0,
+    open: 0,
+    recheck: 0,
+    earlier: 0,
+    toShow: 0,
+    toAccept: 0,
+    toRead: 0,
+  };
+  for (const [key, u] of units) {
+    if (u.left && key === BLOCK) out.toAccept = 1;
+    else if (u.left && !grouped) out.toShow++;
     if (u.accepted) out.accepted++;
     if (u.open) out.open++;
     if (u.accepted && u.recheck) out.recheck++;

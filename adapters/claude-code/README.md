@@ -11,8 +11,10 @@ CLI. It has no logic of its own: every hook and command calls `npx --no-install 
 ## What it adds
 - **Skill `twinfork-review`** — Claude opens the review when you ask to compare branches, preview a
   branch or review an agent's work.
-- **Hooks** — the session gets the review block (`data-testid`, scenarios, `reply`); after a turn
-  that changed the branch, the review window opens (once per new commit).
+- **Hooks** — nothing starts in a chat where you did not ask for a review. After a turn that changed what a screen
+  shows, Claude may ask once: “Show before and after in Twinfork?” “No” is the last word in that chat. When a review you
+  asked for is over (merged, stopped) and there is new work, it may ask once more. Asked for, the
+  chat gets the review's rules (scenarios, `reply`) and follows that branch: each new commit is in the review.
 - **Commands** — `/twinfork-open`, `/twinfork-feedback`, `/twinfork-tasks`, `/twinfork-stop`,
   `/twinfork-statusline`.
 
@@ -20,7 +22,7 @@ CLI. It has no logic of its own: every hook and command calls `npx --no-install 
 Requirements: macOS, Node 22+, git. Twinfork itself must be installed (the hooks never download it):
 
 ```bash
-npm install -g twinfork@0.1.0-beta.5
+npm install -g twinfork@0.1.0-beta.6
 claude plugin marketplace add dmtrvoid/twinfork
 claude plugin install twinfork@twinfork
 ```

@@ -148,6 +148,11 @@ const searches = new WeakMap<Project, Search>();
 class Search {
   private versions = new Map<string, Version | null>();
   private markups = new Map<string, Markup>();
+  // What a node of the code says of itself, whoever asks: the search comes to one node by many ways, from every line of
+  // every edit, and each answer is a walk of the whole tree under it.
+  private words = new WeakMap<Node, Map<number, string | null>>();
+  private drawn = new WeakMap<Node, Found | null>();
+  private asked = new WeakMap<Node, Found | null>();
 
   private readonly project: Project;
   constructor(project: Project) {
@@ -287,21 +292,28 @@ class Search {
 
   /** A script finds an element of a page by its id: the words of the first one these lines ask for. */
   private foundById(v: Version, nodes: ReadonlyArray<Node | null>): Found | null {
+    for (const at of nodes) {
+      const found = at && kept(this.asked, at, () => this.idAskedIn(v, at));
+      if (found) return found;
+    }
+    return null;
+  }
+
+  private idAskedIn(v: Version, root: Node): Found | null {
     const pages = MARKUP_FILE.test(v.path) ? [v.path] : this.pagesNear(v.path);
+    if (!pages.length) return null;
     let words: string | null = null;
-    for (const at of nodes)
-      if (at && !words)
-        find(at, (n) => {
-          const asked =
-            n.type === "CallExpression" &&
-            /^(?:getElementById|querySelector(?:All)?)$/.test(String(calledIn(n)?.name ?? "")) &&
-            (n.arguments as Node[])[0];
-          const id = asked && asked.type === "Literal" ? String(asked.value) : "";
-          if (/^#?[\w-]+$/.test(id))
-            for (const page of pages)
-              words ??= this.markup(page).worn("id", id.replace(/^#/, ""))?.words ?? null;
-          return words !== null;
-        });
+    find(root, (n) => {
+      const asked =
+        n.type === "CallExpression" &&
+        /^(?:getElementById|querySelector(?:All)?)$/.test(String(calledIn(n)?.name ?? "")) &&
+        (n.arguments as Node[])[0];
+      const id = asked && asked.type === "Literal" ? String(asked.value) : "";
+      if (/^#?[\w-]+$/.test(id))
+        for (const page of pages)
+          words ??= this.markup(page).worn("id", id.replace(/^#/, ""))?.words ?? null;
+      return words !== null;
+    });
     return words && { words, how: "code" };
   }
 
@@ -318,6 +330,10 @@ class Search {
 
   /** A server's function that draws a template by its name: the words of that page. */
   private drawnBy(v: Version, fn: Node): Found | null {
+    return kept(this.drawn, fn, () => this.templateIn(v, fn));
+  }
+
+  private templateIn(v: Version, fn: Node): Found | null {
     let words: string | null = null;
     find(fn, (n) => {
       if (n.type !== "CallExpression") return false;
@@ -405,6 +421,15 @@ class Search {
 
   /** The first words of an element: its own, a label, its heading; of a component — those of its own file. */
   private wordsIn(v: Version, root: Node, deep = 2): string | null {
+    const known = kept(this.words, root, () => new Map<number, string | null>());
+    const was = known.get(deep);
+    if (was !== undefined) return was;
+    const words = this.readWords(v, root, deep);
+    known.set(deep, words);
+    return words;
+  }
+
+  private readWords(v: Version, root: Node, deep: number): string | null {
     const heading = find(root, (n) => /^h[1-6]$/.test(tagOf(n)));
     const own = (heading && firstText(heading)) ?? firstText(root);
     if (own || deep === 0) return own;
@@ -480,6 +505,15 @@ class Search {
         if (TAGS[tag]) return { on: TAGS[tag] };
     return {};
   }
+}
+
+/** What is kept of a node, made as it is first asked for. */
+function kept<T>(of: WeakMap<Node, T>, node: Node, make: () => T): T {
+  const known = of.get(node);
+  if (known !== undefined) return known;
+  const made = make();
+  of.set(node, made);
+  return made;
 }
 
 /** The classes these selectors name, each once. */

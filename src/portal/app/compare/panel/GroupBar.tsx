@@ -31,6 +31,7 @@ import { pickedEntry } from "../../../../compare/rows.js";
 import { EXPLAIN } from "../../../../text/explain-words.js";
 import { GROUP } from "../../../../text/group-words.js";
 import { GROUP_LENS_WORDS } from "../../../../text/lens-words.js";
+import { LEFT } from "../../../../text/pile-words.js";
 import { groupHasLens } from "../auto-lens";
 import { ExplainLines } from "../ExplainLines";
 import { decides } from "../fresh-press";
@@ -101,6 +102,7 @@ export function GroupBar({
     accept,
     undo,
     open: toAccept,
+    left,
     taken,
   } = useGroupSay(group.members);
   const [wrong, setWrong] = useState(false);
@@ -176,6 +178,7 @@ export function GroupBar({
             {GROUP.accept(toAccept.length)}
           </Button>
         )}
+        {left > 0 && <span className="shrink-0">{LEFT.toShow(left)}</span>}
         {groupHasLens(group, entries) && (
           <Button
             variant="soft"

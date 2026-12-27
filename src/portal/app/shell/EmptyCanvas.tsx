@@ -50,6 +50,12 @@ export function EmptyCanvas() {
             </p>
           </>
         )}
+        {says === "all-merged" && (
+          <>
+            <h1 className="text-title font-semibold">{EMPTY_CANVAS.allMerged.title}</h1>
+            <p className="text-ui text-muted-foreground">{EMPTY_CANVAS.allMerged.text}</p>
+          </>
+        )}
         {says === "starting" && (
           <p className="text-ui text-muted-foreground">{EMPTY_CANVAS.starting}</p>
         )}

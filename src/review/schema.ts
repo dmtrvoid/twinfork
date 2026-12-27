@@ -60,6 +60,9 @@ export const RemarkGroupSchema = z.looseObject({
   rule: str,
 });
 
+/** What said an accepted change is the same in both versions (`SameBy`): kept as it came, a newer way to say so too. */
+const ProofSchema = z.array(z.looseObject({ how: str, names: z.array(str) }));
+
 const KnownMessageSchema = z.discriminatedUnion(
   "type",
   [
@@ -70,6 +73,7 @@ const KnownMessageSchema = z.discriminatedUnion(
       text: str,
       question: z.literal(true).optional(),
       fix: z.literal(true).optional(),
+      ask: str.optional(),
       group: RemarkGroupSchema.optional(),
       was: str.optional(),
     }),
@@ -82,6 +86,7 @@ const KnownMessageSchema = z.discriminatedUnion(
       vals: z.array(str).optional(),
       was: str.optional(),
       part: str.optional(),
+      proof: ProofSchema.optional(),
     }),
     z.looseObject({
       ...base,
@@ -191,6 +196,7 @@ const BranchNoteSchema = z.looseObject({
   text: str,
   question: z.literal(true).optional(),
   fix: z.literal(true).optional(),
+  ask: str.optional(),
   group: RemarkGroupSchema.optional(),
   reason: str.optional(),
   change: NoteChangeSchema.optional(),
@@ -218,7 +224,11 @@ const ChangeWordSchema = z.looseObject({
   type: z.enum(["accept", "unaccept"], { error: "type must be accept or unaccept" }),
   at: str,
   unseen: z.literal(true).optional(),
+  proof: ProofSchema.optional(),
 });
+
+/** A mark «read» on what cannot be shown (`ReadMark`). */
+const ReadMarkSchema = z.looseObject({ key: str, of: str, at: str, on: z.boolean() });
 
 const fields = {
   branch: str,
@@ -229,6 +239,7 @@ const fields = {
   startedOverAt: str.optional(),
   branchNotes: z.array(BranchNoteSchema).optional(),
   changes: z.array(ChangeWordSchema).optional(),
+  reads: z.array(ReadMarkSchema).optional(),
 };
 
 const ReviewSchema = z.looseObject({

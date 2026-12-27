@@ -2,6 +2,7 @@
 // what the person does on this very page. One answer for its card and for the walk that takes it (J, a click). Pure.
 import {
   addressesFor,
+  addressesOf,
   elsewhereOf,
   matches,
   type PageScreen,
@@ -92,7 +93,7 @@ export function wayOf(row: EditRow, at: Around): Way | null {
   // Its page is open and compared, and nothing of it shows: another state of the page has it. Its places by its own lines, when
   // the keeper told them; else by its files.
   const everywhere = mine ? !!mine.everywhere : row.edit.everywhere;
-  const templates = mine ? mine.places.map((p) => p.template) : row.edit.places;
+  const templates = mine ? mine.places.flatMap(addressesOf) : row.edit.places;
   const files = at.files.filter((x) => own.has(x.path));
   const onIt = (path: string) => everywhere || templates.some((r) => matches(r, path));
   const app = appOf(files, at);

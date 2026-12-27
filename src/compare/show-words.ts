@@ -46,8 +46,12 @@ export const showLine = (s: Step, page: string | null, at: number, of: number): 
 export const SHOW_WORDS = {
   /** The change opened by itself: its steps are playing. */
   opening: "Opening this change…",
+  /** Before that: the shows before it used the data up, and both databases go back; `again` — it was shown already. */
+  puttingBack: (again: boolean) => `Putting the data back to show it${again ? " again" : ""}…`,
   /** The button that shows it slowly, and what ends the slow part. */
   slow: "Show the way",
+  /** The same button where no step is shown on the way: the page opens at the change, and its place is lit anew. */
+  again: "Show again",
   skip: "Skip",
   branchOnly: "only the branch has it",
 } as const;

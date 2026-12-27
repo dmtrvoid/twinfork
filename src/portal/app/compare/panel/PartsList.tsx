@@ -1,25 +1,28 @@
 // What is inside a change as large as the screen, in its card: a lens would show it no larger than the page does, so the way in
 // is this list. Each row is one thing with the number it has on the site; pressing it shows it — on the site itself, or, small,
-// in the lens (the row says which). A part the agent named is accepted or commented on its row; what Twinfork found by itself
-// is only looked at.
+// in the lens (the row says which). A part the agent named is commented on its row and, once it was shown, accepted there; what
+// Twinfork found by itself is only looked at.
 import { Search } from "lucide-react";
 import { FOCUS_OUTLINE } from "@/components/ui/work";
 import { cn } from "@/lib/utils";
 import type { ItemKind } from "../../../../compare/protocol.js";
 import type { Decision } from "../../../../reasons/types.js";
 import { PART_WORDS } from "../../../../text/part-words.js";
-import { PAUSED_ACCEPT_HINT } from "../../../../text/unavailable-words.js";
 import { decides } from "../fresh-press";
 import { lookOf } from "../kinds";
-import { useCanAccept, useCanDecide } from "../model";
+import { useCanDecide } from "../model";
 import { type About, CommentBox, type SaidText } from "./CommentBox";
 import { Decided } from "./Decided";
+import { useAcceptWaits } from "./ReasonMainButton";
+import type { Shown } from "./shown-of";
 
 export interface PartLine {
   name: string;
   /** Its kind on this screen; null — it is not here. */
   kind: ItemKind | null;
   accepted: boolean;
+  /** Was it shown: only then it is accepted. */
+  shown: Shown;
   /** Small on the page: the lens opens on it. */
   zooms: boolean;
   /** It is on a screen of its own: its way is played. */
@@ -53,7 +56,7 @@ const ICON =
 
 export function PartsList(p: PartsListProps) {
   const can = useCanDecide();
-  const paused = !useCanAccept();
+  const waits = useAcceptWaits();
   return (
     <div data-parts-list className="mt-2.5">
       <div className="text-meta text-muted-foreground">
@@ -134,12 +137,12 @@ export function PartsList(p: PartsListProps) {
                     >
                       ✎
                     </button>
-                    {!r.accepted && (
+                    {!r.accepted && r.shown !== "no" && (
                       <button
                         type="button"
                         data-part-accept
-                        disabled={paused}
-                        title={paused ? PAUSED_ACCEPT_HINT : PART_WORDS.accept}
+                        disabled={!!waits(r.shown)}
+                        title={waits(r.shown) ?? PART_WORDS.accept}
                         aria-label={`${PART_WORDS.accept}: ${r.name}`}
                         onClick={() => p.onAccept(j)}
                         {...decides(`accept ${p.of} ${r.name}`)}

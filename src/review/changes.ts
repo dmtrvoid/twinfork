@@ -125,9 +125,13 @@ export function followed(review: ReviewFile, changes: readonly ToldChange[]): Re
 
 // --- accepted, taken back ------------------------------------------------------------------------------------------------
 
-const isAccept = (w: ChangeWord): boolean => w.type === "accept";
+/** One an earlier Twinfork took without a look is worth «read» (piles.ts): it accepts nothing. */
+const isAccept = (w: ChangeWord): boolean => w.type === "accept" && !w.unseen;
 
-/** The keys of the changes, and of their parts, the person has accepted. */
+/**
+ * The keys of the changes, and of their parts, the person has accepted. Whether the proof of those accepted with «Nothing
+ * differs» still holds is not asked here: told.ts `acceptedNow`.
+ */
 export const acceptedChanges = (review: Pick<ReviewFile, "changes">): Set<string> =>
   new Set(review.changes?.filter(isAccept).map((w) => w.key));
 
@@ -149,28 +153,31 @@ export function newestAccept(
   return { change, keys: [...new Set(taken.map((c) => c.key))] };
 }
 
-/** `type` said of `keys` at `at`. One that stands so already keeps the time it was said at; nothing was accepted — nothing is taken back. */
+/**
+ * `type` said of `keys` at `at`. One that stands so already keeps the time it was said at; nothing was accepted — nothing is taken
+ * back. An accept of what was shown takes the place of one that stood on a proof alone.
+ */
 function withWord(
   review: ReviewFile,
   keys: readonly string[],
   type: ChangeWord["type"],
   at: string,
-  more: Pick<ChangeWord, "unseen"> = {},
 ): ReviewFile {
-  const had = acceptedChanges(review);
+  const had = acceptedChanges({
+    changes: review.changes?.filter((w) => type === "unaccept" || !w.proof),
+  });
   const fresh = new Set(keys.filter((k) => had.has(k) !== (type === "accept")));
   if (!fresh.size) return review;
   const rest = (review.changes ?? []).filter((w) => !fresh.has(w.key));
   return {
     ...review,
-    changes: [...rest, ...[...fresh].map((key) => ({ key, type, at, ...more }))],
+    changes: [...rest, ...[...fresh].map((key) => ({ key, type, at }))],
   };
 }
 
 /**
  * The person accepted the changes of these keys (`on`), or took the accept back. It is the last word on them: the comments on
  * them, on the code as it was before too, are settled with it — and stand again when it is taken back (`settleNotes`).
- * `unseen` — accepted without seeing them.
  */
 export function acceptChanges(
   review: ReviewFile,
@@ -178,11 +185,9 @@ export function acceptChanges(
   on: boolean,
   at: string,
   told: Told | null,
-  unseen = false,
 ): ReviewFile {
   const own = followed(review, changesOf(told));
-  const more = on && unseen ? { unseen: true as const } : {};
-  return settleNotes(withWord(own, keys, on ? "accept" : "unaccept", at, more), keys, on, at);
+  return settleNotes(withWord(own, keys, on ? "accept" : "unaccept", at), keys, on, at);
 }
 
 /** The keys a comment on `on` takes the accept back from: of a part — the part and its change; of a change — all of it. */
@@ -218,9 +223,18 @@ export function mergedChanges(
   return changes.length ? { changes } : {};
 }
 
+/** The marks «read» of two copies, by the same rule. */
+export function mergedReads(
+  mine: Pick<ReviewFile, "reads">,
+  theirs: Pick<ReviewFile, "reads">,
+): Pick<ReviewFile, "reads"> {
+  const reads = latest([...(mine.reads ?? []), ...(theirs.reads ?? [])]);
+  return reads.length ? { reads } : {};
+}
+
 /** Of each key the later word; said at the same time — the first. */
-function latest(words: readonly ChangeWord[]): ChangeWord[] {
-  const last = new Map<string, ChangeWord>();
+function latest<W extends { key: string; at: string }>(words: readonly W[]): W[] {
+  const last = new Map<string, W>();
   for (const w of words) {
     const have = last.get(w.key);
     if (!have || w.at > have.at) last.set(w.key, w);

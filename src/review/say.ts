@@ -5,11 +5,13 @@ import { isCriticalTest } from "../basetests/types.js";
 import { HttpError } from "../http-error.js";
 import { BASE_TESTS_WORDS } from "../text/basetests-words.js";
 import { COMMENT_WORDS } from "../text/comment-words.js";
-import { lookedAt } from "./by-eye.js";
+import { GATE } from "../text/pile-words.js";
+import { acceptRefusal, CHECKED_NOTE } from "./by-eye.js";
 import { type ChangeNamed, changeOf, changesOf, reopened, type Told } from "./changes.js";
 import { fileWaitOf, rootsOf } from "./counting.js";
 import { aboutOf, decisionOf, ownLines } from "./note-about.js";
 import { isOfNow } from "./notes.js";
+import { pileOf, pilesOf } from "./piles.js";
 import { partsOf, signatureOf, valuesOf } from "./signature.js";
 import { describeSubject, isEdit } from "./subject.js";
 import { effectAt, isOut, liveId, objectionAt, objectionsOf } from "./thread.js";
@@ -37,6 +39,19 @@ const unshownIn = (s: Subject, review: ReviewFile, round: number): boolean => {
 /** The refusal of a batch that takes such a file. */
 const unshownInBatch = (label: string): string =>
   `${label} has lines no item shows: it is accepted on its own, after a look — not with others`;
+
+/**
+ * An accept of changes of the telling by their keys, or their parts': one of «Nothing differs» is accepted with its block, one
+ * that cannot be shown is read. Whether the rest was shown only the portal knows. Throws `HttpError`.
+ */
+export function mustBeShown(review: ReviewFile, told: Told | null, keys: readonly string[]): void {
+  const { same, reads } = pilesOf(review, told);
+  const changes = told ? changesOf(told) : [];
+  const own = new Set(changes.filter((c) => keys.includes(c.key)).map((c) => c.reason));
+  const whole = new Set(changes.flatMap((c) => (!c.part && own.has(c.reason) ? [c.key] : [])));
+  if (reads.some((r) => whole.has(r.id))) throw new HttpError(409, GATE.read);
+  if (same.some((r) => whole.has(r.id))) throw new HttpError(409, GATE.same);
+}
 
 /** `id` and `at` of the new message — the caller owns what is random and what is the clock. */
 export interface SayStamp {
@@ -102,6 +117,7 @@ export function sayTo(
       type: "remark",
       text,
       ...(input.question ? { question: true } : input.fix ? { fix: true } : {}),
+      ...(input.ask ? { ask: input.ask } : {}),
       ...(group ? { group } : {}),
       // What the item is as the person speaks: a fix shows it struck out over what it is then.
       was: describeSubject(item.subject).acceptedAs,
@@ -114,6 +130,8 @@ export function sayTo(
     if (input.type === "accept" && input.batch && unshownIn(item.subject, review, round))
       throw new HttpError(409, unshownInBatch(item.subject.label));
     const note = input.note?.trim();
+    const no = input.type === "accept" && note !== CHECKED_NOTE ? acceptRefusal(item) : null;
+    if (no) throw new HttpError(409, no);
     // An accept is signed with what is accepted: it holds while the item stays the same. One of a change inside
     // (`part`) is signed with that change's content: it holds while the change stays the same.
     const part = input.part ? partsOf(item.subject).find((p) => p.id === input.part) : undefined;
@@ -127,7 +145,8 @@ export function sayTo(
           : {
               sig: signatureOf(item.subject),
               ...onValues(item.subject),
-              ...(isEdit(item.subject) ? { seen: lookedAt(item.subject) } : {}),
+              // An accept only settles the comment on an edit that left the branch: back in it, the edit was still not shown.
+              ...(isEdit(item.subject) ? { seen: pileOf(item)?.pile === "shown" } : {}),
               was: describeSubject(item.subject).acceptedAs,
             };
     message = {
@@ -201,6 +220,7 @@ function sayToBranch(
     type: "remark" as const,
     text,
     ...(input.question ? { question: true as const } : input.fix ? { fix: true as const } : {}),
+    ...(input.ask ? { ask: input.ask } : {}),
     ...(on ? on.of : {}),
     ...(on && input.take ? { take: true as const } : {}),
   };

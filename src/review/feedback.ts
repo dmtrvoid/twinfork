@@ -9,20 +9,27 @@
 import { type EditIndex, editIndex, linesOf } from "../compare/edit-rows.js";
 import type { Entry } from "../compare/list.js";
 import { explainDetail } from "../compare/rework-words.js";
+import { CANNOT_WHY } from "../reasons/cannot.js";
 import { shellQuote } from "../shell.js";
-import { EDIT_WORDS } from "../text/edit-words.js";
 import { EXPLAIN } from "../text/explain-words.js";
 import { counted } from "../text/labels.js";
 import { REPLY_COMMAND } from "../text/reply-command.js";
 import { QUIET, RECHECK, REFACTORING } from "../text/review-words.js";
 import { linesWord, UNSHOWN } from "../text/unshown-words.js";
 import { FEEDBACK_PATH, TASKS_PATH } from "../twinfork-files.js";
-import { CHECKED_NOTE, isBlind } from "./by-eye.js";
+import { CHECKED_NOTE } from "./by-eye.js";
 import type { Told } from "./changes.js";
 import { acceptedWords } from "./commit-words.js";
 import { fileWaitOf, rootsOf } from "./counting.js";
-import { changeSection, noteCommands, takenBack, toldNow, workCommands } from "./feedback-notes.js";
-import { acceptedLines, openSection, toldCount } from "./feedback-told.js";
+import {
+  cannotCommand,
+  changeSection,
+  noteCommands,
+  takenBack,
+  toldNow,
+  workCommands,
+} from "./feedback-notes.js";
+import { acceptedLines, openSection, readSection, toldCount } from "./feedback-told.js";
 import { historyLine } from "./history.js";
 import { code, indent } from "./markdown.js";
 import { isQuestion, owedNotes } from "./notes.js";
@@ -88,8 +95,8 @@ export const FEEDBACK: WriterSpec = {
     `  after: \`${REPLY_COMMAND} <id> done "…"\`. For a question — \`${REPLY_COMMAND} <id> answer "…"\`,`,
     "  do not touch code. Ready commands with shell-quoted ids are in each item's “Commands” line.",
     "- Leave “Accepted” alone.",
-    "- At the end commit the code with `.twinfork/state.json`. The comparison restarts by itself",
-    "  (or `npx --no-install twinfork review`).",
+    "- At the end commit the code with `.twinfork/state.json` and run `npx --no-install twinfork review`:",
+    "  it brings the comparison to your code.",
   ],
 };
 
@@ -124,11 +131,24 @@ const OBJECTIONS_HOW_TO = [
   "  an accepted Root cause. The person withdraws an objection, not your answer.",
 ];
 
+/** «How to work» when the person asks to show a change: a scenario, or the agent's word why there can be none. */
+const ASK_HOW_TO = [
+  "- Asked to show a change: add a scenario that reaches it, then answer `done`. Only when no scenario can show it, say so:",
+  `  \`${REPLY_COMMAND} <id> cannot <why> --before "…" --after "…" [--test "file › name"]\` — what the app did, what it does`,
+  "  now, the test that tells the versions apart (it fails on base). `<why>` is one of:",
+  `  ${CANNOT_WHY.map(code).join(", ")}.`,
+];
+/** The same of a change the agent told: its word stands where it told the change. */
+const ASK_REASON_HOW_TO =
+  "  Of a change of yours put `cannot` into this reason in .twinfork/reasons.json instead: `{ why, before, after, test }`.";
+
 export interface FeedbackContext {
   /** `.twinfork/intent.md`; null — there is none. */
   intent: string | null;
   /** The merge-base sha and the branch tip the round compares. */
   base: string;
+  /** The branch the base is a commit of, when this one began on it (`Pair.start`); missing — main's. */
+  begunOn?: string;
   branch: string;
   /** The scenarios the agent may have written: a page's start tells how to reach it. */
   scenarios: Array<{ name: string; start: string }>;
@@ -277,7 +297,7 @@ function itemBlock(
     const asked = isQuestion(remark);
     const said = asked ? "Question" : imported ? LINE.task : "Comment";
     out.push(
-      `- ${workCommands(item.id, asked ? "answer" : "done")}`,
+      `- ${workCommands(item.id, asked ? "answer" : "done")}${remark.ask ? cannotCommand(item.id) : ""}`,
       `- ${said}${imported ? "" : ` (round ${remark.round})`}: ${indent(remark.text)}`,
     );
     if (remark.group)
@@ -416,7 +436,7 @@ function makeVisible(s: FileSubject, same = true): string {
     return "no API request, schema item or value item points to it — add a scenario that calls this code.";
   }
   if (s.layer === "other") {
-    return "if it changes behaviour, add a scenario that shows it; otherwise it will be accepted without viewing.";
+    return "if it changes behaviour, add a scenario that shows it.";
   }
   return "add a scenario or data-testid so the change becomes visible.";
 }
@@ -459,7 +479,10 @@ export function renderFeedback(
 
   const out: string[] = [spec.title(review.branch, round), ""];
   if (ctx.intent?.trim()) out.push(`Intent (.twinfork/intent.md): ${indent(ctx.intent)}`, "");
-  out.push(`Base: ${short(ctx.base)} (merge-base with main). Branch: ${short(ctx.branch)}.`, "");
+  out.push(
+    `Base: ${short(ctx.base)} (${ctx.begunOn ? `where this branch began, on ${ctx.begunOn}` : "merge-base with main"}). Branch: ${short(ctx.branch)}.`,
+    "",
+  );
   const told = (spec.fromPerson && ctx.told) || null;
   const standing = readiness(review, told);
   if (spec.fromPerson) {
@@ -555,7 +578,16 @@ export function renderFeedback(
     );
   }
 
-  out.push("## How to work", ...spec.howTo, ...(items.some(objected) ? OBJECTIONS_HOW_TO : []), "");
+  const askedChange = onChanges.some((n) => n.ask);
+  const asksToShow = askedChange || redo.some((i) => owed(i).remark?.ask);
+  out.push(
+    "## How to work",
+    ...spec.howTo,
+    ...(asksToShow ? ASK_HOW_TO : []),
+    ...(askedChange ? [ASK_REASON_HOW_TO] : []),
+    ...(items.some(objected) ? OBJECTIONS_HOW_TO : []),
+    "",
+  );
 
   const roots = rootsOf(review.items, roundOf(review));
   const { same } = roots;
@@ -613,18 +645,22 @@ export function renderFeedback(
     // Places the screen could not prove, which the person tried on their own («I checked these N myself»).
     const byPerson = (i: ReviewItem) =>
       acceptOf(i)?.note === CHECKED_NOTE ? ` — ${CHECKED_NOTE}` : "";
-    const unseen = (i: ReviewItem) =>
-      i.subject.kind === "edit" && isBlind(i) ? ` — ${EDIT_WORDS.acceptedUnseen}` : "";
     out.push(
       `## ${h.accepted} (${changes.length + accepted.length})`,
       ...changes,
-      ...accepted.map(
-        (i) => `${describeSubject(i.subject).accepted}${byPerson(i)}${unseen(i)}${unchecked(i)}`,
-      ),
+      ...accepted.map((i) => `${describeSubject(i.subject).accepted}${byPerson(i)}${unchecked(i)}`),
       "",
     );
   }
-  out.push(...openSection(standing));
+  if (spec.fromPerson) {
+    // What the person spoke on, or asks to show, is work above.
+    const work = new Set([...redo, ...questions, ...accepted].map((i) => i.id));
+    const spoken = new Set(standing.told?.commented.map((c) => c.n));
+    const quiet = standing.reads.filter(
+      (r) => !r.asked && !work.has(r.id) && !(r.n !== undefined && spoken.has(r.n)),
+    );
+    out.push(...openSection(standing), ...readSection(quiet));
+  }
 
   return `${out.join("\n").trimEnd()}\n`;
 }

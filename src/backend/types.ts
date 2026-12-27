@@ -183,7 +183,37 @@ export interface DbCounters {
    * paid in the other are as many rows, not the same write (src/backend/tables.ts). Absent — not told apart: `rows`.
    */
   ops?: Record<string, Partial<Record<WriteOp, number>>>;
+  /**
+   * WAL records so far of the statements that wrote and name no table they wrote to: a function of the project's called by
+   * SELECT, a writable CTE under it, COPY, TRUNCATE. Of no table, so in no item: only «did anything write at all» reads it (data-ledger.ts).
+   */
+  other?: number;
+  /**
+   * When these counters began, ms: a server stopped and started goes on with them, one that was cut off (a kill, a power loss)
+   * begins anew — with the writes in its tables and none in its counters.
+   */
+  since?: number;
 }
+
+/**
+ * Whose a stretch of time in the pair's databases was: a play's of a way (`show`), the versions' own as they open and sign in with
+ * the test user (`nobody`), that same sign-in in a page nobody sees (`unseen`: nobody's too, but only
+ * while no version was opened on a screen — whoever says it does not see what the person does there), or all the rest — the person's (`own`).
+ */
+export const DATA_WRITERS = ["own", "show", "nobody", "unseen"] as const;
+export type DataWriter = (typeof DATA_WRITERS)[number];
+
+/**
+ * What wrote to the pair's databases since they got their data (`dbLife`): a play of Twinfork's, anything else (the person, a
+ * job of the app) — null where it is not known. What was `nobody`'s is neither.
+ */
+export interface DataFacts {
+  shown: boolean | null;
+  own: boolean | null;
+}
+
+/** Not known whose the writes are. */
+export const UNKNOWN_DATA: DataFacts = { shown: null, own: null };
 
 /** What one version did during one action. */
 export interface ActionObservation {

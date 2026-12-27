@@ -78,7 +78,14 @@ export type Finding = Base &
      */
     | { kind: "helper-port-env"; name: string; cwd: string }
     /** An env var pointing at another local service, e.g. VITE_API_URL=http://localhost:3001. */
-    | { kind: "local-url-env"; name: string; port: number; cwd: string }
+    | {
+        kind: "local-url-env";
+        name: string;
+        port: number;
+        /** What follows the port in an env file (`/api/auth`), its query left out. */
+        path?: string;
+        cwd: string;
+      }
     | { kind: "route"; path: string }
     /** A folder of plain files with an index.html (`static-site.ts`); `pages` — its other top-level HTML files. */
     | { kind: "static-site"; dir: string; pages: string[] }

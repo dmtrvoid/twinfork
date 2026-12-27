@@ -4,7 +4,7 @@
 // (which snapshot is fresh, where the other version scrolls, what to draw, what to focus)
 // is made here, so it is tested here.
 
-import type { ActionFindings, RequestWindows, SchemaChange } from "../backend/types.js";
+import type { ActionFindings, DataWriter, RequestWindows, SchemaChange } from "../backend/types.js";
 import type { BaseTestsReply } from "../basetests/types.js";
 import type { ScreenLink, ScreenTab } from "../branchmap/templates.js";
 import type { BranchMap, MapFile } from "../branchmap/types.js";
@@ -40,6 +40,7 @@ import { isOwnPath, ownAddress, pathname } from "../text/address.js";
 import { EDIT_WORDS } from "../text/edit-words.js";
 import { HIDDEN } from "../text/hidden-words.js";
 import { CHECKING_MAX_MS, PAGE_LOAD_MAX_MS } from "../text/rules.js";
+import type { SheetsHeld } from "../text/sheets-fence.js";
 import { otherSide as other, SIDES, type Side } from "../types.js";
 import { type Alone, aloneOn, NOT_ALONE } from "./alone.js";
 import { type Anchor, anchorKey, anchorName, effectKey, resolveAnchor } from "./anchor.js";
@@ -179,6 +180,7 @@ import {
   describeStep,
   gotoStep,
   isInput,
+  isKeeperStep,
   isPointed,
   type Route,
   STEP_KINDS,
@@ -319,6 +321,11 @@ export interface SessionState {
    * not seen and its data items cannot say «front»; null — it did not.
    */
   apiElsewhere: ApiElsewhere | null;
+  /**
+   * Requests to the person's real Google Sheets that did not go out since the review was opened, by kind — the larger count
+   * of the two versions: a step repeated in the other is one save of the person's; null — none.
+   */
+  sheetsHeld: Record<SheetsHeld, number> | null;
   /**
    * How many observed actions of the person's (not page loads) had their database queries
    * and writes left unmeasured (the counters were there, the action's window could not be read by
@@ -588,6 +595,7 @@ export function initialSessionState(path = "/"): SessionState {
     requests: null,
     prod: false,
     apiElsewhere: null,
+    sheetsHeld: null,
     unmeasured: 0,
     tooLarge: [],
     shapesCompared: [],
@@ -791,6 +799,17 @@ export class CompareSession {
   /** A Root cause's open objections to its Effects, by root id: drawn at those elements. */
   private objections = new Map<string, ObjectionState[]>();
 
+  /**
+   * What the scenario playing asked the servers by its steps: acts not told of yet, whether answers differ, and `unread` — an
+   * answer that never came is not compared.
+   */
+  private answers: {
+    play: PlayItem | null;
+    differ: boolean;
+    untold: Set<number>;
+    unread?: true;
+  } | null = null;
+
   private recorded: { start: string; since: number; mark: number } | null = null;
   /** The links seen per web app (`SessionState.seen` is the screen's app's); a reset keeps them. */
   private readonly seenBy = new Map<string, ScreenLink[]>();
@@ -840,9 +859,11 @@ export class CompareSession {
       restless: () => SIDES.filter((s) => this.resting.restless(s, this.screen.get(s), this.now())),
       anchorFor: (side, s) => this.screen.targetIn(side, s),
       nextAct: () => ++this.act,
+      goes: () => this.observation.walkedOn(this.now()),
       // A step of a route or scenario is part of the way here, like the person's own.
-      walked: (s, navTo) => {
+      walked: (s, navTo, began, rested) => {
         this.journal.walk(s, navTo, this.now());
+        if (began) this.observeWalked(s, began, rested);
         // As when the person presses what the branch added: what comes of it is the branch's own.
         if (s.alone) this.beyond(s.step);
         // Both were taken to an address: where the branch had gone alone is left, whether a document loaded for it or not.
@@ -854,6 +875,12 @@ export class CompareSession {
       },
       // Each version performed it by its own act: one action of the run borders the data windows.
       acted: (at) => this.facts.acted(at),
+      asks: (s, acts) => {
+        const here = { ...s, urlAfter: this.journal.address() };
+        const { route } = trailOf([...this.journal.trail().steps, here]);
+        this.observation.asks(acts, this.now(), route);
+        this.asking().untold.add(acts.branch);
+      },
       entry: (uid) => {
         const e = this.list.get(uid);
         // A data item on screen is there like an element; a page's own item (rewritten, new) too.
@@ -872,8 +899,15 @@ export class CompareSession {
         const branch = this.screen.get("branch");
         if (this.state.paused.length || !this.screen.get("base") || !branch) return null;
         if (this.journal.address() !== branch.path) return null;
+        // What the scenario asked the servers itself is on no page: the difference may be the answer's alone.
+        const { play, differ, untold, unread } = this.answers ?? {};
+        if (play && play === this.replay.queueView.current) {
+          if (differ) return true;
+          if (untold?.size || unread || this.facts.unread()) return null;
+        }
         return this.list.entries.some(isLive);
       },
+      lone: () => this.screen.lone,
       drawn: (look) => isDrawn(look, this.nodesShown(), this.resolveIn),
       madeBy: (code, late) => this.madeBy(code, late),
       bring: (look, anew) => this.sighting.begin(this.aimsAt(look), this.now(), anew),
@@ -995,6 +1029,11 @@ export class CompareSession {
   }
 
   // ---------- agents ----------
+
+  private readonly sheetsHeld: Record<Side, Record<SheetsHeld, number>> = {
+    base: { table: 0, script: 0, form: 0 },
+    branch: { table: 0, script: 0, form: 0 },
+  };
 
   onAgent(side: Side, m: AgentMessage): Command[] {
     const out = this.handle(side, m);
@@ -1376,6 +1415,20 @@ export class CompareSession {
           tint: { ...this.state.tint, [side]: { color: m.color, dark: m.dark === true } },
         });
         return [];
+      case "sheets-held": {
+        const held = this.sheetsHeld[side];
+        if (!Object.hasOwn(held, m.what)) return [];
+        held[m.what] += 1;
+        const { base, branch } = this.sheetsHeld;
+        this.patch({
+          sheetsHeld: {
+            table: Math.max(base.table, branch.table),
+            script: Math.max(base.script, branch.script),
+            form: Math.max(base.form, branch.form),
+          },
+        });
+        return [];
+      }
       case "focused":
         if (!showsLive(this.list.lens) && this.selAsked[side] === m.i)
           this.patch({ selRects: { ...this.state.selRects, [side]: m.rect } });
@@ -1409,6 +1462,7 @@ export class CompareSession {
       case "performed":
         this.catchup.answered(m.act);
         this.itself.step();
+        this.observation.answered(side, m.act, m.ok ? this.now() : null);
         // A step that led this version's document to another page, as an action does.
         if (m.ok && m.navTo) this.reading.left(side, m.navTo, m.t0);
         return this.mirrored(this.mirroring.performed(side, m));
@@ -2005,6 +2059,26 @@ export class CompareSession {
     this.observation.navigated(act, path, this.now(), way, at);
   }
 
+  /** What the scenario playing asked the servers so far: another one starts it anew. */
+  private asking() {
+    const play = this.replay.queueView.current;
+    if (this.answers?.play !== play) this.answers = { play, differ: false, untold: new Set() };
+    return this.answers;
+  }
+
+  /**
+   * A scenario's step both versions did is observed as the person's own, by its status and shape. Not a request step, whose
+   * window is its answer's (`asks`), nor a step that is no doing of the app. A way to an entry is no scenario: it repeats what was observed.
+   */
+  private observeWalked({ step }: TrailStep, began: Record<Side, number>, rested: boolean) {
+    if (step.type === "request" || isKeeperStep(step) || !this.replay.queueView.current) return;
+    const act = ++this.act;
+    this.observation.walked(act, began, rested, this.now(), this.journal.trail().route);
+    const asking = this.asking();
+    asking.untold.add(act);
+    if (!rested) asking.unread = true;
+  }
+
   /**
    * What the keeper found of an observed action: its backend differences, as list entries with the way
    * to repeat it; its database work unmeasured — counted once per action.
@@ -2022,6 +2096,7 @@ export class CompareSession {
       this.replay.answered(uid, this.answerOf(uid, act, findings, shapes));
       return this.afterReplay([]);
     }
+    if (this.answers?.untold.delete(act) && findings.length) this.answers.differ = true;
     // A version that does not answer answers its requests with errors: not a backend difference.
     if (this.state.paused.length) return [];
     // Only the person's actions are counted: a page load is observed as an act, but nobody did it.
@@ -4133,10 +4208,12 @@ export class CompareSession {
 
   /** The controller's clock (a few times a second): timeouts of runs and landings. */
   poll(): Command[] {
-    this.observation.tick(this.now(), {
-      base: this.screen.get("base")?.path ?? null,
-      branch: this.screen.get("branch")?.path ?? null,
-    });
+    const at = (side: Side) => this.screen.get(side);
+    this.observation.tick(
+      this.now(),
+      { base: at("base")?.path ?? null, branch: at("branch")?.path ?? null },
+      SIDES.some((side) => this.resting.restless(side, at(side), this.now())),
+    );
     this.reading.tick();
     // The wait for a page to be drawn ran out (`Catchup.undrawn`): what it left out of the diff is compared now.
     const drawn = this.screen.drawingNow(this.catchup.undrawn(this.now()));
@@ -4162,9 +4239,22 @@ export class CompareSession {
   /** Play scenarios one after another; the summary comes in state.scenarios at the end. */
   playScenarios(items: PlayItem[], mode: "all" | "step", auto = false): Command[] {
     this.hushed = false;
+    this.answers = null;
     const cleared = this.showing.end();
     const played = this.afterReplay(this.replay.playScenarios(items, mode, auto));
     return [...cleared, ...played];
+  }
+
+  /** Whose what the versions write now is (`DataWriter`): an address opened by a run is the person's way, not a play. */
+  get writer(): DataWriter {
+    if (this.signing.sides.length) return "nobody";
+    const { active, current } = this.replay.queueView;
+    return active && current?.steps.length ? "show" : "own";
+  }
+
+  /** Grows as a run is ended or another begins (`Replay.stops`). */
+  get stops(): number {
+    return this.replay.stops;
   }
 
   /** Step mode: the next step; `rest` — run the remaining ones without pausing. */
@@ -4179,7 +4269,7 @@ export class CompareSession {
 
   /** Start recording the person's way. A run still going stops first: what is recorded is the person's, not the run's. */
   startRecording(): Command[] {
-    const stopped = this.replay.active || this.showing.view ? this.stopRun() : [];
+    const stopped = this.stopRun();
     this.recorded = { start: this.journal.address(), since: this.now(), mark: this.journal.mark() };
     this.patch({ recording: { since: this.recorded.since, steps: 0 } });
     return stopped;

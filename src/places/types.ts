@@ -53,6 +53,8 @@ export interface EditPlace {
   /** The web app it is of (its config service). */
   app: string | null;
   template: string;
+  /** Other addresses of the same page: `/about` of `/about.html`. */
+  also?: string[];
   source: PlaceSource;
   screen?: Screen;
   /** Records of it known so far by links and pages opened; 1 — an address with no parameter. */

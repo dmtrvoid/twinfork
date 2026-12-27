@@ -31,7 +31,7 @@ function StepRow({ step: s }: { step: PrepareStep }) {
       <StepMark state={s.state} />
       <div className="min-w-0 flex-1">
         <div className={cn("text-sm font-medium", s.state === "wait" && "text-muted-foreground")}>
-          <span className="sr-only">{PREPARE.said[s.state]} </span>
+          <span className="sr-only">{s.said ?? PREPARE.said[s.state]} </span>
           {s.name}
           {s.since !== undefined && <SoFar since={s.since} />}
         </div>

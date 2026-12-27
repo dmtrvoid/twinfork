@@ -88,12 +88,36 @@ export type Step =
    * for. They stay, as what a form of the app added does. Done by no element, like an answer; the page shows them once it asks
    * again (a `goto` after it).
    */
-  | { type: "data"; table: string; rows: Array<Record<string, unknown>> };
+  | { type: "data"; table: string; rows: Array<Record<string, unknown>> }
+  /**
+   * A request to each version's own server past the app's page: the case its form does not let through, as another client
+   * sends it. `method` — GET when absent; `path` — with its query, an address of the app; `body` — a text as it is, anything
+   * else as JSON. Sent from the version's page, so with its session and through its proxy: the answer is watched as that of
+   * any request of the page. Done by no element; the page hears nothing of it.
+   */
+  | {
+      type: "request";
+      method?: string;
+      path: string;
+      headers?: Record<string, string>;
+      body?: unknown;
+    };
 
 /** Steps the portal does itself through the keeper: the page of a version, the branch's code, can ask for neither. */
 export type KeeperStep = Extract<Step, { type: "answer" | "data" }>;
 export const isKeeperStep = (s: Pick<Step, "type">): s is KeeperStep =>
   s.type === "answer" || s.type === "data";
+
+/**
+ * Steps nobody makes on a page: a scenario's alone. A version's page that tells one is not heard — its code is the branch's,
+ * and base would be set, or asked, what the branch wants.
+ */
+export const isScenarioStep = (s: Pick<Step, "type">): boolean =>
+  isKeeperStep(s) || s.type === "request";
+
+/** «POST /api/expenses»: a step that names a request, in words. */
+const requestOf = (s: { method?: string; path: string }): string =>
+  `${(s.method ?? "GET").toUpperCase()} ${s.path}`;
 
 /**
  * The states an answer step sets: an empty list, a server error, a long list.
@@ -248,6 +272,7 @@ export const STEP_KINDS: Record<Step["type"], StepKind> = {
   // The page is not touched: the proxy answers differently from the next request on.
   answer: { ...KIND, untargeted: "pause" },
   data: { ...KIND, untargeted: "pause" },
+  request: { ...KIND, untargeted: "pause" },
 };
 
 /** A recorded step and what the engine learned while it happened. In memory and in routes. */
@@ -282,6 +307,8 @@ export const stepsAfterOpening = ({ steps, jump }: Route): number =>
 
 export type StopReason =
   | "not-found"
+  /** The page of the version is not drawn (`Snapshot.broken`). */
+  | "not-drawn"
   | "timeout"
   | "rejected"
   | "unstable"
@@ -426,13 +453,15 @@ export function describeStep(s: Step): string {
       return `drag ${anchorName(s.target)} to ${anchorName(s.to)}`;
     case "answer": {
       if (s.path === ALL_ANSWERS) return "real answers to every request";
-      const request = `${(s.method ?? "GET").toUpperCase()} ${s.path}`;
+      const request = requestOf(s);
       return s.state === "real"
         ? `real answer to ${request}`
         : `answer ${request} as “${STATE_WORD[s.state]}”`;
     }
     case "data":
       return `put ${counted(s.rows.length, "row", "rows")} into ${s.table}`;
+    case "request":
+      return `request ${requestOf(s)}`;
   }
 }
 

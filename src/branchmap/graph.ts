@@ -6,6 +6,7 @@ import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "n
 import { join, posix as pathPosix, relative, sep } from "node:path";
 import { parseSync } from "oxc-parser";
 import { ResolverFactory } from "oxc-resolver";
+import { TEXT_FILE, textsLoadedBy } from "./loaded-texts.js";
 
 export const SOURCE_EXT = [".tsx", ".ts", ".jsx", ".js", ".mjs", ".cjs", ".mts", ".cts"];
 const STYLE_EXT = [".css", ".scss", ".sass", ".less"];
@@ -47,6 +48,9 @@ export interface GraphNode {
   imports: ImportEdge[];
 }
 
+/** Files that test or show the app and are no part of it. */
+export const BESIDE_THE_APP = /\.(?:test|spec|stories)\.\w+$/;
+
 export class ImportGraph {
   readonly nodes = new Map<string, GraphNode>();
   private back = new Map<string, Set<string>>();
@@ -80,9 +84,7 @@ export class ImportGraph {
   onlyBy(path: string, file: string): boolean {
     const ways = new Set([file]);
     for (const p of ways) {
-      const by = [...(this.back.get(p) ?? [])].filter(
-        (f) => !/\.(?:test|spec|stories)\.\w+$/.test(f),
-      );
+      const by = [...(this.back.get(p) ?? [])].filter((f) => !BESIDE_THE_APP.test(f));
       if (!by.length) return false;
       for (const f of by) if (f !== path) ways.add(f);
     }
@@ -394,6 +396,11 @@ export function buildGraph(dir: string, dirs: string[]): ImportGraph {
   const graph = new ImportGraph();
   const resolver = makeResolver();
   const files = new Set(dirs.flatMap((d) => listSources(worktree, d)));
+  let listed: Set<string> | undefined;
+  const texts = () => {
+    listed ??= new Set(listSources(worktree, ".", (name) => TEXT_FILE.test(name)));
+    return listed;
+  };
   // A set grows while it is walked: what a file leads to is read after it.
   for (const path of files) {
     if (graph.nodes.size >= MAX_FILES) break;
@@ -430,6 +437,9 @@ export function buildGraph(dir: string, dirs: string[]): ImportGraph {
         break;
       }
     }
+    // The texts it loads as text (`?raw`) or by a glob: the resolver knows neither.
+    for (const to of textsLoadedBy(path, source, texts))
+      if (!imports.some((e) => e.to === to)) imports.push({ to, names: [], dynamic: false });
     graph.add({ path, imports });
     for (const e of imports) if (isSource(e.to)) files.add(e.to);
   }

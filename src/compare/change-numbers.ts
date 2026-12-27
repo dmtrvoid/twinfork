@@ -45,7 +45,7 @@ export interface ChangesTold {
 const meet = (a: number, b: number, c: number, d: number) => a <= b && c <= d && a <= d && c <= b;
 
 /** The edit's lines and the piece's are the same lines: of the branch's file, or — what was only removed — of base's. */
-const shares = (e: Lines, p: CodePiece): boolean =>
+export const shares = (e: Lines, p: CodePiece): boolean =>
   e.file === p.file &&
   ((p.lines ?? [[p.start, p.end]]).some(([from, to]) => meet(e.start, e.end, from, to)) ||
     (p.end < p.start && meet(e.oldStart, e.oldEnd, p.oldStart, p.oldEnd)));

@@ -15,6 +15,7 @@ import { fileURLToPath } from "node:url";
 import { connectLines, findAdapter } from "../adapters/registry.js";
 import type { AgentSession } from "../adapters/types.js";
 import { testsProof } from "../basetests/proof.js";
+import { startOf } from "../branch-start.js";
 import { BranchMaps } from "../branchmap/service.js";
 import { parseChoice } from "../compare/device-choice.js";
 import { loadConfig } from "../config/load.js";
@@ -66,6 +67,7 @@ import { summaryRoutes } from "./summary-routes.js";
 import { rootMeta } from "./token.js";
 import { askedOf, Turns } from "./turns.js";
 import { startAgent, wakeStateOf } from "./wake.js";
+import { waysRoutes } from "./ways-routes.js";
 
 /** The built React app (dist/portal/app next to the compiled server). */
 const APP_DIR = fileURLToPath(new URL("./app/", import.meta.url));
@@ -280,6 +282,8 @@ export function createPortal(
     ? new Places({ placesOf: (p) => branchmaps.places(p), broadcast })
     : null;
   manager.on("removed", (hash) => places?.forget(hash));
+  const ways = waysRoutes();
+  manager.on("removed", ways.forget);
   const recreating = new Set<string>();
   manager.on("removed", (hash) => {
     if (!recreating.has(hash)) awaited.drop(hash);
@@ -308,7 +312,9 @@ export function createPortal(
   /** A start's answer: the pair, or 409 naming the oldest live pair when the limit is reached. */
   const started = async (res: ServerResponse, start: () => Promise<Pair>) => {
     try {
-      send(res, 200, { state: "started", pair: await start() });
+      const pair = await start();
+      const waiting = manager.waiting(pair.hash);
+      send(res, 200, { state: "started", pair, ...(waiting ? { waiting } : {}) });
     } catch (e) {
       if (!(e instanceof LimitError)) throw e;
       send(res, 409, { state: "limit", error: e.message, oldest: e.oldest, live: e.live });
@@ -392,7 +398,7 @@ export function createPortal(
       handler: async ({ res }) => {
         // A branch with an agent on it is listed, and says so, before its first change.
         const on = [...sessions.values()];
-        const list = await listBranches(meta.root, new Set(on.map((s) => s.branch)));
+        const list = await listBranches(meta.root, new Set(on.map((s) => s.branch)), startOf);
         const agents = (b: string) =>
           on.filter((s) => s.branch === b).map(({ id, agent, seenAt }) => ({ id, agent, seenAt }));
         send(
@@ -494,18 +500,26 @@ export function createPortal(
           return send(res, 400, { error: "branch required" });
         }
         const branch = body.branch;
+        const hash = branchHash(branch);
         const recreate = body.mode === "recreate";
+        // The agent's word that its code is done moves the versions once a turn; what it changes after waits for the person.
+        const agent = typeof body.session === "string" ? body.session : "";
+        const keep = body.keep === true || (agent !== "" && turns.showed(agent));
+        const was = manager.get(hash)?.startedAt;
         await started(res, async () => {
-          if (recreate) recreating.add(branchHash(branch));
+          if (recreate) recreating.add(hash);
           try {
-            return await manager.create({
+            const pair = await manager.create({
               branch,
               mode: recreate ? "recreate" : "reuse",
               stop: typeof body.stop === "string" ? body.stop : undefined,
               ...(body.committed === true ? { committed: true } : {}),
+              ...(keep ? { keep } : {}),
             });
+            if (agent && pair.startedAt !== was) turns.show(agent);
+            return pair;
           } finally {
-            recreating.delete(branchHash(branch));
+            recreating.delete(hash);
           }
         });
       },
@@ -573,6 +587,11 @@ export function createPortal(
         if (done.ok) await manager.lookAtMain(p.hash).catch(() => {});
         return done;
       },
+      merged: (p) => {
+        manager.stopMerged(p.hash).catch((e: Error) => {
+          console.error(`twinfork: ${p.branch}: not stopped after its merge: ${e.message}`);
+        });
+      },
       uncommitted: (p) => reviews.uncommitted(p),
       // The review stands on the commit before the answer: the merge that follows asks of it.
       commitWork: async (p, of, message) => {
@@ -603,6 +622,7 @@ export function createPortal(
     ...pointRoutes(manager),
     ...branchmapRoutes(branchmaps, maps.written),
     ...placesRoutes(meta.root, places && compare ? { places, proxies: compare.proxies } : null),
+    ...ways.routes,
     ...compareRoutes(meta.root, compare),
     ...noiseRoutes(meta.root, (hash) => compare?.backend.observer(hash)?.noisyFields() ?? []),
     // /logs/:side/:name — full log of a step or a service
@@ -668,16 +688,6 @@ export function createPortal(
         send(res, 200, await manager.setAutoFollow(pair.hash, body.on));
       },
     },
-    // «Always show latest» — the keeper takes the folder's quiet edits as a snapshot.
-    {
-      method: "POST",
-      path: `${pair}/follow-edits`,
-      handler: async ({ req, res, pair }: PairCtx) => {
-        const body = (await readJson(req)) as Record<string, unknown>;
-        if (typeof body.on !== "boolean") return send(res, 400, { error: "on — true or false" });
-        send(res, 200, await manager.setFollowEdits(pair.hash, body.on));
-      },
-    },
     // `clean`: the pair goes, then its review to the archive; the answer says what was archived.
     {
       method: "POST",
@@ -688,7 +698,7 @@ export function createPortal(
         send(res, 200, { ok: true, archived: reviews.archive(pair, tip) ?? undefined });
       },
     },
-    // The branch's commits for the commit pill, newest first — `main..tip`.
+    // The branch's commits for the commit pill, newest first — `main..tip`, or since it began on another branch's work.
     {
       method: "GET",
       path: `${pair}/commits`,
@@ -698,8 +708,9 @@ export function createPortal(
           branchTip(meta.root, pair.branch),
         ]);
         if (!tip) return send(res, 404, { error: `no branch ${pair.branch}` });
-        const commits = await branchCommits(meta.root, tip, main, COMMITS_LISTED);
-        send(res, 200, { tip, main: localName(main), commits });
+        const start = await startOf(meta.root, pair.branch, tip, main);
+        const commits = await branchCommits(meta.root, tip, start?.sha ?? main, COMMITS_LISTED);
+        send(res, 200, { tip, main: start?.from ?? localName(main), commits });
       },
     },
     // The branch version goes to an older commit of the branch (`sha`) or back to its tip (`sha: null`).

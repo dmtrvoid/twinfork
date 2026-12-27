@@ -4,6 +4,7 @@
 // the mark «Nothing changed on this page» (nothing-changed.ts). Pure: when to play, which, and whether the plate of the walk
 // stands.
 import { playsSteps, type QueueView, type RunView } from "../../../../compare/replay.js";
+import type { ReviewFile } from "../../../../review/types.js";
 import type { ScenarioInfo } from "../../../../scenarios/format.js";
 
 /** The agent's scenarios that can be played: committed in the branch, readable, with steps to take. */
@@ -22,14 +23,30 @@ export interface AutoplayScreen {
   sha: string | null;
   recording: unknown;
   scenarios: Pick<QueueView, "active" | "current">;
+  /** The pair's review; null — not loaded yet. */
+  review: Pick<ReviewFile, "startedOverAt"> | null;
 }
 
-/** The pair and commit a walk is decided for; null — not yet: the pair or the list is not there. */
+/**
+ * What a scenario plays by itself once for: the pair, the branch's commit and the review's last «Start over» — after it the
+ * review is as before any page was opened. null — the commit or the review is not there: a review not read yet may have
+ * been started over.
+ */
+export function playMark(
+  hash: string,
+  sha: string | null | undefined,
+  review: AutoplayScreen["review"],
+): string | null {
+  if (!sha || !review) return null;
+  return [hash, sha, review.startedOverAt].filter(Boolean).join("@");
+}
+
+/** The mark a walk is decided for; null — not yet: the pair, the review or the list is not there. */
 export function autoplayKey(
   s: AutoplayScreen,
   list: readonly ScenarioInfo[] | null,
 ): string | null {
-  return s.status === "ready" && s.canPlay && s.sha && list ? `${s.hash}@${s.sha}` : null;
+  return s.status === "ready" && s.canPlay && list ? playMark(s.hash, s.sha, s.review) : null;
 }
 
 /**

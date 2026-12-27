@@ -4,6 +4,7 @@
 
 import { countsItem, seenOnPage } from "./counting.js";
 import { isAnswered, liveNotes, owedNotes, sentIn } from "./notes.js";
+import { contradicted, wasBlind } from "./pile-rule.js";
 import { acceptHolds, type Part, partsOf } from "./signature.js";
 import type {
   AgentReply,
@@ -25,10 +26,12 @@ import type {
  * An accept no longer holds: the item was seen in a later round than the accept, and as something
  * else. Within the round of the accept the code is the same — a redraw is not a change. An edit's accept stands on its
  * own lines alone: another result on its screen, the same lines, came from another change — the
- * person is not asked to accept the same thing twice.
+ * person is not asked to accept the same thing twice. One given with «Nothing differs» stands on its proof: a difference found
+ * since, in its own round too, says it was not so.
  */
 const changedSince = (item: ReviewItem, accept: PersonVerdict): boolean => {
   const s = item.subject;
+  if (accept.proof && s.kind === "edit" && contradicted(s)) return true;
   if (accept.sig === undefined) return false;
   if (s.kind === "edit") return item.seenIn > accept.round && !acceptHolds(accept.sig, s);
   return (item.seenIn > accept.round || onPages(s)) && !acceptHolds(accept.sig, s, accept.vals);
@@ -65,6 +68,8 @@ function wholeWord(item: ReviewItem): { verdict: Verdict; at: number; accept?: P
     const m = item.thread[i];
     if (m?.from !== "person" || !isWhole(m)) continue;
     if (m.type === "remark") return { verdict: "remark", at: i };
+    // An earlier Twinfork took it with nothing shown: it is worth «read» (piles.ts), it accepts nothing.
+    if (m.type === "accept" && wasBlind(m, item.subject)) return { verdict: "unseen", at: i };
     if (m.type === "accept")
       return { verdict: changedSince(item, m) ? "changed" : "accepted", at: i, accept: m };
     if (m.type === "unaccept") return { verdict: "unseen", at: i };

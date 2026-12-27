@@ -30,6 +30,7 @@ export const STATE_AREAS = {
   branchmap: { kept: "branch ↔ pages map" },
   adapters: { kept: "agent adapters' state" },
   reasons: { kept: "the branches told as reasons" },
+  starts: { kept: "where branches began" },
   // The repository's own settings of the review — never the project's code,
   // never `.twinfork/config.yml` of a branch.
   settings: { kept: "repository settings" },
@@ -41,6 +42,13 @@ export const stateDir = (mainRoot: string, area?: StateArea): string =>
   area ? join(twinforkDir(mainRoot), "state", area) : join(twinforkDir(mainRoot), "state");
 
 /** A file of the keeper at the top of the state folder (`daemon.json`, `daemon.log`, `daemon.start`, `daemon.leaving`). */
+/** Where an agent's adapter keeps its sessions: its hooks read there what a command wrote (`askedInChat`). */
+export function adapterStateDir(mainRoot: string, agent: string): string {
+  // The first file of the state folder may be the adapter's: .gitignore keeps it out of commits.
+  ensureTwinforkDir(mainRoot);
+  return join(stateDir(mainRoot, "adapters"), agent);
+}
+
 export const stateFile = (mainRoot: string, name: string): string => join(stateDir(mainRoot), name);
 
 /** The line of a .gitignore that ignores the folder `state` (either spelling). */

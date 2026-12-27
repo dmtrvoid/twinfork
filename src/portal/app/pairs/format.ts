@@ -61,6 +61,12 @@ export function upIn(p: Pick<Pair, "sides">): number | null {
   return start !== null && ends.length ? Math.max(...ends) - start : null;
 }
 
+/** When both versions were last up: another moment after each start anew, from whatever step; null — not known. */
+export function upAt(p: Pick<Pair, "sides">): number | null {
+  const ends = SIDES.flatMap((s) => p.sides[s].steps.at(-1)?.finishedAt || []);
+  return ends.length ? Math.max(...ends) : null;
+}
+
 export function currentStep(p: Pick<Pair, "sides">): Step | null {
   for (const side of ["branch", "base"] as const) {
     const s = p.sides[side].steps.find((x) => x.state === "running");

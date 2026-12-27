@@ -425,12 +425,17 @@ export const REPEAT_TIMEOUT_MS = 10_000;
 export const STREAM_AFTER_MS = 3000;
 
 /**
- * The proxy: how long a connection to the version's server tries one address of
- * `localhost` before the next. Node gives ::1 250 ms; a dev server that listens on ::1 only (Vite
- * `--host localhost` on macOS) was dropped whenever the keeper's loop stalled that long under load,
- * 127.0.0.1 refused, and the page got the proxy's 502. On the loopback an address nobody listens on
- * refuses at once: the wait is only ever spent on a connection that is coming. The keeper's other
- * connections (health checks, Postgres counters) get it as the process default (`keeperNetwork`).
+ * The proxy: how long a connection to the version's server tries one address of `localhost` before the next — as long as
+ * it takes (the longest a timer of Node holds). On the loopback an address nobody listens on refuses at once, and the
+ * refusal is what sends Node to the next one; a wait that runs out only ever drops a connection that is coming. Whatever
+ * the limit, the keeper's loop held longer than it ran the timer first: Node's 250 ms, then our 5 s, and a dev server on
+ * ::1 only (Vite on macOS) got the page the proxy's 502.
+ */
+export const LOOPBACK_ATTEMPT_MS = 2 ** 31 - 1;
+
+/**
+ * The same for the keeper's other connections (`keeperNetwork`): they are the process default, which also holds for
+ * addresses outside this machine, where an address may never answer. Those of the loopback ask again by themselves.
  */
 export const CONNECT_ATTEMPT_MS = 5000;
 
@@ -574,7 +579,10 @@ export const LOGIN_BOUNCE_MS = 15_000;
 /** The auto login: ~25 s (with LOGIN_RETRY_MS) of an app that never takes its own login form. */
 export const LOGIN_BLOCKED_MAX = 10;
 
-/** The auto login: a submit in flight gets this long to answer before the form is judged or retried. */
+/**
+ * The auto login: the app gets this long after a submit's answer (after the submit itself, when it asked nothing) before
+ * the form is judged or retried. An answer is waited for up to PAGE_LOAD_MAX_MS.
+ */
 export const LOGIN_RETRY_MS = 2500;
 
 /** The way to a difference in an answer is walked: the keeper is asked of these requests, and waited for this long. */
@@ -588,6 +596,20 @@ export const SIGN_IN_MAX_MS = 60_000;
 
 /** The replay: a step's page gets this long to come to rest — its requests answered, the page it leads to drawn — before the next. */
 export const STEP_REST_MAX_MS = 15_000;
+
+/**
+ * How long a run of `twinfork replay` is left to a compare screen on view before another one takes it: a hidden one (a forgotten tab
+ * of the same pair answered first, and its `goto` timed out — a background tab is throttled), or the panel that gets the review ready.
+ */
+export const REPLAY_YIELD_MS = 1000;
+/** How often the pair's view is asked for while no web app of it has answered «/»: a compile takes seconds. */
+export const RETRY_VIEW_MS = 2000;
+/** …and for how long: a first compile of a large app takes most of a minute. */
+export const WAIT_VIEW_MS = 60_000;
+/** The ways of the changes tried out of sight (way-check.ts): so many at once, each two pages of the versions' dev servers. */
+export const WAYS_AT_ONCE = 3;
+/** …and how long the person waits for all of them: what is not told by then is said to be not checked. */
+export const WAYS_CHECK_MS = 30_000;
 
 /** The replay: a route that reached its last step gets this long for its entry to show up on screen. */
 export const LANDING_MS = 2500;

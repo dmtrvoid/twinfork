@@ -5,7 +5,15 @@
 // queries …», the lines of state and the tasks of another app, and, in the head, the pages
 // compared in part. None is an item: no number, no «Accept», J / K skip them. A page compared in
 // part holds the merge through the file of the branch on it, the rest hold nothing.
-import { ChevronDown, ChevronRight, Info, ListTodo, Loader2, SquarePause } from "lucide-react";
+import {
+  ChevronDown,
+  ChevronRight,
+  Info,
+  ListTodo,
+  Loader2,
+  ShieldCheck,
+  SquarePause,
+} from "lucide-react";
 import { type ReactNode, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
@@ -30,6 +38,7 @@ import {
   originsWord,
   partLine,
   pausedNote,
+  sheetsHeldNote,
   stateLine,
   switchWord,
   taskElsewhereLine,
@@ -93,6 +102,19 @@ export function ApiElsewhereCard() {
       >
         {how ? "Hide ‹" : "How to proxy ›"}
       </button>
+    </NoteLine>
+  );
+}
+
+/** At the top of the panel, however the branch is told: the review kept the app from the person's real Google Sheets. */
+export function SheetsHeldCard() {
+  const { state } = useCompare();
+  if (!state.sheetsHeld) return null;
+  const { title, text } = sheetsHeldNote(state.sheetsHeld);
+  return (
+    <NoteLine icon={<ShieldCheck className={ICON} aria-hidden />} data-sheets-held>
+      <span className="block font-medium text-foreground">{title}</span>
+      <span className="mt-px block">{text}</span>
     </NoteLine>
   );
 }

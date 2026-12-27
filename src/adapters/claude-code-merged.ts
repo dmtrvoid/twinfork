@@ -17,7 +17,7 @@ interface Known {
 const knownFile = (dir: string, sessionId: string): string => sessionFile(dir, sessionId, "merged");
 
 /** A session heard of for the first time knows whatever was merged before. */
-async function knownOf(dir: string, sessionId: string): Promise<Known> {
+export async function knownOf(dir: string, sessionId: string): Promise<Known> {
   try {
     return JSON.parse(await readFile(knownFile(dir, sessionId), "utf8")) as Known;
   } catch {
@@ -74,7 +74,7 @@ export function mergedWords(news: MergeNews, folder: string | null, heard: Heard
     `${WHO[heard]} ${did} ${branch} into ${main} in Twinfork: merge commit ${news.sha.slice(0, 7)}${count}.`,
     ...(folder === null ? [] : [`This folder is on ${folder} now.`]),
     `${tell} the person in one line that the change is in ${main}${where}${unless}. Change no code for this.`,
-    `If they ask for more, do it on ${branch}, not on ${main}: new work there opens a new round of the review, counted from the merged commit.`,
+    `If they ask for more, do it on ${branch}, not on ${main}: new work there is compared with the merged commit. No review of it starts by itself: Twinfork says, as your turn ends, when to ask the person for one.`,
     ...AFTER[heard],
   ].join("\n");
 }

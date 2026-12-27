@@ -3,6 +3,7 @@ import { useEffect, useRef } from "react";
 import { cn } from "@/lib/utils";
 import { SIDES } from "../../../types.js";
 import type { ViewLayout } from "./geometry";
+import { pictureOf } from "./lens-snap";
 import { useCompare } from "./model";
 import { dropPage, KEEP_LIFT_MS, liftPage, startLoads, useKeptPage } from "./page-keep";
 
@@ -14,14 +15,17 @@ export function KeptPage({ layout }: { layout: ViewLayout }) {
   const left = useRef(false);
   const loading = state.diff.state === "loading";
   const starts = startLoads(state);
+  const preparing = !!state.preparing;
   useEffect(() => {
     if (phase !== "stand") {
       left.current = false;
       return;
     }
+    // Both databases go back first: what loads meanwhile is no page of the way.
+    if (preparing) return;
     if (loading) left.current = true;
     if (!starts || (left.current && !loading)) liftPage();
-  }, [phase, starts, loading]);
+  }, [phase, starts, loading, preparing]);
   useEffect(() => dropPage, []);
   if (!kept) return null;
   const split = state.mode === "split";
@@ -29,8 +33,7 @@ export function KeptPage({ layout }: { layout: ViewLayout }) {
     const own = n === 0 ? 0 : 1;
     const c = layout.cells[own];
     const f = layout.frames[own];
-    const pic = kept.pics?.[side];
-    const drawn = pic && pic !== "failed" ? pic : null;
+    const drawn = pictureOf(kept.pics?.[side] ?? null);
     // This version gave no picture: its live page is all there is to see.
     if (!drawn && kept.phase !== "draw") return null;
     return (

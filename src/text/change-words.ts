@@ -7,8 +7,6 @@ const all = (parts: number) => (parts ? ` all ${parts}` : "");
 export const CHANGE_WORDS = {
   /** «✓ Accept», of a change with parts — «✓ Accept all 3». */
   accept: (parts: number) => `✓ Accept${all(parts)}`,
-  /** Nobody saw it. */
-  acceptUnseen: (parts: number) => `Accept${all(parts)} without seeing`,
   code: "Code",
   /** The lens's head with the panel folded: the change, or the part of it the lens shows. */
   head: (n: number, name: string) => `${n} · ${name}`,

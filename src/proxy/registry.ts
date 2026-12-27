@@ -451,7 +451,7 @@ export class ProxyRegistry {
         if (hash !== pair.hash || side !== "branch" || running.absent) continue;
         const files = swapFilesOf(
           changed,
-          config.services[service]?.cwd ?? ".",
+          pagesFolder(config.services[service]),
           pair.sides.branch.dir,
         );
         if (!files.length) continue;
@@ -524,6 +524,8 @@ export class ProxyRegistry {
             port: 0,
             agentScript: this.agentScript,
             agent,
+            // Only its page that signs in asks for it (`AgentConfig.signIn`): the person's screen may be none.
+            loginPassword: () => running.secret.password,
             answers: this.rulesOf(pair.hash),
             onHidden: (method, path) => hooks.onSearch(side, method, path),
             marks: (path) => marks.get(path),
@@ -540,16 +542,17 @@ export class ProxyRegistry {
         }
         // The lines of the commit the branch is on now, by the address its dev server gives each file.
         s.marks.clear();
-        const folder = config.services[service]?.cwd ?? ".";
+        const folder = pagesFolder(config.services[service]);
         if (side === "branch")
           for (const [path, of] of lines) {
             const url = servedAt(path, folder);
             if (url) s.marks.set(url, of);
           }
         // The version as it is now — its login mode, its ports —, and this port: a page may print its own address.
-        const { own } = running.agent;
+        const { own, login } = running.agent;
         Object.assign(s.agent, running.agent, {
           login: null,
+          signIn: login ?? undefined,
           ...(own ? { own: { ...own, ports: [...own.ports, s.proxy.port] } } : {}),
         });
         origins.set(service, { ...origins.get(service), [side]: s.proxy.origin });

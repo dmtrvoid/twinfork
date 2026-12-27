@@ -268,7 +268,9 @@ export function Opening() {
   const { state } = useCompare();
   const size = useStageSize();
   const kept = useKeptPage();
-  if (!opensNow(state) && (!kept || kept.phase === "lift")) return null;
+  const { preparing, scenarios } = state;
+  const back = !!preparing?.back;
+  if (!back && !opensNow(state) && (!kept || kept.phase === "lift")) return null;
   return (
     <div
       role="status"
@@ -277,7 +279,9 @@ export function Opening() {
       style={stripUp(state) ? { bottom: size.h - stripTop(size) + 12 } : undefined}
       className="pointer-events-none absolute bottom-15 left-1/2 z-20 -translate-x-1/2 rounded-[10px] border border-zinc-600 bg-zinc-800 px-3.5 py-1.5 text-[14px] font-semibold text-zinc-50 shadow-lift"
     >
-      {SHOW_WORDS.opening}
+      {back
+        ? SHOW_WORDS.puttingBack(preparing.names.some((n) => !!scenarios.verdicts[n]))
+        : SHOW_WORDS.opening}
     </div>
   );
 }

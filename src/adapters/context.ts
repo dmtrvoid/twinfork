@@ -1,8 +1,9 @@
 // What adapters get from the core (src/adapters/types.ts), on top of the same calls as the CLI:
 // the pair keeper is started when needed, the review is read from its draft or the branch.
 
-import { existsSync, mkdirSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, realpathSync } from "node:fs";
+import { startOf } from "../branch-start.js";
+import { folderNow, shownSince } from "../chat-work.js";
 import { atSignIn } from "../compare/answering.js";
 import { loadConfig, projectReasonsOn } from "../config/load.js";
 import { reasonsOn } from "../config/schema.js";
@@ -12,6 +13,7 @@ import {
   branchTip,
   codeMoved,
   commitsAhead,
+  commitsBetween,
   fullMainRef,
   isAncestor,
   localName,
@@ -22,29 +24,24 @@ import {
   worktrees,
 } from "../git/index.js";
 import { mainRootByFiles } from "../git/main-root.js";
-import { SNAPSHOT_FAILED, snapshotFailed, snapshotOf, workOf } from "../git/snapshot.js";
+import { SNAPSHOT_FAILED, snapshotFailed, snapshotOf } from "../git/snapshot.js";
+import { earlierWork } from "../new-branch.js";
 import { toldOf } from "../reasons/telling.js";
 import { branchReviewNow, stateAtTip } from "../review/branch-review.js";
 import type { Told } from "../review/changes.js";
-import { conflictRefusal } from "../review/merge.js";
+import { conflictRefusal, earlierRefusal } from "../review/merge.js";
 import { readMergeNews } from "../review/merge-news.js";
 import { holdWord, readiness } from "../review/readiness.js";
 import { reviewedCodeRefusal } from "../review/reviewed-code.js";
 import { ReviewStore } from "../review/store.js";
 import { branchCommentsOwed, unansweredKinds } from "../review/thread.js";
 import type { Readiness, ReviewFile } from "../review/types.js";
-import {
-  branchHash,
-  configPath,
-  ensureTwinforkDir,
-  loadPairs,
-  readDaemon,
-  stateDir,
-} from "../state.js";
+import { adapterStateDir, branchHash, configPath, loadPairs, readDaemon } from "../state.js";
 import { NO_COMMITS } from "../text/entry-words.js";
 import { reviewAddress } from "../text/review-address.js";
 import { MERGE_HOLD } from "../text/review-words.js";
 import { OWN_FILES } from "../twinfork-files.js";
+import { opensRounds } from "../types.js";
 import { agentsBlock } from "./agents-block.js";
 import { sessionProcess } from "./session-process.js";
 import {
@@ -53,7 +50,6 @@ import {
   type ReviewLink,
   ReviewSnapshotError,
   type ReviewStatus,
-  type WorkOnMain,
 } from "./types.js";
 
 /** The review's own say: ready, or — everything accepted — the word of what holds it («not compared yet», «2 not checked»). */
@@ -87,8 +83,11 @@ async function mergeOutlook(
   const pair = loadPairs(root).find((p) => p.branch === branch);
   const no =
     (await reviewedCodeRefusal(root, branch, review.rounds, tip, pair).catch(() => null)) ??
-    // A ready review whose merge would conflict with main says so — the merge's own rule.
-    (ready && main ? await conflictRefusal(root, main, tip, OWN_FILES) : null);
+    // A ready review whose branch stands on another one, or whose merge would conflict with main, says so — the merge's own rules.
+    (ready && main
+      ? ((await earlierRefusal(root, branch, tip, main)) ??
+        (await conflictRefusal(root, main, tip, OWN_FILES)))
+      : null);
   if (!no) return own;
   const held = MERGE_HOLD[no.code];
   return held ? { ready: false, held } : { ready: false };
@@ -103,19 +102,11 @@ async function reviewedBranch(cwd: string) {
   return { info, branch, onMain: branch === localName(main) };
 }
 
-/** The work not committed in `dir`, a checkout of `main`: one `git status`. Git's failure is «none»: only a hook asks. */
-async function workLeftOn(main: string, dir: string): Promise<WorkOnMain | null> {
-  const work = await workOf(dir).catch(() => undefined);
-  return work ? { main, work: work.sig } : null;
-}
-
 /** The review of a branch cannot start, and why — in a sentence that names the next step. */
 interface Unreviewable {
   no: string;
   /** The sentence is the snapshot failing (`snapshotFailed`), not a branch with nothing to review: the hook says it. */
   snapshotFailed?: true;
-  /** The folder asked about is on the main branch: its name and the top of that checkout. */
-  onMain?: { main: string; dir: string };
 }
 /** The branch to review, with its repository. */
 interface Reviewable {
@@ -158,18 +149,22 @@ async function reviewVerdict(cwd: string, given?: string): Promise<Reviewable | 
   if (branch === localName(main)) {
     return {
       no: `“${branch}” is the main branch — there is nothing to compare it with; work on a branch of it, or pass one: twinfork review --url <branch>`,
-      ...(branch === info.currentBranch ? { onMain: { main: branch, dir: info.currentRoot } } : {}),
     };
   }
   const open = branch === info.currentBranch ? cwd : (await whereOpen(info.mainRoot, branch))?.path;
-  const ahead = await commitsAhead(info.mainRoot, await fullMainRef(info.mainRoot), branch);
+  const fullMain = await fullMainRef(info.mainRoot);
+  const start = await startOf(info.mainRoot, branch, `refs/heads/${branch}`, fullMain);
+  // Begun on another branch's work, its first commit may be Twinfork's own (`beginBranch`): code alone is something to compare.
+  const ahead = start
+    ? (await commitsBetween(info.mainRoot, `refs/heads/${branch}`, [start.sha], 1)).count
+    : await commitsAhead(info.mainRoot, fullMain, branch);
   // No commits ahead: the snapshot is the whole review. Failing, it is not «nothing to compare» — the work is there.
   const snap = ahead || !open ? undefined : await snapshotOf(open).catch((e: Error) => e);
   if (snap instanceof Error)
     return { no: snapshotFailed(open ?? cwd, snap.message), snapshotFailed: true };
   if (!ahead && !snap) {
     return {
-      no: `“${branch}” has no commits over ${main} and no uncommitted work — commit something on it first, the review compares what the branch changed`,
+      no: `“${branch}” has no commits over ${start?.from ?? main} and no uncommitted work — commit something on it first, the review compares what the branch changed`,
     };
   }
   return { info, branch, dir: open };
@@ -197,11 +192,10 @@ export function reviewStatus(
   const kinds = review.items.map(unansweredKinds);
   const comments = kinds.reduce((n, k) => n + k.remarks, 0) + branchCommentsOwed(review);
   const objections = kinds.reduce((n, k) => n + k.objections, 0);
+  const { accepted, total, toShow, toAccept, toRead } = r.decisions;
   return {
     branch,
-    accepted: r.decisions.accepted,
-    total: r.decisions.total,
-    ...(r.decisions.unseen ? { unseen: r.decisions.unseen } : {}),
+    ...{ accepted, total, toShow, toAccept, toRead },
     waiting: comments + objections,
     comments,
     objections,
@@ -210,14 +204,16 @@ export function reviewStatus(
   };
 }
 
+/** The branch has a review, and the person has not stopped it: only such a one do the hooks go on with. */
+const reviewGoesOn = (mainRoot: string, branch: string | null | undefined): boolean =>
+  loadPairs(mainRoot).some((p) => p.branch === branch && opensRounds(p));
+
 export function adapterContext(): AdapterContext {
   return {
-    async ensureReview(cwd, session, branchGiven): Promise<ReviewLink | WorkOnMain | null> {
+    async ensureReview(cwd, session, branchGiven): Promise<ReviewLink | null> {
       const target = await reviewVerdict(cwd, branchGiven).catch(() => null);
       if (target && "no" in target && target.snapshotFailed)
         throw new ReviewSnapshotError(target.no);
-      if (target && "no" in target && target.onMain)
-        return await workLeftOn(target.onMain.main, target.onMain.dir);
       if (!target || "no" in target) return null;
       const { info, branch } = target;
       const config = loadConfig(info.mainRoot);
@@ -225,7 +221,8 @@ export function adapterContext(): AdapterContext {
       const origin = keeperOrigin(daemon);
       const keeper = keeperOf(daemon);
       const started = await keeper.pairs
-        .create({ branch, mode: "reuse" })
+        // A stop and the address asked for are no word of the person: what they look at is not taken from under them.
+        .create({ branch, mode: "reuse", keep: true })
         .catch((e: Error & { code?: string }) => {
           // The keeper's refusal carries a code (`SnapshotFailedError`): the one reason a hook says out loud.
           throw e.code === SNAPSHOT_FAILED ? new ReviewSnapshotError(e.message) : e;
@@ -239,14 +236,15 @@ export function adapterContext(): AdapterContext {
           `${origin}/`,
         );
       }
-      const { pair } = started;
+      const { pair, waiting } = started;
       if (session) {
         await keeper.sessions.put({ ...session, dir: target.dir ?? info.currentRoot, branch });
       }
       const query = session ? `?session=${encodeURIComponent(session.id)}` : "";
       return {
         branch,
-        tip: pair.sides.branch.sha,
+        tip: waiting ?? pair.sides.branch.sha,
+        ...(waiting ? { waiting: true } : {}),
         url: `${reviewAddress(origin, branch)}${query}`,
         portal: `${origin}/pair/${branchHash(branch)}/compare`,
         reasons: reasonsOn(config),
@@ -254,9 +252,44 @@ export function adapterContext(): AdapterContext {
       };
     },
 
-    async workOnMain(cwd) {
+    async followReview(cwd, session) {
+      const { mainRoot, currentBranch } = await repoInfo(cwd);
+      return reviewGoesOn(mainRoot, currentBranch) ? await this.ensureReview(cwd, session) : null;
+    },
+
+    async reviewOpen(cwd, branches) {
+      const root = mainRootByFiles(cwd) ?? (await repoInfo(cwd)).mainRoot;
+      const open = loadPairs(root).filter((p) => branches.includes(p.branch) && opensRounds(p));
+      if (open.some((p) => p.liveness !== "merged" && p.liveness !== "branch-gone")) return true;
+      if (!open.length) return false;
+      const { currentBranch } = await repoInfo(cwd);
+      return open.some((p) => p.branch === currentBranch);
+    },
+
+    async branch(cwd) {
+      return (await repoInfo(cwd)).currentBranch ?? null;
+    },
+
+    async folder(cwd) {
+      return await folderNow((await repoInfo(cwd)).currentRoot);
+    },
+
+    async showable(cwd, start) {
+      const now = await folderNow((await repoInfo(cwd)).currentRoot);
+      const files = await shownSince(start, now);
+      const at = files.length ? await reviewedBranch(cwd) : null;
+      return { files: at ? files : [], now, ...(at?.onMain ? { onMain: at.branch } : {}) };
+    },
+
+    async earlierWork(cwd) {
       const at = await reviewedBranch(cwd);
-      return at?.onMain ? await workLeftOn(at.branch, at.info.currentRoot) : null;
+      if (!at || at.onMain) return null;
+      const work = await earlierWork(at.info.mainRoot, at.branch, at.info.currentRoot);
+      if (!work) return null;
+      const counts = await this.status(cwd).catch(() => null);
+      return counts
+        ? { ...work, accepted: { accepted: counts.accepted, total: counts.total } }
+        : work;
     },
 
     async status(cwd, branchGiven): Promise<ReviewStatus | null> {
@@ -308,19 +341,19 @@ export function adapterContext(): AdapterContext {
     },
 
     async stateDir(cwd, agent) {
-      const info = await repoInfo(cwd);
-      if (!existsSync(configPath(info.mainRoot)))
-        throw new Error(`Twinfork is not set up in ${info.mainRoot}: run \`npx twinfork\` there`);
-      // The first file of the state folder may be the adapter's: .gitignore keeps it out of commits.
-      ensureTwinforkDir(info.mainRoot);
-      const dir = join(stateDir(info.mainRoot, "adapters"), agent);
+      // Asked by every hook of every chat: the files of git say it without running git.
+      const found = mainRootByFiles(cwd);
+      const root = found ? realpathSync(found) : (await repoInfo(cwd)).mainRoot;
+      if (!existsSync(configPath(root)))
+        throw new Error(`Twinfork is not set up in ${root}: run \`npx twinfork\` there`);
+      const dir = adapterStateDir(root, agent);
       mkdirSync(dir, { recursive: true });
       return dir;
     },
 
     async connect(cwd, session) {
       const at = await reviewedBranch(cwd).catch(() => null);
-      if (!at || at.onMain) return;
+      if (!at || at.onMain || !reviewGoesOn(at.info.mainRoot, at.branch)) return;
       const daemon = await ensureDaemon(at.info.mainRoot);
       await keeperOf(daemon).sessions.put({
         ...session,

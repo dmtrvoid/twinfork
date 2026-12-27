@@ -27,10 +27,17 @@ const command = (id: string, says: string): string =>
 export const workCommands = (id: string, end: "done" | "answer" = "done", more = ""): string =>
   `Commands: ${command(id, `taken${more}`)}, then ${command(id, `${end} "…"${more}`)}`;
 
+/** After the commands of an ask to show an edit: the other answer to it. */
+export const cannotCommand = (id: string): string =>
+  `; if no scenario can show it — ${command(id, 'cannot <why> --before "…" --after "…"')}`;
+
 /** The commands that answer a comment by its own id. */
 export function noteCommands(n: BranchNote): string {
   if (isQuestion(n)) return `Commands: ${command(n.id, 'answer "…"')}`;
   const work = workCommands(n.id);
+  // Of a change the agent told: its word stands where it told the change.
+  if (n.ask && n.change)
+    return `${work}; if no scenario can show it — put ${code("cannot")} into this reason in .twinfork/reasons.json, then ${code("done")}`;
   const left = n.change?.decision ? "it" : "the lines";
   return n.take ? `${work}; if you leave ${left} — ${command(n.id, 'answer "…"')}` : work;
 }

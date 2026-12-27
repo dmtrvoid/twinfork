@@ -106,7 +106,7 @@ export function pairCompare(
 
 /**
  * The keeper's own connections to `localhost` — the services' health checks, Postgres counters —
- * give each address the proxy's CONNECT_ATTEMPT_MS, not Node's 250 ms: a server on ::1
+ * give each address CONNECT_ATTEMPT_MS, not Node's 250 ms: a server on ::1
  * only was dropped whenever the keeper's loop stalled that long, and 127.0.0.1 refused.
  */
 export function keeperNetwork() {

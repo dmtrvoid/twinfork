@@ -2,6 +2,7 @@
 // and where in the app it shows. Written by the branch's agent or by a model reading the diff; Twinfork checks it.
 import type { Anchor } from "../compare/anchor.js";
 import type { Step } from "../compare/steps.js";
+import type { Cannot } from "./cannot.js";
 
 /** A piece of the diff: a new file whole, or one run of changed lines of a changed file. */
 export interface Fragment {
@@ -88,6 +89,8 @@ export interface Reason {
   fragments: Named[];
   /** Absent — nobody told how to reach it yet. */
   scenario?: ReasonScenario;
+  /** No scenario brings it to the screen, and why: it is read, not looked at. Never beside a `scenario`, its own or a part's. */
+  cannot?: Cannot;
   /** What the agent settled in it by itself, its parts' own aside; absent — it named nothing, which is not «there was nothing». */
   decisions?: Decision[];
   /** A new feature's parts; absent — the reason is one thing. */

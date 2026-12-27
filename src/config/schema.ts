@@ -33,6 +33,8 @@ export const serviceSchema = z
     /**
      * Extra env; values may reference {{<service>.port}}, {{<service>.url}}, {{db.url}} — and {{<service>.port+N}}, the
      * service's port shifted, for a port of the project's own every version would hold otherwise (src/config/template.ts).
+     * The service's own address is written as the person's, `http://localhost:<userPort>`: a version gets the one its page is
+     * open at, which `{{<service>.url}}`, the server's port, is not (src/env.ts).
      */
     env: z.record(z.string(), z.string()).default({}),
   })
@@ -66,7 +68,10 @@ export const configSchema = z
         /** Env var holding the connection URL, e.g. DATABASE_URL. */
         env: z.string().min(1),
         /** Sample URL from the project: database name, user and password are reused. */
-        url: z.string().regex(/^postgres(ql)?:\/\//, "must be a postgres:// URL"),
+        url: z
+          .string()
+          .regex(/^postgres(ql)?:\/\//, { error: "must be a postgres:// URL", abort: true })
+          .refine((url) => URL.canParse(url), "must be a URL that can be read"),
       })
       .nullable(),
     migrate: command.nullable(),
@@ -97,6 +102,11 @@ export const configSchema = z
      * `on` and `off` are words, not booleans.
      */
     reasons: z.enum(["on", "off"]).optional(),
+    /**
+     * `allow` — the person's word that the app's server may work with the Google Sheets it names, in both versions
+     * (src/detect/sheets-server.ts). Absent — a project with such a server is not started.
+     */
+    serverSheets: z.literal("allow").optional(),
   })
   .superRefine((config, ctx) => {
     // A template that names no service, or shifts what cannot shift, is said when the file is read — not when a version

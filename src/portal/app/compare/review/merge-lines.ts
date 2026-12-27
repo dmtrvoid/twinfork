@@ -15,7 +15,8 @@ export interface MergeLine {
 
 /**
  * The items that hold the merge (`open`, then `recheck` — accepted, not checked in this round; list order) as the dialog's
- * lines, over the review's `items`; `held` — the items the count holds (`countsItem`), the set the keeper counts with. An
+ * lines, over the review's `items`; `held` — the items the count holds (`countsItem`), the set the keeper counts with; `block` —
+ * the ids of «Nothing differs» (`Readiness.same`), one line as they are one decision. An
  * item to recheck whose decision is not made anyway goes on that decision's line: the title does not count it apart.
  */
 export function mergeLines(
@@ -23,9 +24,10 @@ export function mergeLines(
   recheck: readonly string[],
   items: readonly ReviewItem[],
   held: { has(id: string): boolean },
+  block?: ReadonlySet<string>,
 ): { open: MergeLine[]; recheck: MergeLine[] } {
   const entries = entriesOf(items);
-  const unit = decisionOf(entries, held, !madeOfEdits(items));
+  const unit = decisionOf(entries, held, !madeOfEdits(items), block);
   const opened = new Map<string, MergeLine>();
   const rechecked = new Map<string, MergeLine>();
   const add = (id: string, into: Map<string, MergeLine>) => {

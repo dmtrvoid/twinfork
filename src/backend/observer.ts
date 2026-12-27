@@ -28,6 +28,7 @@ import {
   pairRequests,
   requestKey,
 } from "../http-shape/pairing.js";
+import { Serial } from "../serial.js";
 import { DB_WORDS } from "../text/backend-words.js";
 import {
   BASELINE_WAIT_MS,
@@ -52,6 +53,7 @@ import {
 } from "./compare.js";
 import { CounterTimeline, inWindow, reaches, type Sample, type Span } from "./counter-timeline.js";
 import { crowdedBy } from "./crowded.js";
+import type { DataLedger } from "./data-ledger.js";
 import { NoiseBook, noisePlaces } from "./noise.js";
 import { Repeats } from "./repeats.js";
 import { grown, growth, ofTables, opRows, type PartedTables, ReadBook } from "./tables.js";
@@ -59,6 +61,8 @@ import type {
   ActionFindings,
   ActionObservation,
   AskAgain,
+  DataFacts,
+  DataWriter,
   DbCounters,
   ObservedAction,
   RequestWindows,
@@ -75,6 +79,8 @@ const RING_SIZE = 2000;
 const SEARCHED_KEPT = 1000;
 /** How often a wait for a version's slow page looks again. */
 const PAGE_POLL_MS = 50;
+/** How long the end of a stretch of the ledger may wait for the requests under way: what they write is that stretch's. */
+const LEDGER_WAIT_MS = 1000;
 /** The last this many answers with a value keep it; older ones drop it to save memory. */
 const VALUES_KEPT = 300;
 
@@ -114,6 +120,8 @@ export interface PairObserverOptions {
    * backend keeps them past this observer (a restart keeps the databases); absent — none remembered.
    */
   parted?: PartedTables;
+  /** Whose writes the databases hold: the pair's backend keeps it past this observer, as `parted`; absent — not counted. */
+  ledger?: DataLedger;
   /** Idle time before the closing sample (default 50 ms). */
   settleMs?: number;
   /** How often an idle version's counters are read (default 1 s). */
@@ -253,6 +261,7 @@ export class PairObserver {
         started: () => this.started("base"),
         ended: () => this.ended("base"),
         learn: (trace, again) => this.noise.learn(trace, again),
+        asked: (r) => opts.ledger?.served("base", r),
       },
       opts.repeatQuietMs,
     );
@@ -264,16 +273,18 @@ export class PairObserver {
         started: () => this.started("branch"),
         ended: () => this.ended("branch"),
         learn: () => {},
+        asked: (r) => opts.ledger?.served("branch", r),
       }),
     };
     // A baseline, so that the very first action has a «before» value.
-    const reads: Promise<void>[] = [];
+    const reads: Promise<unknown>[] = [];
     for (const s of ["base", "branch"] as const) {
       reads.push(this.sample(s));
       this.whileIdle(s, this.idleSampleMs);
     }
     this.baseline = Promise.all(reads).then(() => {
       this.baselined = true;
+      if (opts.ledger && !this.disposed) opts.ledger.stands(this.latest());
     });
   }
 
@@ -297,6 +308,7 @@ export class PairObserver {
   /** Hook of the proxy: a request reached it; `page` — the browser asks for a page. */
   onRequestStart(side: Side, t0: number, page = false): void {
     const s = this.sides[side];
+    this.opts.ledger?.opened();
     if (page) s.pages.asked(t0);
     s.lastAsk = Math.max(s.lastAsk, t0);
     if (side === "base") this.repeats.busy();
@@ -354,6 +366,7 @@ export class PairObserver {
   onTrace(trace: Trace, again?: AskAgain, inBase?: AskAgain): void {
     this.baseSeen.heard(trace, inBase);
     const s = this.sides[trace.side];
+    if (reaches(trace)) this.opts.ledger?.served(trace.side, trace);
     s.traces.push(trace);
     s.arrived += 1;
     if (s.traces.length > RING_SIZE) s.traces.shift();
@@ -746,20 +759,24 @@ export class PairObserver {
 
   /** Stops the pending closing samples and second asks; the observer is not used afterwards. */
   dispose(): void {
+    if (!this.disposed && this.baselined) this.opts.ledger?.leaves(this.latest());
     this.disposed = true;
     for (const s of Object.values(this.sides)) clearTimeout(s.timer);
     this.repeats.dispose();
   }
 
-  private async sample(side: Side): Promise<void> {
+  /** Reads the version's counters into its timeline; null — it has none, or they could not be read. */
+  private async sample(side: Side): Promise<DbCounters | null> {
     const read = this.opts.readCounters[side];
-    if (!read) return;
+    if (!read) return null;
     const record = this.sides[side].counters.sample(Date.now());
     try {
       const counters = await read();
       record(counters, Date.now());
+      return counters;
     } catch {
       // A database that is down or restarting yields no sample; the action gets no db delta.
+      return null;
     }
   }
 
@@ -786,6 +803,41 @@ export class PairObserver {
   private crowdedOf(traces: readonly Trace[]): Pick<ActionObservation, "crowded"> {
     const crowded = crowdedBy(traces, this.searched);
     return crowded.size ? { crowded } : {};
+  }
+
+  /** Each version's counters as last read. */
+  private latest(): Record<Side, DbCounters | null> {
+    const of = (side: Side) => this.sides[side].counters.last?.counters ?? null;
+    return { base: of("base"), branch: of("branch") };
+  }
+
+  /** The stretches of the ledger, closed one at a time. */
+  private readonly closing = new Serial();
+
+  /**
+   * The stretch of time since the last such word was `whose` (data-ledger.ts). `settle` — nothing begins until this is answered,
+   * so the requests still under way end first, as far as LEDGER_WAIT_MS lets them: what they write is counted where they began.
+   * Without it the counters are read at once: another's writes may follow. Says what wrote to the databases so far; null — they
+   * have no counters.
+   */
+  dataWas(whose: DataWriter, settle: boolean): Promise<DataFacts | null> {
+    const { ledger, parted, readCounters } = this.opts;
+    if (!ledger || !parted || !readCounters.base || !readCounters.branch)
+      return Promise.resolve(null);
+    const close = async (): Promise<DataFacts> => {
+      await this.baseline;
+      const until = settle ? Date.now() + LEDGER_WAIT_MS : 0;
+      while (SIDES.some((s) => !this.sides[s].counters.isIdle) && Date.now() < until)
+        await sleep(10);
+      const [base, branch] = await Promise.all([this.sample("base"), this.sample("branch")]);
+      // The pair went down meanwhile: its last word is said (`dispose`).
+      if (!this.disposed) {
+        ledger.close(whose, { base, branch });
+        this.idled(parted);
+      }
+      return ledger.facts(parted);
+    };
+    return this.closing.run("", close);
   }
 
   /** The first sample taken at or after `t`; waits for the settle sample, else reads now. */

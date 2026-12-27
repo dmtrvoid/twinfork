@@ -11,7 +11,7 @@
 // is read only for an id no item has (thread.ts `liveId`).
 import type { ElementEntry } from "../compare/list.js";
 import { isElement, joinPages, pagesOf } from "../compare/one-change.js";
-import { mergedChanges } from "./changes.js";
+import { mergedChanges, mergedReads } from "./changes.js";
 import { fromBranch } from "./checked.js";
 import { isLive, notesFromBranch } from "./notes.js";
 import { partsOf, signatureOf } from "./signature.js";
@@ -239,12 +239,13 @@ function afterStartOver(theirs: ReviewFile, at: string | undefined): ReviewFile 
   const keep = (m: Message): boolean =>
     m.from === "person" ? m.at > at : !gone.has(m.re) && m.at > at;
   const notes = (theirs.branchNotes ?? []).filter(keep);
-  const { branchNotes: _notes, changes, ...rest } = theirs;
+  const { branchNotes: _notes, changes, reads, ...rest } = theirs;
   return {
     ...rest,
     items: theirs.items.map((i) => ({ ...i, thread: i.thread.filter(keep) })),
     ...(notes.length ? { branchNotes: notes } : {}),
     ...(changes ? { changes: changes.filter((w) => w.at > at) } : {}),
+    ...(reads ? { reads: reads.filter((m) => m.at > at) } : {}),
   };
 }
 
@@ -281,6 +282,7 @@ export function mergeReviews(mine: ReviewFile, other: ReviewFile): ReviewFile {
     ...(mine.conflict ? { conflict: mine.conflict } : {}),
     ...mergedNotes(mine, theirs),
     ...mergedChanges(mine, theirs),
+    ...mergedReads(mine, theirs),
     // The keeper's own: the branch's file says nothing of this machine's databases.
     ...(mine.filledAt !== undefined ? { filledAt: mine.filledAt } : {}),
     ...(startedOverAt !== undefined ? { startedOverAt } : {}),

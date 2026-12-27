@@ -9,15 +9,24 @@
 // server does not give again. Measured on the demo and two projects: 50–150 ms, 70–150 KB.
 import { OVERLAY_ID } from "./capture.js";
 
-/** A picture is no longer worth waiting for after this: the lens goes on without it. */
-const DRAW_LIMIT_MS = 1500;
+/**
+ * How long a file of the page (an image, a font, a font service's sheet) is waited for: past it the picture is drawn without that
+ * file. The drawing itself has no limit — a page that is slow to draw is not one that cannot be drawn: until 2026-12-26 a
+ * picture not ready in 1500 ms was thrown away for good. How long the lens waits is the portal's (lens-snap.ts).
+ */
+const FILE_LIMIT_MS = 1500;
+
+/** The page's fetch before the agent watches it (network.ts): what the picture asks for is no request of the page's. */
+const nativeFetch = typeof window === "undefined" ? undefined : window.fetch.bind(window);
+const fetchFile = (url: string, credentials: RequestCredentials): Promise<Response> =>
+  (nativeFetch ?? fetch)(url, { credentials, signal: AbortSignal.timeout(FILE_LIMIT_MS) });
 
 const SKIP = new Set(["script", "noscript", "template"]);
 
 /** The data address of the image at `url`, as the page gets it; none — it cannot be had again. */
 async function dataOf(url: string, credentials: RequestCredentials = "include"): Promise<string> {
   try {
-    const blob = await (await fetch(url, { credentials })).blob();
+    const blob = await (await fetchFile(url, credentials)).blob();
     return await new Promise<string>((ok) => {
       const r = new FileReader();
       r.onload = () => ok(typeof r.result === "string" ? r.result : "");
@@ -40,12 +49,14 @@ function farSheet(href: string): Promise<CSSStyleSheet | null> {
   if (had) return had;
   const asked = (async () => {
     try {
-      const r = await fetch(href, { credentials: "omit" });
+      const r = await fetchFile(href, "omit");
       if (!r.ok) return null;
       const sheet = new CSSStyleSheet();
       sheet.replaceSync(await r.text());
       return sheet;
     } catch {
+      // Not had this time (its server is slow, the network is away): the next picture asks again.
+      farSheets.delete(href);
       return null;
     }
   })();
@@ -173,6 +184,22 @@ function scrolledBy(box: Element, kid: Node, copy: Node): Node {
   return moved;
 }
 
+/** The browser's own style properties, by name: the same for every element, and first in its computed style. */
+let styleNames: string[] | null = null;
+
+/** The element's computed style as a `style` attribute: the names are read once, not of each element. */
+function styleOf(cs: CSSStyleDeclaration): string {
+  styleNames ??= Array.from(cs).filter((p) => !p.startsWith("--"));
+  let style = "";
+  for (const p of styleNames) style += `${p}:${cs.getPropertyValue(p)};`;
+  // The page's own variables follow; an element may have more of them than another.
+  for (let i = styleNames.length; i < cs.length; i++) {
+    const p = cs[i] as string;
+    style += `${p}:${cs.getPropertyValue(p)};`;
+  }
+  return style;
+}
+
 function copyOf(root: Element, w: number, h: number, pending: Promise<unknown>[]): Element | null {
   const inView = (el: Element) => {
     const r = el.getBoundingClientRect();
@@ -196,11 +223,7 @@ function copyOf(root: Element, w: number, h: number, pending: Promise<unknown>[]
       c = document.createElement("div");
     else c = el.cloneNode(false) as Element;
     const cs = getComputedStyle(el);
-    let style = "";
-    for (let i = 0; i < cs.length; i++) {
-      const p = cs[i] as string;
-      style += `${p}:${cs.getPropertyValue(p)};`;
-    }
+    let style = styleOf(cs);
     // The page's own scroll is the window's (`draw`).
     const scrolled =
       (el.scrollTop !== 0 || el.scrollLeft !== 0) &&
@@ -261,7 +284,7 @@ function backgroundOf(): string {
 /** The page copied by `copy`, scrolled for it or as it stands (picture-scroll.ts). */
 export type Taken = <T>(copy: () => T) => T;
 
-async function draw(scale: number, taken: Taken): Promise<string | null> {
+async function draw(scale: number, taken: Taken): Promise<string> {
   const w = innerWidth;
   const h = innerHeight;
   const pending: Promise<unknown>[] = [];
@@ -270,7 +293,7 @@ async function draw(scale: number, taken: Taken): Promise<string | null> {
     x: scrollX,
     y: scrollY,
   }));
-  if (!root) return null;
+  if (!root) throw new Error("the page has nothing to draw");
   const [fonts] = await Promise.all([fontsOf().catch(() => ""), ...pending]);
   if (fonts) {
     const style = document.createElement("style");
@@ -296,7 +319,7 @@ async function draw(scale: number, taken: Taken): Promise<string | null> {
   canvas.width = Math.max(1, Math.round(w * scale));
   canvas.height = Math.max(1, Math.round(h * scale));
   const ctx = canvas.getContext("2d");
-  if (!ctx) return null;
+  if (!ctx) throw new Error("the browser gave no canvas");
   ctx.scale(scale, scale);
   // What the window shows past a page shorter than it: the root's background, the body's if the root has none (the canvas's
   // own colour propagates so on screen, not in a copy) — else the browser's white.
@@ -306,21 +329,14 @@ async function draw(scale: number, taken: Taken): Promise<string | null> {
   return canvas.toDataURL("image/jpeg", 0.82);
 }
 
-/**
- * The window drawn as a JPEG data address at `scale` of its CSS pixels (the portal shows it at that size or smaller); null —
- * it could not be drawn in time or at all, the lens goes on without it.
- */
-export async function drawWindow(
-  scale: number,
-  taken: Taken = (copy) => copy(),
-): Promise<string | null> {
-  let timer = 0;
-  const late = new Promise<null>((ok) => {
-    timer = window.setTimeout(() => ok(null), DRAW_LIMIT_MS);
-  });
+/** The window drawn, or why it could not be: the browser's own words. */
+export type Drawn = { url: string } | { url: null; why: string };
+
+/** The window drawn as a JPEG data address at `scale` of its CSS pixels (the portal shows it at that size or smaller). */
+export async function drawWindow(scale: number, taken: Taken = (copy) => copy()): Promise<Drawn> {
   try {
-    return await Promise.race([draw(scale, taken).catch(() => null), late]);
-  } finally {
-    clearTimeout(timer);
+    return { url: await draw(scale, taken) };
+  } catch (e) {
+    return { url: null, why: e instanceof Error ? e.message : String(e) };
   }
 }

@@ -4,19 +4,23 @@ import { acceptedWords } from "../../../../review/commit-words.js";
 import { decidedAll } from "../../../../review/readiness.js";
 import type { Readiness } from "../../../../review/types.js";
 import { counted } from "../../../../text/labels.js";
+import { MERGE, type NotDone } from "../../../../text/pile-words.js";
 import { DECISION, RECHECK, TOLD_COUNT } from "../../../../text/review-words.js";
 
 /**
  * The dialog's question: what the merge is held by, or that it is free to go. `onlyComments` — whatever is not accepted has a
- * comment of the person's the agent has not answered: there is nothing for the person to decide.
+ * comment of the person's the agent has not answered: there is nothing for the person to decide. `left` — of the branch's changes,
+ * what is left by what the person does about it (merge-groups.ts): said before any other word.
  */
 export function mergeTitle(
   r: Readiness,
   branch: string,
   round: number,
   onlyComments = false,
+  left: NotDone = {},
 ): string {
   const d = r.decisions;
+  if (left.notShown || left.notAccepted || left.notRead) return MERGE.title(left);
   if (decidedAll(r)) return `Merge ${branch} into main?`;
   if (r.told) return d.open ? TOLD_COUNT.mergeTitle(d.open) : TOLD_COUNT.mergeComments;
   // Nothing open and nothing to recheck: a comment on the whole branch holds it.

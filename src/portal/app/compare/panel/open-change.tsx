@@ -1,9 +1,11 @@
 // The open change of a branch told as reasons: which one it is, what of it is on screen, and everything that is done on it — by
 // its card (Reasons.tsx), by the folded panel's rail and bar (RailChanges.tsx, Panel.tsx), by the buttons under the lens and by
 // the keys (reason-mode.ts). It is of the pair, not of the list that draws it: the panel folded, the change stays open. Opening one
-// plays its steps in both versions by itself (beyond the change in the branch alone); «Accept» (A) takes it whole — with the code
-// it needs —, a comment sends it to the agent, and either opens the next one still to decide.
+// plays its steps in both versions by itself (beyond the change in the branch alone); once it was shown (shown-of.ts), «Accept» (A)
+// takes it whole — with the code it needs —, a comment sends it to the agent, and either opens the next one still to decide. A change
+// that cannot be shown, or is the same in both versions, is opened as any other, and stands as a row of its block (PileBlocks.tsx).
 import {
+  type ComponentProps,
   createContext,
   type ReactNode,
   type RefObject,
@@ -35,17 +37,18 @@ import {
 import { decisionOf, ownLines, piecesOf } from "../../../../review/note-about.js";
 import { linesNow } from "../../../../review/note-lines.js";
 import { isAnswered, type Said, saidOf } from "../../../../review/notes.js";
-import { standOf } from "../../../../review/told.js";
+import { acceptedNow, standOf } from "../../../../review/told.js";
 import type { LinesAt, Round } from "../../../../review/types.js";
 import { BRANCH_UID } from "../../../../review/uid.js";
 import type { ResultLine } from "../../../../scenarios/replay-types.js";
 import { LADDER_WORDS } from "../../../../text/place-words.js";
+import { seededPoint } from "../../../../types.js";
 import { keeper } from "../../../keeper";
 import { modalLayerOpen } from "../../shell/layers";
 import { useLensAdds } from "../auto-lens";
 import { useIsWide } from "../hooks";
 import { openLens } from "../lens-view";
-import { useCompare } from "../model";
+import { canDecide, useCompare } from "../model";
 import { dropPage, keepPage } from "../page-keep";
 import { useSay } from "../review/ItemActions";
 import {
@@ -57,11 +60,13 @@ import {
   useRefusal,
   useRefusalNow,
 } from "../review/refusal";
-import { useCount, useReviewView } from "../review/state";
+import { useReviewView } from "../review/state";
+import { playMark } from "../scenarios/autoplay";
 import { type RowWork, rowWork } from "./agent-work";
 import { ChangeThread } from "./ChangeThread";
 import {
   type About,
+  CommentBox,
   type Draft,
   decisionIn,
   linesIn,
@@ -69,8 +74,11 @@ import {
   type SaidText,
 } from "./CommentBox";
 import { rowSaid } from "./change-notes";
+import { Decided } from "./Decided";
 import type { PartLine } from "./PartsList";
-import { notReached, notSeen, type ReasonCardProps } from "./ReasonCard";
+import type { ReadBlock, SameBlock } from "./PileBlocks";
+import { notReached, type ReasonCardProps, wayWords } from "./ReasonCard";
+import { useBlockRows, useReasonBlocks } from "./reason-blocks";
 import {
   type ChangeKey,
   setChangeKeys,
@@ -82,10 +90,21 @@ import {
   setNotesInCards,
   setPartHands,
   setReasonLens,
+  setShownChanges,
   setSiteDecision,
   setSiteHands,
   setTold,
 } from "./reason-mode";
+import {
+  allShown,
+  type Main,
+  mainOf,
+  mainOfPart,
+  partShownOf,
+  type Shown,
+  shownOf,
+  type Target,
+} from "./shown-of";
 
 /** One for every drawing before the review is told. */
 const NO_ROUNDS: readonly Round[] = [];
@@ -101,9 +120,11 @@ export interface ChangeRow {
   n: number;
   name: string;
   open: boolean;
+  /** Where it stands: a card of its own, or a row of a block under the cards (src/review/piles.ts). */
+  pile: "card" | "same" | "read";
   accepted: boolean;
-  /** Accepted, and nobody saw it: the review's word, or the press that has not been answered yet. */
-  unseen: boolean;
+  /** Of what cannot be shown: the person has read it. */
+  read: boolean;
   /** Nothing is left to decide on it. */
   settled: boolean;
   /** What was said on it or on a part of it, and whose turn it is; null — nothing. */
@@ -119,9 +140,15 @@ export interface OpenChange {
   file: ReasonsFile | null;
   /** Why the telling could not be read. */
   broken: string | null;
+  /** As they stand on the screen: the cards, then the rows of the two blocks. */
   rows: readonly ChangeRow[];
-  /** The open one as its card draws it; null — none is open. */
+  /** The open one as its card draws it; null — none is open, or the open one is a row of a block. */
   card: ReasonCardProps | null;
+  /** The block «Nothing differs», and the block of what cannot be shown; null — the branch has none. */
+  same: ComponentProps<typeof SameBlock> | null;
+  reads: ComponentProps<typeof ReadBlock> | null;
+  /** Around those blocks: the row in hand is brought in sight. */
+  blocksAt: RefObject<HTMLDivElement | null>;
   /** Where that card stands, while the list draws it: brought in sight as it grows. */
   cardAt: RefObject<HTMLDivElement | null>;
   allDecided: boolean;
@@ -156,6 +183,8 @@ function useOpenChangeOf(): OpenChange {
   const [file, setFile] = useState<ReasonsFile | null>(null);
   /** The commit `file` was read at: a reason never plays the steps of the round before. */
   const [readAt, setReadAt] = useState<string | null>(null);
+  /** The changes, by index, that open by their first part's way (`withWays`): what shows the change shows that part. */
+  const [lent, setLent] = useState<ReadonlySet<number>>(new Set());
   /** The name of the reason in focus: a new round keeps the person on it while it is still to be decided. */
   const inFocus = useRef<string | null>(null);
   const [broken, setBroken] = useState<string | null>(null);
@@ -188,24 +217,25 @@ function useOpenChangeOf(): OpenChange {
   const rounds = view?.rounds ?? NO_ROUNDS;
   /** Pressed and not answered yet, by key: accepted, or taken back. The screen goes on at once, the review follows. */
   const [pressed, setPressed] = useState<
-    ReadonlyMap<string, { on: boolean; press: number; at: string; unseen: boolean }>
+    ReadonlyMap<string, { on: boolean; press: number; at: string }>
   >(new Map());
-  /** The changes accepted without being seen, by number: the review's word. */
-  const unseenRows = useCount().told?.accepted.filter((r) => r.unseen);
   const presses = useRef(0);
   const waiting = useRef(pressed);
   waiting.current = pressed;
-  const kept = view?.accepted;
+  const reviewed = state.review?.review;
   const accepted = useMemo<ReadonlySet<string>>(() => {
-    const now = new Set(kept);
+    // As the count has it: accepted with «Nothing differs», a change is not once a difference of it was found (review/told.ts).
+    const now = reviewed && file ? acceptedNow(reviewed, file) : new Set<string>();
     for (const [key, { on }] of pressed)
       if (on) now.add(key);
       else now.delete(key);
     return now;
-  }, [kept, pressed]);
+  }, [reviewed, file, pressed]);
   const taken = useRef(accepted);
   taken.current = accepted;
-  /** The versions the open change was played on; null — it has just opened. */
+  /** What the open change plays by itself once for (`playMark`); null — the commit or the review is not there yet. */
+  const playsAs = playMark(hash ?? "", sha, state.review?.review ?? null);
+  /** The mark the open change was played under; null — it has just opened. */
   const played = useRef<string | null>(null);
   /** The verdict a reason had when its way was started again: of the walk before, it places nothing. */
   const before = useRef<ResultLine | undefined>(undefined);
@@ -220,6 +250,12 @@ function useOpenChangeOf(): OpenChange {
         if (!alive) return;
         const ok = "version" in r ? { ...r, reasons: withWays(r.reasons) } : null;
         setFile(ok);
+        if ("version" in r)
+          setLent(
+            new Set(
+              r.reasons.flatMap((x, i) => (!x.scenario && ok?.reasons[i]?.scenario ? i : [])),
+            ),
+          );
         setReadAt(sha ?? null);
         setBroken(ok ? null : ((("error" in r && r.error) || null) ?? null));
         setTold(ok ? hash : null);
@@ -251,16 +287,33 @@ function useOpenChangeOf(): OpenChange {
   useEffect(() => {
     setNotesInCards(new Set([...notesOn.values()].flat().map((n) => n.id)));
   }, [notesOn]);
-  /** Nothing left to decide on it: accepted, or a comment on it waits for the agent — whole or part by part. */
+  // What is no card: the rows of the two blocks, by the change's index.
+  const piles = useBlockRows(file, keyOf, view?.readiness);
+  const { isRead, markRead } = piles;
+  /** The changes as they stand on the screen, by index: the cards, «Nothing differs», what is to be read. */
+  const shelves = [
+    (file?.reasons ?? []).flatMap((_, i) => (piles.same.has(i) || piles.reads.has(i) ? [] : [i])),
+    [...piles.same.keys()],
+    [...piles.reads.keys()],
+  ];
+  /** Nothing left to do on it: accepted, read, or a comment on it waits for the agent — whole or part by part. */
   const settled = (i: number, taken: ReadonlySet<string>, said: ReadonlySet<string>): boolean => {
     const r = file?.reasons[i];
     if (!r) return true;
+    const read = piles.reads.get(i);
+    // Asked to show it, it is to be read all the same.
+    if (read) return isRead(read) || taken.has(read.id) || (said.has(read.id) && !read.asked);
     return standOf({ key: keyOf(r), parts: (r.parts ?? []).map(keyOf) }, taken, said) !== "open";
   };
-  /** The next one still to decide after `i`, then from the top; none — all are decided, nothing is open. */
+  /**
+   * The next one still to decide after `i`, then from the top — a card while there is one, then a row of the blocks; none — all
+   * are decided, nothing is open.
+   */
   const openNext = (i: number, taken: ReadonlySet<string>, said: ReadonlySet<string>) => {
-    const n = file?.reasons.length ?? 0;
-    const order = Array.from({ length: n }, (_, k) => (i + 1 + k) % n);
+    const order = shelves.flatMap((shelf) => {
+      const at = shelf.indexOf(i) + 1;
+      return [...shelf.slice(at), ...shelf.slice(0, at)];
+    });
     setFocus(order.find((k) => !settled(k, taken, said)) ?? null);
   };
   // What «Start over» takes back: a change accepted whole is one, of another — each part accepted by itself.
@@ -281,22 +334,24 @@ function useOpenChangeOf(): OpenChange {
   const can = state.status === "ready" && canPlay(state.answering);
   /**
    * The way of a reason, or of its part that is on a screen of its own, played in both versions: `quick` — as a change that
-   * opened by itself; `slow` — each step pointed at first (compare/showing.ts).
+   * opened by itself; `slow` — each step pointed at first (compare/showing.ts). `putBack` — on the data the review began with,
+   * whatever the person changed since: their own word (fresh-play.ts).
    */
-  const show = (i: number, how: "quick" | "slow", j?: number) => {
+  const show = (i: number, how: "quick" | "slow", j?: number, putBack = false) => {
     const r = file?.reasons[i];
     const of = j === undefined ? r : r?.parts?.[j];
     if (!file || !of?.scenario) return;
-    played.current = `${hash}@${sha}`;
+    played.current = playsAs;
     if (j === undefined) before.current = verdictOf(i);
     const name = j === undefined ? runName(of, i) : runName(of, i, j);
     const { start, steps, look } = of.scenario;
-    partWay.current = j === undefined || !look ? null : { name, look };
+    partWay.current = j === undefined ? null : { name, look, key: keyOf(of) };
     const place = look ? { place: look, code: codeOf(file, i, j) } : {};
     const play = () =>
-      actions.playScenarios(
+      void actions.playAfresh(
         [{ name, start, steps, beyond: true, show: true, ...place }],
         how === "slow" ? "step" : "all",
+        putBack,
       );
     // The page stays in the windows, dimmed, until the one the change starts from is drawn. In the middle of a walk there is no
     // page to keep: the way of this change takes its place at once.
@@ -318,25 +373,52 @@ function useOpenChangeOf(): OpenChange {
     before.current = focus === null ? undefined : verdictOf(focus);
     leavePlace();
     if (!focused?.scenario) dropPage();
-    // The walk to the one before goes on no longer; a way of its own takes its place by itself.
-    if (!focused?.scenario && (state.scenarios.active || state.showing)) actions.stopRun();
+    // The walk to the one before goes on no longer, nor is one still being prepared begun; a way of its own takes the place of a
+    // walk by itself.
+    if (state.preparing || (!focused?.scenario && (state.scenarios.active || state.showing)))
+      actions.stopRun();
   }, [focus]);
   // The reason in focus plays by itself once the versions answer: open it, and both are already there.
   // biome-ignore lint/correctness/useExhaustiveDependencies: `show` is this render's; the trigger is the focus
   useEffect(() => {
-    if (focus === null || !can || readAt !== (sha ?? null) || played.current === `${hash}@${sha}`)
+    if (
+      focus === null ||
+      !can ||
+      !playsAs ||
+      readAt !== (sha ?? null) ||
+      played.current === playsAs
+    )
       return;
     show(focus, "quick");
-  }, [focus, can, hash, sha, readAt]);
+  }, [focus, can, playsAs, readAt]);
 
   // The walk is done: the reason opens with the lens. A place base has too — its item selected, the automatic lens opens on it
   // with both versions side by side; a page only the branch has — the session shows it alone, the «NEW» panel where the lens stands.
   const focused = focus !== null ? file?.reasons[focus] : undefined;
   inFocus.current = focused?.name ?? null;
-  const verdictOf = (i: number) => {
+  /** The open one is a row of a block, not a card. */
+  const inBlock = focus !== null && (piles.same.has(focus) || piles.reads.has(focus));
+  /** Of the change, or of its part with a way of its own. */
+  const verdictOf = (i: number, j?: number) => {
     const r = file?.reasons[i];
-    return r ? state.scenarios.verdicts[runName(r, i)] : undefined;
+    const of = j === undefined ? r : r?.parts?.[j];
+    const name = of && (j === undefined ? runName(of, i) : runName(of, i, j));
+    // About to be played again: what the walk before came to is over.
+    return name && !state.preparing?.names.includes(name)
+      ? state.scenarios.verdicts[name]
+      : undefined;
   };
+  /**
+   * What was shown on this commit, since the review began or was started over: `whole` — a change at the end of its way, `part` — a
+   * part there, or at the end of its own. By the code, so it stays whatever the person opens in between.
+   */
+  const [seen, setSeen] = useState<ReadonlySet<string>>(new Set());
+  const seenAs = (what: "whole" | "part", key: string) => `${playsAs}|${what}|${key}`;
+  const markSeen = (what: "whole" | "part", ...keys: string[]) =>
+    setSeen((was) => {
+      const more = keys.map((k) => seenAs(what, k)).filter((k) => !was.has(k));
+      return more.length ? new Set([...was, ...more]) : was;
+    });
   const verdictNow = focus !== null ? verdictOf(focus) : undefined;
   /** The open change's own place: by the words of its telling, or — they are not on the page — by its code. */
   const placeNow: Place | undefined = verdictNow?.byCode ?? focused?.scenario?.look;
@@ -367,20 +449,24 @@ function useOpenChangeOf(): OpenChange {
     placed.current = mark;
     if (focus !== null) setEnded({ of: focus, ok: verdictNow.ok });
     if (!verdictNow.ok) return;
+    markSeen("whole", keyOf(focused));
     // The window goes out round the place first. The person writing, or deciding in a dialog, is not taken from it.
     const look = lookOf(focused);
     if (look && !boxShown && !modalLayerOpen()) actions.showPlace(look);
     setToChoose(!state.lone && !focused.parts?.length);
   }, [verdictNow, state.scenarios.active, met, focused, hash]);
   // A part on a screen of its own, shown by its row: the same, and nothing is chosen.
-  const partWay = useRef<{ name: string; look: Place } | null>(null);
+  const partWay = useRef<{ name: string; look: Place | undefined; key: string } | null>(null);
   // biome-ignore lint/correctness/useExhaustiveDependencies: once the part's way is walked
   useEffect(() => {
     const way = partWay.current;
     const verdict = way && state.scenarios.verdicts[way.name];
     if (!way || !verdict || state.scenarios.active || (verdict.ok && !met)) return;
     partWay.current = null;
-    if (verdict.ok && !boxShown && !modalLayerOpen()) actions.showPlace(verdict.byCode ?? way.look);
+    if (!verdict.ok) return;
+    markSeen("part", way.key);
+    const look = verdict.byCode ?? way.look;
+    if (look && !boxShown && !modalLayerOpen()) actions.showPlace(look);
   }, [state.scenarios, met]);
   // …and once it is back the change is chosen: a reason with parts has its parts for a lens; one thing — the list's item where
   // it is, the automatic lens on it.
@@ -400,9 +486,12 @@ function useOpenChangeOf(): OpenChange {
     setEnded(null);
     partWay.current = null;
     setToChoose(false);
-    writeOn(null);
+    writeOn(toWrite.current ? "whole" : null);
+    toWrite.current = false;
     setShownPart(null);
   }, [focus]);
+  /** The comment of the row that is just coming in hand was pressed (`toggleComment`). */
+  const toWrite = useRef(false);
   /** What was chosen is the comment's: with no box, or on another part, nothing is; `on` — chosen with this very press. */
   const writeOn = (what: "whole" | number | null, on: About | null = null) => {
     // With the panel folded a comment unfolds it, as an item's does (`askComposer`).
@@ -455,36 +544,126 @@ function useOpenChangeOf(): OpenChange {
   }, [here, focusKey]);
   /** The rows under the site stand until it is known where the parts go: not while the way is walked. */
   const undecided = listed?.of !== focusKey && (walking || arrived);
+  // The parts on the change's screen: the page may go on from there, they have been seen.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `markSeen` and `keyOf` are of this file
+  useEffect(() => {
+    const met = here?.parts.flatMap((p, j) => {
+      const part = p.kind && focused?.parts?.[j];
+      return part ? keyOf(part) : [];
+    });
+    if (met?.length) markSeen("part", ...met);
+  }, [here, focused, playsAs]);
+  /**
+   * The changes whose place the person was shown, by the name their verdicts go by: a verdict goes as the way is walked again, and
+   * that it was shown stays — on the next commit too, while its number and name are the same.
+   */
+  const [shownOnce, setShownOnce] = useState<ReadonlySet<string>>(new Set());
+  const nameNow = focused && focus !== null ? runName(focused, focus) : null;
+  const reachedNow = !!verdictNow?.ok;
+  useEffect(() => {
+    if (reachedNow && nameNow)
+      setShownOnce((was) => (was.has(nameNow) ? was : new Set([...was, nameNow])));
+  }, [reachedNow, nameNow]);
+  const wasShown = reachedNow || (nameNow !== null && shownOnce.has(nameNow));
+  // Its way was to be played and was let go before it began — the person went elsewhere on the site: nothing is coming any more.
+  const prepares = nameNow !== null && !!state.preparing?.names.includes(nameNow);
+  const [letGo, setLetGo] = useState<string | null>(null);
+  const prepared = useRef<string | null>(null);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: as the preparing begins and ends; the rest is read as it is then
+  useEffect(() => {
+    const was = prepared.current;
+    prepared.current = prepares ? nameNow : null;
+    if (prepares) setLetGo(null);
+    else if (was === nameNow && !state.scenarios.active && !verdictNow) setLetGo(was);
+  }, [prepares, nameNow]);
+  const wholeShown: Shown = focused
+    ? shownOf({
+        way: !!focused.scenario,
+        seen: seen.has(seenAs("whole", keyOf(focused))),
+        verdict: verdictNow,
+        coming: nameNow !== letGo,
+      })
+    : "no";
+  /** The change's screen came, and the part was on it neither by its words nor by its code: nobody has seen it. */
+  const away = (focused?.parts ?? []).map(
+    (p, j) =>
+      !p.scenario &&
+      lines?.parts[j]?.kind === null &&
+      !seen.has(seenAs("part", keyOf(p))) &&
+      !(j === 0 && focus !== null && lent.has(focus)),
+  );
+  const walkedNow = walking ? state.scenarios.current?.name : undefined;
+  const partsShown = (focused?.parts ?? []).map((p, j): Shown => {
+    const met = seen.has(seenAs("part", keyOf(p)));
+    if (focus === null) return "no";
+    if (!p.scenario)
+      return j === 0 && lent.has(focus)
+        ? wholeShown
+        : partShownOf(wholeShown, { met, away: !!away[j] });
+    const name = runName(p, focus, j);
+    const coming = walkedNow === name || !!state.preparing?.names.includes(name);
+    return shownOf({ way: true, seen: met, verdict: verdictOf(focus, j), coming });
+  });
+  /** The numbers of the changes shown whole, open now or before. */
+  const shownWhole = (file?.reasons ?? []).flatMap((r, i) => {
+    const was = (what: "whole" | "part", x: Pick<Reason, "fragments">): Shown =>
+      seen.has(seenAs(what, keyOf(x))) ? "yes" : "no";
+    const whole = was("whole", r);
+    const parts = (r.parts ?? []).map((p, j) =>
+      accepted.has(keyOf(p)) ? null : j === 0 && lent.has(i) ? whole : was("part", p),
+    );
+    return allShown(whole, parts) ? [i + 1] : [];
+  });
+  // biome-ignore lint/correctness/useExhaustiveDependencies: made anew each render, told by its numbers
+  useEffect(() => setShownChanges(new Set(shownWhole)), [shownWhole.join()]);
+  /** The agent was asked to show it, and has not answered yet. */
+  const askedToShow = (x: Pick<Reason, "fragments">) =>
+    commented.has(keyOf(x)) && notesAt(x).some((note) => note.fix && !isAnswered(note));
+  /** The open change, or its part `j`, as its main button reads it (shown-of.ts). */
+  const targetOf = (r: Reason, i: number, j?: number): Target => {
+    const of = j === undefined ? r : (r.parts?.[j] ?? r);
+    const verdict = j === undefined || of.scenario ? verdictOf(i, j) : undefined;
+    return {
+      shown: j === undefined ? wholeShown : (partsShown[j] ?? "no"),
+      way: !!of.scenario,
+      stopped: !!verdict && !verdict.ok && !verdict.cancelled,
+      data:
+        !!seededPoint(state.pair) &&
+        !!state.oldData[j === undefined ? runName(of, i) : runName(of, i, j)],
+      ask: canDecide(state) && !!state.agent?.on && !askedToShow(of),
+    };
+  };
+  const main: Main =
+    focused && focus !== null
+      ? mainOf(
+          targetOf(focused, focus),
+          (focused.parts ?? []).map((p, j) =>
+            accepted.has(keyOf(p)) ? null : targetOf(focused, focus, j),
+          ),
+        )
+      : { is: "none" };
+  /** What the buttons of part `j` do: until its change was shown, a part of that screen is where the change is. */
+  const partMain = (j: number): Main => {
+    if (!focused || focus === null) return { is: "none" };
+    const part = focused.parts?.[j];
+    if (part && accepted.has(keyOf(part))) return main.is === "show" ? main : { is: "none" };
+    const of = targetOf(focused, focus, j);
+    return part?.scenario || of.shown === "yes" || wholeShown === "yes"
+      ? mainOfPart(of, j)
+      : mainOf(targetOf(focused, focus), []);
+  };
   const partLines: PartLine[] | null =
     inCard && lines
       ? lines.parts.map((p, j) => ({
           name: p.name,
           kind: p.kind,
           accepted: !!focused?.parts?.[j] && accepted.has(keyOf(focused.parts[j])),
+          shown: partsShown[j] ?? "no",
           zooms: p.kind !== null && adds(p.boxes),
           elsewhere: !!focused?.parts?.[j]?.scenario,
           decisions: focused?.parts?.[j]?.decisions,
         }))
       : null;
-  /** The parts that were on the screen since this telling of the change opened: the page may go on from there, they have been seen. */
-  const [metParts, setMetParts] = useState<{ of: string; at: number[] }>({ of: "", at: [] });
-  const metOf = `${focusKey}@${readAt}`;
-  useEffect(() => {
-    const now = here?.parts.flatMap((p, j) => (p.kind ? [j] : [])) ?? [];
-    setMetParts((was) => {
-      const at = was.of === metOf ? was.at : [];
-      const more = now.filter((j) => !at.includes(j));
-      return more.length || was.of !== metOf ? { of: metOf, at: [...at, ...more] } : was;
-    });
-  }, [here, metOf]);
-  /** The change's screen came, and the part was on it neither by its words nor by its code: nobody has seen it. */
-  const away = useMemo(
-    () =>
-      (focused?.parts ?? []).map(
-        (p, j) => !p.scenario && lines?.parts[j]?.kind === null && !metParts.at.includes(j),
-      ),
-    [focused, lines, metParts],
-  );
   /** A part pressed — its row, or its number on the site: it is shown; pressed again, the page is the whole change's. */
   const choosePart = (j: number) => {
     const line = partLines?.[j];
@@ -660,21 +839,28 @@ function useOpenChangeOf(): OpenChange {
 
   // The open change stays whole in sight: as it opens, as it grows, and as the panel unfolds.
   const cardAt = useRef<HTMLDivElement>(null);
+  const blocksAt = useRef<HTMLDivElement>(null);
+  const inSight = () =>
+    (cardAt.current ?? blocksAt.current?.querySelector("[data-current]"))?.scrollIntoView({
+      block: "nearest",
+    });
   const walked = verdictNow && !verdictNow.ok ? "stopped" : !!verdictNow;
   // biome-ignore lint/correctness/useExhaustiveDependencies: what makes the card another size
   useLayoutEffect(() => {
-    cardAt.current?.scrollIntoView({ block: "nearest" });
+    inSight();
   }, [focus, box, about, walked, place === null, inCard, file, state.panelOpen]);
 
   // The lens of the reason in focus: the branch alone when new; its parts' rows, marked as they are decided.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `away` and `partsShown` are made anew each render, of these
   useEffect(() => {
-    if (!focused || inCard || undecided || codeOpen) return setNewPlace(null);
+    if (!focused || inBlock || inCard || undecided || codeOpen) return setNewPlace(null);
     const parts = focused.parts?.length
       ? focused.parts.map((p, j) => ({
           name: p.name,
           here: !p.scenario,
           lost: walked === "stopped" || !!away[j],
           accepted: accepted.has(keyOf(p)),
+          shown: partsShown[j] ?? "no",
           decisions: p.decisions,
         }))
       : null;
@@ -686,7 +872,20 @@ function useOpenChangeOf(): OpenChange {
       isNew: reachedNew,
       parts,
     });
-  }, [focused, placeNow, reachedNew, accepted, keyOf, inCard, undecided, codeOpen, walked, away]);
+  }, [
+    focused,
+    placeNow,
+    reachedNew,
+    accepted,
+    keyOf,
+    inCard,
+    inBlock,
+    undecided,
+    codeOpen,
+    walked,
+    away.join(),
+    partsShown.join(),
+  ]);
   // This render's own: what a row does is done with what is known now.
   useEffect(() =>
     setPartHands(
@@ -694,7 +893,7 @@ function useOpenChangeOf(): OpenChange {
         ? null
         : {
             accept: (j) => acceptPart(focus, j),
-            show: (j) => show(focus, "quick", j),
+            show: (j) => showPart(focus, j),
             comment: (j, said, on) => comment(focus, said, on, j),
             choose: choosePart,
           },
@@ -702,12 +901,14 @@ function useOpenChangeOf(): OpenChange {
   );
   // The buttons over the site: the open change's, or those of the part they stand at.
   useEffect(() => {
-    if (focus === null || !focused) {
+    // What cannot be shown, or is the same in both versions, has no place there: it is decided in its block.
+    if (focus === null || !focused || inBlock) {
       setSiteDecision(null);
       return setSiteHands(null);
     }
     const p = focused.parts?.[sitePart];
     const j = p ? sitePart : undefined;
+    const siteMain = j === undefined ? main : partMain(j);
     setSiteDecision({
       id: keyOf(p ?? focused),
       n,
@@ -721,11 +922,11 @@ function useOpenChangeOf(): OpenChange {
       writing: inLens,
       about,
       error,
-      unseen: !p && notSeen(focused, verdictNow),
-      way: !!focused.scenario,
+      main: siteMain,
+      way: wayWords(focused, wasShown),
     });
     setSiteHands({
-      accept: () => (j === undefined ? accept(focus) : acceptPart(focus, j)),
+      main: () => press(siteMain, focus, j),
       undo: () => undo(focus),
       write: (open) => writeOn(open ? siteOn : null),
       whole: () => setAbout(null),
@@ -746,7 +947,8 @@ function useOpenChangeOf(): OpenChange {
       setCodePick(null);
       setChangeKeys(null);
       setChangeOpener(null);
-      setLeftOpens(null);
+      setLeftOpens(false);
+      setShownChanges(new Set());
     },
     [],
   );
@@ -755,15 +957,18 @@ function useOpenChangeOf(): OpenChange {
    * The keys of a reason accepted, or taken back: shown at once, said to the keeper; one that did not get there is as it was,
    * and the reason's card says why.
    */
-  const decide = (r: Reason, keys: readonly string[], on: boolean, unseen = false) => {
+  const decide = (
+    r: Reason,
+    keys: readonly string[],
+    on: boolean,
+    say = () => actions.acceptChanges(keys, on),
+  ) => {
     const press = ++presses.current;
     const at = new Date().toISOString();
-    setPressed(
-      (was) => new Map([...was, ...keys.map((k) => [k, { on, press, at, unseen }] as const)]),
-    );
+    setPressed((was) => new Map([...was, ...keys.map((k) => [k, { on, press, at }] as const)]));
     const write = async () => {
       try {
-        await actions.acceptChanges(keys, on, unseen);
+        await say();
       } catch (e) {
         // Pressed again meanwhile: that press has its own answer to come.
         if (keys.some((k) => waiting.current.get(k)?.press === press)) throw e;
@@ -773,53 +978,55 @@ function useOpenChangeOf(): OpenChange {
       setPressed((was) => new Map([...was].filter(([, x]) => x.press !== press))),
     );
   };
-  /** The keys taken; nothing left to decide on the reason — the next one opens. `unseen` — not all they are of was seen. */
-  const take = (i: number, keys: string[], unseen: boolean) => {
+  /** The keys taken; nothing left to decide on the reason — the next one opens. */
+  const take = (i: number, keys: string[]) => {
     const r = file?.reasons[i];
     if (!r || !keys.length) return;
     const next = new Set([...accepted, ...keys]);
-    decide(r, keys, true, unseen);
+    decide(r, keys, true);
     if (settled(i, next, commented)) openNext(i, next, commented);
   };
-  // A reason whole: with parts — «Accept all», the reason's key and each part's. One already accepted — on to the next.
+  // The open reason whole, once all of it was shown: with parts — «Accept all», the reason's key and each part's.
   const accept = (i: number) => {
     const r = file?.reasons[i];
-    if (!r || !file) return;
-    if (accepted.has(keyOf(r))) return openNext(i, accepted, commented);
-    const part = i === focus && away.some((x, j) => x && !accepted.has(keyOf(r.parts?.[j] ?? r)));
-    take(i, allKeys(r, file.fragments), notSeen(r, verdictOf(i)) || part);
+    if (r && file && i === focus && main.is === "accept") take(i, allKeys(r, file.fragments));
   };
   const undo = (i: number) => {
     const r = file?.reasons[i];
     if (r && file) decide(r, allKeys(r, file.fragments), false);
   };
-  /** The newest accept, taken back, and its change opened: the one just pressed counts before the review has it. */
+  /**
+   * The newest accept, or mark «read», taken back, and its change opened: the accept just pressed counts before the review has it.
+   */
   const undoNewest = () => {
     const now = [...pressed].map(([key, { on, at }]) => ({
       key,
       type: on ? ("accept" as const) : ("unaccept" as const),
       at,
     }));
-    const newest = newestAccept(
-      mergedChanges({ changes: now }, state.review?.review ?? {}),
-      changes,
-    );
+    const kept = mergedChanges({ changes: now }, state.review?.review ?? {});
+    const newest = newestAccept(kept, changes);
+    const taken = kept.changes?.find((w) => w.key === newest?.keys[0])?.at ?? "";
+    const marks = (state.review?.review.reads ?? []).filter((m) => m.on && m.at > taken);
+    const read = [...piles.reads]
+      .filter(([, row]) => isRead(row))
+      .map(([i, row]) => ({ i, at: marks.find((m) => m.key === row.id)?.at ?? "" }))
+      .reduce((a, b) => (b.at > a.at ? b : a), { i: -1, at: "" });
+    if (read.at) {
+      markRead(read.i, false);
+      return setFocus(read.i);
+    }
     if (!newest) return;
+    // Taken with the others of «Nothing differs», it goes back with them.
+    if (piles.same.has(newest.change.n - 1)) return acceptBlock(false);
     decide(newest.change.reason, newest.keys, false);
     setFocus(newest.change.n - 1);
   };
   const acceptPart = (i: number, j: number) => {
     const r = file?.reasons[i];
     const part = r?.parts?.[j];
-    if (r && part && file && !accepted.has(keyOf(part)))
-      take(
-        i,
-        partKeys(r, j, accepted, file.fragments),
-        // A part on a screen of its own was seen by its own way, any other by the change's.
-        part.scenario
-          ? notSeen(part, state.scenarios.verdicts[runName(part, i, j)])
-          : notSeen(r, verdictOf(i)) || (i === focus && !!away[j]),
-      );
+    if (r && part && file && partsShown[j] === "yes" && !accepted.has(keyOf(part)))
+      take(i, partKeys(r, j, accepted, file.fragments));
   };
   // A comment on a reason or a part of one: tied to it by its key; what the agent is told of it, and the accept it takes back, are
   // the keeper's (review/say.ts). Nothing left to decide — the next one opens.
@@ -860,11 +1067,25 @@ function useOpenChangeOf(): OpenChange {
     setShownPart(null);
     show(i, "slow");
   };
-  const ask = (i: number) => {
-    const v = verdictOf(i);
+  /** A part on a screen of its own is shown there, and decided on its row. */
+  const showPart = (i: number, j: number) => {
+    if (typeof box === "number") writeOn(null);
+    setShownPart(j);
+    show(i, "quick", j);
+  };
+  const ask = (i: number, j?: number) => {
+    const v = verdictOf(i, j);
     const why = v && !v.ok && (v.detail ?? `it stopped at step ${v.stoppedAt}`);
     const text = why ? LADDER_WORDS.askShowFixNote(why) : LADDER_WORDS.askShowNote;
-    return comment(i, { text, ready: null }, null, undefined, true);
+    return comment(i, { text, ready: null }, null, j, true);
+  };
+  const putBack = (i: number, j?: number) => show(i, "quick", j, true);
+  /** What a main button does, of the open change or of its part `at` (shown-of.ts `Main`). */
+  const press = (what: Main, i: number, at?: number) => {
+    if (what.is === "accept") at === undefined ? accept(i) : acceptPart(i, at);
+    else if (what.is === "show") what.part === undefined ? showWay(i) : showPart(i, what.part);
+    else if (what.is === "ask") void ask(i, what.part);
+    else if (what.is === "put-back") putBack(i, what.part);
   };
 
   /**
@@ -872,16 +1093,25 @@ function useOpenChangeOf(): OpenChange {
    * way is recorded it stays as well: a change that opens plays, and the recording is the person's.
    */
   const step = (by: 1 | -1) => {
-    const n = file?.reasons.length ?? 0;
-    if (state.recording || !n) return;
-    setFocus((at) => (at === null ? (by > 0 ? 0 : n - 1) : Math.min(Math.max(at + by, 0), n - 1)));
+    const order = shelves.flat();
+    if (state.recording || !order.length) return;
+    const last = order.length - 1;
+    setFocus((at) => {
+      const to = at === null ? (by > 0 ? 0 : last) : order.indexOf(at) + by;
+      return order[Math.min(Math.max(to, 0), last)] ?? null;
+    });
   };
 
   // A, U, C, D, R, J and K are the open change's (keys.ts asks, by reason-mode.ts). R stays the recording's while one goes on, and where
-  // there is no way to play. U is the card's «Undo accept»; on a change not accepted, or with none open, — the newest accept.
+  // there is no way to play. A is the main button — but for the data put back, which takes what the person entered with it. U is the
+  // card's «Undo accept»; on a change not accepted, or with none open, — the newest accept.
   const onKey = (key: ChangeKey): boolean => {
+    const read = focus === null ? undefined : piles.reads.get(focus);
     if (key === "undo-accept") {
-      if (focus !== null && focused && accepted.has(keyOf(focused))) undo(focus);
+      if (focus !== null && read && isRead(read)) markRead(focus, false);
+      else if (focus !== null && piles.same.has(focus) && accepted.has(focusKey ?? ""))
+        acceptBlock(false);
+      else if (focus !== null && focused && accepted.has(keyOf(focused))) undo(focus);
       else undoNewest();
       return true;
     }
@@ -891,75 +1121,86 @@ function useOpenChangeOf(): OpenChange {
     }
     if (focus === null) return false;
     // With the lens, or the card at the place, on a part A is that part's, as the button beside it: never more than what it names.
-    if (key === "accept" && sitePart >= 0) acceptPart(focus, sitePart);
-    else if (key === "accept") accept(focus);
-    else if (key === "remark") writeOn(siteOn);
+    if (key === "accept" && inBlock) {
+      // What says why a row stands there is in the panel: folded, it is unfolded first.
+      if (!state.panelOpen) actions.setPanelOpen(true);
+      else if (read) readOn();
+      else if (accepted.has(focusKey ?? "")) openNext(focus, accepted, commented);
+      else acceptBlock(true);
+    } else if (key === "accept" && sitePart < 0 && accepted.has(focusKey ?? ""))
+      openNext(focus, accepted, commented);
+    else if (key === "accept") {
+      const now = sitePart >= 0 ? partMain(sitePart) : main;
+      if (now.is !== "put-back") press(now, focus, sitePart >= 0 ? sitePart : undefined);
+    } else if (key === "remark") writeOn(siteOn);
     else if (key === "code") toggleCode();
     else if (focused?.scenario && !state.recording) show(focus, "slow");
     else return false;
     return true;
   };
-  useEffect(() => setChangeKeys(file ? onKey : null));
+  // With the buttons they stand for: a key pressed as «Accept» has just come does what it says.
+  useLayoutEffect(() => setChangeKeys(file ? onKey : null));
   useEffect(() => setChangeOpener(file ? (n) => setFocus(n - 1) : null), [file]);
-  // «1 left» in the head: the next one to decide, brought in sight when it is the open one already.
-  useEffect(() =>
-    setLeftOpens(
-      file
-        ? () => {
-            openNext(focus ?? -1, accepted, commented);
-            cardAt.current?.scrollIntoView({ block: "nearest" });
-          }
-        : null,
-    ),
-  );
+  useEffect(() => setLeftOpens(!!file), [file]);
 
-  const reasons = file?.reasons ?? [];
-  const rows = reasons.map((r, i): ChangeRow => {
+  const rowOf = (r: Reason, i: number): ChangeRow => {
     const key = keyOf(r);
     const notes = [r, ...(r.parts ?? [])].map(notesAt);
     const said = rowSaid(notes, rounds);
+    const toRead = piles.reads.get(i);
     return {
       key,
       n: i + 1,
       name: r.name,
       open: focus === i,
+      pile: piles.same.has(i) ? "same" : piles.reads.has(i) ? "read" : "card",
       accepted: accepted.has(key),
-      unseen: !!pressed.get(key)?.unseen || !!unseenRows?.some((row) => row.n === i + 1),
+      read: !!toRead && isRead(toRead),
       settled: settled(i, accepted, commented),
       said,
       work:
         said?.turn === "agent" && !accepted.has(key)
           ? rowWork(notes.flat(), rounds, state.agent?.turn)
           : null,
-      missed: notReached(r, verdictOf(i)),
+      missed: notReached(r, verdictOf(i)) && !seen.has(seenAs("whole", key)),
     };
+  };
+  const rows = shelves.flat().flatMap((i) => {
+    const r = file?.reasons[i];
+    return r ? [rowOf(r, i)] : [];
   });
   const playingName = state.scenarios.active ? state.scenarios.current?.name : undefined;
   const status = state.run?.status;
   const stepNow = status?.state === "running" ? status.step - 1 : null;
+  const threadOf = (r: Reason, pieces: ReasonsFile["fragments"]): ReactNode => {
+    const whole = [r, ...(r.parts ?? [])];
+    return (
+      <ChangeThread
+        notes={whole.flatMap(notesAt).sort((a, b) => (a.at < b.at ? -1 : 1))}
+        pieces={pieces}
+        decided={whole.flatMap((x) => x.decisions ?? [])}
+        rounds={rounds}
+      />
+    );
+  };
   /** The card of change `i`, `r`: what it says and what its buttons do. */
   const cardOf = (r: Reason, i: number, pieces: ReasonsFile["fragments"]): ReasonCardProps => {
     const key = keyOf(r);
-    const whole = [r, ...(r.parts ?? [])];
     return {
       id: key,
       reason: r,
       verdict: verdictOf(i),
+      way: wayWords(r, wasShown),
       playing: playingName === runName(r, i) ? stepNow : null,
       isNew: reachedNew,
       accepted: accepted.has(key),
-      asked: commented.has(key) && notesAt(r).some((n) => n.fix && !isAnswered(n)),
+      main,
+      asked:
+        askedToShow(r) || (r.parts ?? []).some((p, j) => partsShown[j] !== "yes" && askedToShow(p)),
       writing: box === "whole" && !inLens,
       about: box === "whole" ? about : null,
       draft: draftOn(key),
-      thread: (
-        <ChangeThread
-          notes={whole.flatMap(notesAt).sort((a, b) => (a.at < b.at ? -1 : 1))}
-          pieces={pieces}
-          decided={whole.flatMap((x) => x.decisions ?? [])}
-          rounds={rounds}
-        />
-      ),
+      thread: threadOf(r, pieces),
       codeOpen,
       lens: !inCard && place && (lensAdds || lensOpen) ? lensOpen : null,
       parts:
@@ -971,11 +1212,7 @@ function useOpenChangeOf(): OpenChange {
               chosen: shownPart ?? lines.chosen,
               writing: typeof box === "number" && !inLens ? box : null,
               onChoose: choosePart,
-              onShow: (j) => {
-                if (typeof box === "number") writeOn(null);
-                setShownPart(j);
-                show(i, "quick", j);
-              },
+              onShow: (j) => showPart(i, j),
               onAccept: (j) => acceptPart(i, j),
               onWrite: writeOn,
               onComment: (j, said) => comment(i, said, about, j),
@@ -987,10 +1224,11 @@ function useOpenChangeOf(): OpenChange {
       below: !undecided && !codeOpen,
       busy,
       error,
-      onAccept: () => accept(i),
+      onMain: () => press(main, i),
       onUndo: () => undo(i),
-      onAsk: () => ask(i),
       onShow: () => showWay(i),
+      oldData: state.oldData[runName(r, i)] ?? null,
+      onPutBack: seededPoint(state.pair) ? () => putBack(i) : null,
       onLens: () => openLens(actions, lensOpen ? null : place),
       onCode: toggleCode,
       onWrite: (open) => writeOn(open ? "whole" : null),
@@ -999,12 +1237,68 @@ function useOpenChangeOf(): OpenChange {
       onComment: (said) => comment(i, said, about),
     };
   };
+  /** Under the row of a block in hand: what the agent settled in it, what was said on it, the comment's box. */
+  const belowRow = (r: Reason, i: number): ReactNode => {
+    const on = box === "whole" ? about : null;
+    return (
+      <>
+        <Decided
+          decisions={r.decisions}
+          about={on}
+          onPick={(decision) => writeOn("whole", { decision })}
+        />
+        {file && threadOf(r, file.fragments)}
+        {box === "whole" && canDecide(state) && (
+          <CommentBox
+            label={`Comment on «${r.name}»`}
+            about={on}
+            onWhole={() => setAbout(null)}
+            draft={draftOn(keyOf(r))}
+            onSend={(said) => comment(i, said, on)}
+            onDone={() => writeOn(null)}
+          />
+        )}
+      </>
+    );
+  };
+  const { same, reads, acceptBlock, readOn } = useReasonBlocks(piles, {
+    file,
+    focus,
+    setFocus,
+    openNext,
+    accepted,
+    commented,
+    pressed,
+    busy,
+    error,
+    decide,
+    say,
+    toggleCode,
+    openCodeOf: (r) => {
+      if (file) actions.openCode({ id: keyOf(r), files: filesOf(r, file), place: null });
+    },
+    toggleComment: (i) => {
+      if (!canDecide(state)) return;
+      if (i === focus) writeOn(box === "whole" ? null : "whole");
+      // Its box opens once the row is in hand.
+      else toWrite.current = true;
+    },
+    saidOn: (r, i) => {
+      const row = rowOf(r, i);
+      return row.work ?? row.said?.word;
+    },
+    below: belowRow,
+  });
   return {
     file,
     broken,
     rows,
-    card: file && focused && focus !== null ? cardOf(focused, focus, file.fragments) : null,
+    card:
+      file && focused && focus !== null && !inBlock ? cardOf(focused, focus, file.fragments) : null,
+    same,
+    reads,
     cardAt,
+    blocksAt,
     allDecided,
     saving: pressed.size > 0,
     open: (n) => setFocus(n - 1),

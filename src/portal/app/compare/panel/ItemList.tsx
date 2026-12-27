@@ -1,6 +1,7 @@
 // The items of the panel as cards: page (and state) groups by area, each with a chevron; a task's card
 // holds the changes found at its element on the sunk level; each item numbered as on the page. Notes of the list — no
-// box, a line under them — over and under the items. A review made of the branch's edits lists them (EditList.tsx); a file is no
+// box, a line under them — over and under the items. A review made of the branch's edits lists them (EditList.tsx), those that do not
+// differ and those that cannot be shown in two blocks under the cards (EditBlocks.tsx); a file is no
 // card of its own — what holds the merge is an edit. The pages nobody opened, the basket and «Scenarios» close the list. The list only assembles: a card is ItemCard.tsx, the
 // rows and numbers are the panel's (rows.tsx). The cards are keyed by the item's uid, not by a page's address.
 import { Loader2 } from "lucide-react";
@@ -58,7 +59,9 @@ import {
   useTellPointed,
 } from "./decide";
 import { EarlierItem, EarlierStates } from "./Earlier";
+import { EditBlocks } from "./EditBlocks";
 import { EditList } from "./EditList";
+import { blocksIn } from "./edit-blocks";
 import { GroupBar } from "./GroupBar";
 import { HiddenTestOnly } from "./HiddenTestOnly";
 import { useHoldPlace } from "./hold-place";
@@ -73,6 +76,7 @@ import {
   HeldRow,
   PartLines,
   PausedRow,
+  SheetsHeldCard,
   StateLines,
   TooLargeRow,
   UncomparedRow,
@@ -174,6 +178,15 @@ export function ItemList({
       ?.querySelector(`[data-testid="item:${CSS.escape(edit)}"]`)
       ?.scrollIntoView({ block: "center" });
   }, [edit, onPage]);
+  // A row of a block taken in hand, or a card that became one under the person's hand — looked for everywhere and not found.
+  const blocks = useMemo(() => blocksIn(view, filter), [view, filter]);
+  const inBlock = !!edit && blocks.ids.has(edit);
+  useEffect(() => {
+    if (!edit || !inBlock) return;
+    scroller.current
+      ?.querySelector(`[data-pile-row="${CSS.escape(edit)}"]`)
+      ?.scrollIntoView({ block: "nearest" });
+  }, [edit, inBlock]);
 
   // The round, so an item accepted earlier and not seen now says «to recheck».
   // «Decide»: a group is one card with its open members inside; its members are
@@ -285,18 +298,21 @@ export function ItemList({
       ])
     : [];
   // A list of the branch's edits: what this page shows, the rest, then a difference none of them explains.
-  const inTab = (uid: string) => matchesMark(filter, markIn(view, uid));
+  // What stands in a block has no card, wherever it would be listed.
+  const inTab = (uid: string) => !blocks.ids.has(uid) && matchesMark(filter, markIn(view, uid));
   const editsIn = edits && {
     here: edits.here.filter((r) => inTab(r.uid) && !fixedIds.has(r.uid)),
     next: edits.next.filter((r) => inTab(r.uid) && !fixedIds.has(r.uid)),
-    fixed: [...edits.here, ...edits.next].filter((r) => fixedIds.has(r.uid)),
+    fixed: [...edits.here, ...edits.next].filter(
+      (r) => fixedIds.has(r.uid) && !blocks.ids.has(r.uid),
+    ),
     loose: edits.loose.filter((e) => inTab(e.uid)),
   };
   const editStops: DecisionRow[] = editsIn
-    ? [...editsIn.fixed, ...editsIn.here, ...editsIn.next, ...editsIn.loose].map((r) => ({
-        kind: "entry",
-        uid: r.uid,
-      }))
+    ? [
+        ...[...editsIn.fixed, ...editsIn.here, ...editsIn.next, ...editsIn.loose].map((r) => r.uid),
+        ...[...blocks.same, ...blocks.reads].map((r) => r.id),
+      ].map((uid) => ({ kind: "entry", uid }))
     : [];
   order.unshift(...editStops);
   // The agent's fixes first, as the list draws them.
@@ -511,6 +527,7 @@ export function ItemList({
         </div>
       )}
       <ReviewGone />
+      <SheetsHeldCard />
       <Reasons />
       {/* In reasons mode the comments on a reason are comments on the whole branch: they stay in sight, not folded. */}
       {reasonsOn && <BranchNotes />}
@@ -653,6 +670,9 @@ export function ItemList({
               mode={mode}
               faint={waits}
             />
+          )}
+          {edits && (blocks.same.length > 0 || blocks.reads.length > 0) && (
+            <EditBlocks blocks={blocks} rows={[...edits.here, ...edits.next]} mode={mode} />
           )}
           {sections.map(({ section, big, small, singles: own, backend: off }) => {
             if (section === "tests")

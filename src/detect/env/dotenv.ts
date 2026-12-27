@@ -30,7 +30,7 @@ interface EnvVar {
 }
 
 /** util.parseEnv gives the final values; we re-scan lines to find where each key was set. */
-function parseWithLines(content: string): Map<string, EnvVar> {
+export function parseWithLines(content: string): Map<string, EnvVar> {
   const parsed = parseEnv(content);
   const lines = content.split(/\r?\n/);
   const result = new Map<string, EnvVar>();
@@ -54,7 +54,7 @@ function isPortNumber(value: string): number | undefined {
   return n >= 1 && n <= 65535 ? n : undefined;
 }
 
-const LOCAL_URL = new RegExp(`^https?://${LOOPBACK_SOURCE}:(\\d+)(?:/[^\\s]*)?$`, "i");
+const LOCAL_URL = new RegExp(`^https?://${LOOPBACK_SOURCE}:(\\d+)(/[^\\s?#]*)?(?:[?#]\\S*)?$`, "i");
 
 function findingsForVar(
   name: string,
@@ -106,6 +106,7 @@ function findingsForVar(
       kind: "local-url-env",
       name,
       port: Number(localMatch[1]),
+      ...(localMatch[2] ? { path: localMatch[2] } : {}),
       cwd,
       source,
       confidence: "sure",

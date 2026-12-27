@@ -12,6 +12,7 @@ import { randomBytes } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { appendFileSync, existsSync, mkdirSync, rmdirSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { startOf } from "../branch-start.js";
 import { configStamp, loadConfig } from "../config/load.js";
 import type { Config } from "../config/schema.js";
 import { restorePoint, savePoint } from "../db/points.js";
@@ -22,9 +23,9 @@ import { buildEnv } from "../env.js";
 import { openIn, whereOpen, workSubject } from "../git/branches.js";
 import { inMainAlready, mergedInto } from "../git/in-main.js";
 import {
-  baseOf,
   branchTip,
   codeMoved,
+  committedAt,
   isAncestor,
   localName,
   mainRef,
@@ -58,9 +59,11 @@ import { defaultPointName, journalReset, journalSaved } from "../text/points-wor
 import {
   type Behind,
   type DbPoint,
+  followsStopped,
   type HeldPort,
   type Liveness,
   type OldestPair,
+  opensRounds,
   type Pair,
   reviewedCommit,
   SIDES,
@@ -72,7 +75,7 @@ import {
   versionPorts,
   wholePoints,
 } from "../types.js";
-import { behindOf } from "./behind.js";
+import { baseMoved, behindOf } from "./behind.js";
 import { notePoint } from "./points.js";
 import { PairPorts } from "./ports.js";
 import { VersionRuns, within } from "./runs.js";
@@ -95,7 +98,6 @@ import {
   versionSteps,
 } from "./steps.js";
 import { type FolderMemo, lookAtFolder } from "./uncommitted.js";
-import { brokenWork } from "./whole.js";
 
 /** Restarting a stopped pair: the worktree and dependencies are already in place. */
 const RESTART_FROM: StepId = "database";
@@ -158,9 +160,14 @@ export interface CreateRequest {
   at?: string;
   /**
    * «Back to the commit»: the branch's version is its tip as committed, the work not committed in its folder left out
-   * (no snapshot), and «Always show latest» goes off.
+   * (no snapshot).
    */
   committed?: boolean;
+  /**
+   * Nobody asked to see the newer code (an agent's stop, a second word of it in one turn; `follow` is always so): a version
+   * on screen, or on its way there, stays on its code. The line over it offers the newer one, the person moves to it.
+   */
+  keep?: boolean;
 }
 
 /** The key of a version's runs. */
@@ -195,6 +202,10 @@ function endOrphans(st: SideState) {
 
 /** Without the fields that are not there: what is saved and read back is the same object. */
 const plain = <T extends object>(o: T): T => JSON.parse(JSON.stringify(o));
+
+/** Both versions are up, or on their way: a move to other code would take the pages from under the person. */
+const onScreen = (p: Pair) =>
+  p.desired === "running" && (p.status === "ready" || p.status === "starting");
 
 /** When the pair was last started; pairs saved before `startedAt` existed — their creation. */
 const startedOf = (p: Pair) => p.startedAt ?? p.createdAt;
@@ -232,8 +243,8 @@ export class PairManager extends EventEmitter<{
   private readonly bornAt = Date.now();
   /** What the last look saw of each pair's folder (`lookAtFolders`). */
   private readonly folders = new Map<string, FolderMemo>();
-  /** Pairs whose «Always show latest» snapshot is on its way: one at a time. */
-  private readonly taking = new Set<string>();
+  /** The newer code a start left waiting, by pair (`CreateRequest.keep`): the last start's answer. */
+  private readonly newer = new Map<string, string>();
   /** A look at the folders is going on: the next one waits for the timer after it. */
   private lookingAtFolders = false;
 
@@ -245,6 +256,8 @@ export class PairManager extends EventEmitter<{
     for (const p of loadPairs(mainRoot)) {
       // State written before `desired` and `logs` existed.
       p.desired ??= p.status === "stopped" ? "stopped" : "running";
+      // Saved while «Always show latest» was there.
+      delete (p as { followEdits?: unknown }).followEdits;
       for (const side of SIDES) p.sides[side].logs ??= join(dirname(p.sides[side].dir), "logs");
       for (const side of SIDES) endOrphans(p.sides[side]);
       markInterrupted(p);
@@ -335,10 +348,12 @@ export class PairManager extends EventEmitter<{
     const branchSha = older ?? snapshot?.sha ?? tip;
     const config = loadConfig(this.mainRoot);
     const stamp = configStamp(config);
-    const baseSha = await baseOf(this.mainRoot, branchSha, main);
+    const start = await startOf(this.mainRoot, req.branch, branchSha, main);
+    const baseSha = start?.sha ?? (await mergeBase(this.mainRoot, main, branchSha));
     const mainTip = await resolveSha(this.mainRoot, main);
 
     const existing = this.pairs.get(hash);
+    this.newer.delete(hash);
     if (
       existing &&
       req.mode === "reuse" &&
@@ -364,28 +379,24 @@ export class PairManager extends EventEmitter<{
       }
       // The same code, and what of it is not committed may be another part: files only saved again, a commit of only
       // `.twinfork/`, or the work itself committed since — all of it, or all but a file left behind.
-      if (existing.snapshot || snapshot) {
-        const at = existing.snapshot?.at ?? Date.now();
-        const now = snapshot && { tip, at, files: snapshot.files, sig: work?.sig, agent };
-        if (
-          existing.uncommitted ||
-          JSON.stringify(existing.snapshot) !== JSON.stringify(now && plain(now))
-        ) {
-          if (now) existing.snapshot = plain(now);
-          else delete existing.snapshot;
-          if (now) delete existing.committed;
-          else existing.committed = tip;
-          delete existing.uncommitted;
-          existing.subject = await workSubject(this.mainRoot, main, tip);
-          await this.lookBehind(existing);
-          moved = true;
-        }
-      }
-      if (req.committed && existing.followEdits) {
-        delete existing.followEdits;
-        moved = true;
-      }
+      const at = existing.snapshot?.at ?? Date.now();
+      const now = snapshot && { tip, at, files: snapshot.files, sig: work?.sig, agent };
+      if (await this.standsOn(existing, tip, main, now)) moved = true;
       if (moved) this.changed(existing);
+      return existing;
+    }
+    if (existing && req.mode === "reuse" && (req.keep || req.follow) && onScreen(existing)) {
+      // What it shows was committed since, and the folder went on: the version is of that commit now.
+      const committed =
+        !existing.older &&
+        existing.sides.base.sha === baseSha &&
+        !(await codeMoved(this.mainRoot, existing.sides.branch.sha, tip).catch(() => true));
+      if (committed) await this.standsOn(existing, tip, main, undefined);
+      if (checkout?.kind === "worktree")
+        existing.source = { kind: "worktree", path: checkout.path };
+      await this.lookBehind(existing);
+      this.newer.set(hash, branchSha);
+      this.changed(existing);
       return existing;
     }
     await this.admit(hash, req.stop);
@@ -405,11 +416,13 @@ export class PairManager extends EventEmitter<{
     // The tip it starts on is seen: a commit made before the first look (the agent's explanation comes within seconds) is
     // announced from it, or the window that waits for that commit hears nothing.
     this.rounds.set(hash, { seen: tip, ...this.rounds.get(hash) });
-    pair.subject = await workSubject(this.mainRoot, main, tip);
+    if (start) pair.start = start;
+    else delete pair.start;
+    pair.subject = await workSubject(this.mainRoot, start?.sha ?? main, tip);
     pair.snapshot =
       snapshot && plain({ tip, at: Date.now(), files: snapshot.files, sig: work?.sig, agent });
     delete pair.committed;
-    if (req.committed) delete pair.followEdits;
+    pair.codeAt = pair.snapshot?.at ?? (await committedAt(this.mainRoot, branchSha));
     // The snapshot shows the folder; anything newer is the next look's to say.
     if (snapshot) delete pair.uncommitted;
     if (older) pair.older = older;
@@ -417,6 +430,7 @@ export class PairManager extends EventEmitter<{
     pair.source =
       checkout?.kind === "worktree" ? { kind: "worktree", path: checkout.path } : pair.source;
     pair.desired = "running";
+    delete pair.mergeStopped;
     pair.startedAt = Date.now();
     for (const s of SIDES) {
       pair.sides[s].steps = freshSteps(s);
@@ -428,8 +442,40 @@ export class PairManager extends EventEmitter<{
     return pair;
   }
 
+  /** The newer code the last start of this pair left waiting (`CreateRequest.keep`); undefined — it shows what was asked. */
+  waiting(hash: string): string | undefined {
+    return this.newer.get(hash);
+  }
+
   /**
-   * The commit `req.at` names, when it is an older commit of the branch — one of `main..tip`; the tip itself
+   * The pair shows the code of `tip` with `snapshot` on top of it (undefined — of the commit alone), nothing is built again: what
+   * of it is not committed is brought up to date. True — it was not.
+   */
+  private async standsOn(
+    pair: Pair,
+    tip: string,
+    main: string,
+    snapshot: Pair["snapshot"],
+  ): Promise<boolean> {
+    if (!pair.snapshot && !snapshot) return false;
+    const same = JSON.stringify(pair.snapshot) === JSON.stringify(snapshot && plain(snapshot));
+    if (same && !pair.uncommitted) return false;
+    if (snapshot) {
+      pair.snapshot = plain(snapshot);
+      delete pair.committed;
+    } else {
+      delete pair.snapshot;
+      pair.committed = tip;
+    }
+    delete pair.uncommitted;
+    pair.subject = await workSubject(this.mainRoot, pair.start?.sha ?? main, tip);
+    await this.lookBehind(pair);
+    return true;
+  }
+
+  /**
+   * The commit `req.at` names, when it is an older commit of the branch — one of `main..tip`, or of what it did since it
+   * began on another branch's work (`startOf`); the tip itself
    * (or no `at`) — undefined, the pair follows the tip. Anything else is the person's mistake (400).
    */
   private async olderOf(
@@ -438,15 +484,16 @@ export class PairManager extends EventEmitter<{
     main: string,
   ): Promise<string | undefined> {
     if (req.at === undefined) return undefined;
+    const start = await startOf(this.mainRoot, req.branch, tip, main);
     // The three reads at once: they run inside the pair's turn and the start queue.
-    const [sha, onTip, onMain] = await Promise.all([
+    const [sha, onTip, before] = await Promise.all([
       resolveSha(this.mainRoot, req.at).catch(() => undefined),
       isAncestor(this.mainRoot, req.at, tip),
-      isAncestor(this.mainRoot, req.at, main),
+      isAncestor(this.mainRoot, req.at, start?.sha ?? main),
     ]);
     if (sha === tip) return undefined;
-    if (!sha || !onTip || onMain)
-      throw new HttpError(400, notBranchCommit(req.at, req.branch, localName(main)));
+    if (!sha || !onTip || before)
+      throw new HttpError(400, notBranchCommit(req.at, req.branch, start?.from ?? localName(main)));
     return sha;
   }
 
@@ -491,21 +538,6 @@ export class PairManager extends EventEmitter<{
     });
   }
 
-  /**
-   * «Always show latest» on or off (`Pair.followEdits`). Only the mark changes: the person's button takes the snapshot
-   * itself (a start), and from then on the folder's quiet edits are taken by `lookAtFolders`.
-   */
-  async setFollowEdits(hash: string, on: boolean): Promise<Pair> {
-    this.open();
-    return this.turn(hash, async () => {
-      const pair = this.must(hash);
-      if (on) pair.followEdits = true;
-      else delete pair.followEdits;
-      this.changed(pair);
-      return pair;
-    });
-  }
-
   /** The branch has just got a commit the person waits for: looked at now, not at the next tick. */
   async lookAtTip(hash: string): Promise<void> {
     const pair = this.pairs.get(hash);
@@ -525,11 +557,27 @@ export class PairManager extends EventEmitter<{
   }
 
   /**
+   * The review has merged its branch: nothing is left to look at, both versions stop and give back their place under
+   * PAIR_LIMIT; the review is over (`Pair.mergeStopped`), and what is done on the branch next comes up when the person asks.
+   * Not when the branch has newer code already, nor over a stop of the person's own.
+   */
+  async stopMerged(hash: string): Promise<void> {
+    await this.turn(hash, async () => {
+      const pair = this.pairs.get(hash);
+      if (pair?.desired !== "running" || this.closing) return;
+      const main = await mainRef(this.mainRoot);
+      // By refs/heads, not by the review's snapshot: work left out of the merge is in no commit, and stops with the rest.
+      const tip = await branchTip(this.mainRoot, pair.branch);
+      if (tip && !(await isAncestor(this.mainRoot, tip, main))) return;
+      pair.mergeStopped = true;
+      await this.stopNow(pair);
+    });
+  }
+
+  /**
    * Look at the folder of every running review: work not committed that the review does not
-   * show goes on the pair as `uncommitted` (said only when it changes, not every look), and with «Always show latest» a
-   * folder quiet for `QUIET_MS` gets its snapshot — when the work is whole (`brokenWork`), else `uncommitted.broken`
-   * says what is not and the version on screen stays. One `git worktree list` and one `git status` per running review — the
-   * keeper's 30 s tick takes no snapshot, this look takes one only when the person asked.
+   * show goes on the pair as `uncommitted` (said only when it changes, not every look). One `git worktree list` and one
+   * `git status` per running review; no snapshot is taken: the version on screen is the person's to move.
    */
   async lookAtFolders(now = Date.now()): Promise<void> {
     if (this.closing || this.lookingAtFolders) return;
@@ -552,27 +600,15 @@ export class PairManager extends EventEmitter<{
         let work = works[i];
         // Stopped, removed or moved meanwhile: the next look.
         if (!this.current(pair) || pair.desired !== "running" || pair.older) continue;
-        // The work on screen is being committed: taken up now, not at the next tick — the person may be waiting to merge it.
-        const dir = open.get(pair.branch)?.path;
-        const tip = pair.snapshot && (await branchTip(this.mainRoot, pair.branch));
+        // The work is being committed: looked at now, not at the next tick — the line that offers it would go for half a minute,
+        // and the person may be waiting to merge what is on screen.
+        const { path: dir, head: tip } = open.get(pair.branch) ?? {};
         if (tip && tip !== pair.snapshot?.tip && this.rounds.get(pair.hash)?.seen !== tip) {
           await this.followTip(pair).catch(() => {});
           if (!this.current(pair) || pair.desired !== "running" || pair.older) continue;
           work = dir ? await workOf(dir).catch(() => undefined) : undefined;
         }
-        let look = lookAtFolder(work, this.folders.get(pair.hash), pair, now);
-        if (look.check && look.memo && work && dir) {
-          // Quiet is not finished: an edit left half way is not put in place of the version on screen.
-          const broken = await brokenWork(dir, work.tip).catch((e: Error) => {
-            console.error(`twinfork: ${pair.branch}: the edits not checked: ${e.message}`);
-            return undefined;
-          });
-          const memo = { ...look.memo, checked: { sig: look.memo.sig, broken } };
-          // Edited while it was read: the check is of neither; the next look asks again.
-          work = await workOf(dir).catch(() => undefined);
-          if (!this.current(pair) || pair.desired !== "running" || pair.older) continue;
-          look = lookAtFolder(work, work?.sig === memo.sig ? memo : look.memo, pair, now);
-        }
+        const look = lookAtFolder(work, this.folders.get(pair.hash), pair, now);
         if (look.memo) this.folders.set(pair.hash, look.memo);
         else this.folders.delete(pair.hash);
         if (JSON.stringify(look.uncommitted ?? null) !== JSON.stringify(pair.uncommitted ?? null)) {
@@ -580,25 +616,10 @@ export class PairManager extends EventEmitter<{
           else delete pair.uncommitted;
           this.changed(pair);
         }
-        if (look.take && !this.taking.has(pair.hash)) this.takeLatest(pair, look.memo?.sig ?? "");
       }
     } finally {
       this.lookingAtFolders = false;
     }
-  }
-
-  /** «Always show latest»: the snapshot of the folder, as a round's move — a pair the person stopped meanwhile stays. */
-  private takeLatest(pair: Pair, sig: string) {
-    this.taking.add(pair.hash);
-    const stops = this.stopsOf(pair.hash);
-    void this.create({ branch: pair.branch, mode: "reuse", follow: true, stops })
-      .catch((e: Error) => {
-        // Not again for the same work: once it changes.
-        const memo = this.folders.get(pair.hash);
-        if (memo?.sig === sig) memo.failed = sig;
-        console.error(`twinfork: ${pair.branch}: the latest work not taken up: ${e.message}`);
-      })
-      .finally(() => this.taking.delete(pair.hash));
   }
 
   /**
@@ -625,8 +646,12 @@ export class PairManager extends EventEmitter<{
       this.queued(async () => {
         this.open();
         const pair = this.must(hash);
+        // The branch went on while it was stopped: nothing is on screen, so it comes up on the latest at once.
+        if (pair.behind?.branch && !pair.older)
+          return this.createNow(hash, { branch: pair.branch, mode: "reuse", stop });
         await this.admit(hash, stop);
         pair.desired = "running";
+        delete pair.mergeStopped;
         pair.startedAt = Date.now();
         for (const s of SIDES) {
           // A version whose folder is gone (the pair's folder deleted) is made again from its worktree.
@@ -984,14 +1009,18 @@ export class PairManager extends EventEmitter<{
       if (this.current(pair)) savePair(root, pair);
     }
     const at = pair.sides.branch.sha;
-    const key = [at, tip, pair.mainAt, mainTip].join(" ");
+    const base = pair.sides.base.sha;
+    const key = [at, base, tip, pair.mainAt, mainTip].join(" ");
     let memo = this.behinds.get(pair.hash);
     if (memo?.key !== key) {
       const journal = (line: string) => console.error(`twinfork: ${pair.branch}: ${line}`);
       try {
         memo = {
           key,
-          behind: await behindOf({ root, at, tip, main, mainTip, mainAt: pair.mainAt }, journal),
+          behind: await behindOf(
+            { root, branch: pair.branch, at, base, tip, main, mainTip, mainAt: pair.mainAt },
+            journal,
+          ),
         };
       } catch (e) {
         journal(`what the review has not seen is unknown: ${(e as Error).message}`);
@@ -1029,8 +1058,21 @@ export class PairManager extends EventEmitter<{
           const code = await codeMoved(this.mainRoot, from, c.to);
           // Rule 4: base is the merge-base with main. A branch that took main in keeping its own
           // lines has the same tree and another base.
-          const baseMoved = await this.tookMainIn(pair, from, c.to, seen?.main);
-          return { type: "classified", tip: c.to, code, baseMoved, pair: this.followedPair(pair) };
+          const rebased = await baseMoved({
+            root: this.mainRoot,
+            branch: pair.branch,
+            at: from,
+            base: pair.sides.base.sha,
+            tip: c.to,
+            main: seen?.main,
+          });
+          return {
+            type: "classified",
+            tip: c.to,
+            code,
+            baseMoved: rebased,
+            pair: this.followedPair(pair),
+          };
         } catch (e) {
           return failed(c.to, e);
         }
@@ -1045,6 +1087,8 @@ export class PairManager extends EventEmitter<{
         // look (or the person's start) decides again. (`wanted`, not `following`: a move that went through left the
         // pair running, a marked one included.)
         if (!this.wanted(pair)) return;
+        if (this.waiting(pair.hash))
+          return { type: "kept", tip: c.tip, pair: this.followedPair(pair) };
         // On the new commits: the change that says the move carries what is still unseen.
         await this.lookBehind(pair, seen);
         return { type: "moved", tip: c.tip, pair: this.followedPair(pair) };
@@ -1105,8 +1149,13 @@ export class PairManager extends EventEmitter<{
         if (await this.dbExited(pair, side)) died = true;
       }
       // A branch merged or deleted is not followed: nothing to be behind.
-      const stale = !followed && !!pair.behind;
+      let stale = !followed && !!pair.behind;
       if (stale) delete pair.behind;
+      // The work the branch began on is in main now: the same base, and nothing goes before this branch's own merge.
+      if (pair.start && seen.main && (await isAncestor(this.mainRoot, pair.start.sha, seen.main))) {
+        delete pair.start;
+        stale = true;
+      }
       if (liveness !== pair.liveness || died || stale) {
         pair.liveness = liveness;
         this.changed(pair);
@@ -1209,18 +1258,6 @@ export class PairManager extends EventEmitter<{
     return mergedInto(this.mainRoot, tip, main);
   }
 
-  /**
-   * Rule 4 against the tip `to`: its merge-base with main is another one, and that is main taken into the branch — not
-   * the branch taken into main. A merge into main makes the merge-base a commit of the branch's own line (its tip, or
-   * the result committed just before), which shares more with the pair's commit `from` than the pair's base does; a
-   * merge of main into the branch brings a merge-base that shares with `from` exactly the old base.
-   */
-  private async tookMainIn(pair: Pair, from: string, to: string, main?: string): Promise<boolean> {
-    const old = pair.sides.base.sha;
-    const now = await baseOf(this.mainRoot, to, main);
-    return now !== old && (await mergeBase(this.mainRoot, now, from)) === old;
-  }
-
   private stopsOf(hash: string): number {
     return this.stops.get(hash) ?? 0;
   }
@@ -1251,27 +1288,28 @@ export class PairManager extends EventEmitter<{
     return this.pairs.get(pair.hash) === pair;
   }
 
-  /** The round may move this pair: wanted up, or a stopped one the person marked «follow the branch». */
+  /** The round may move this pair: wanted up, or a stopped one that starts on the branch's new code. */
   private following(pair: Pair | undefined): boolean {
-    return pair !== undefined && (pair.desired === "running" || pair.autoFollow === true);
+    return pair !== undefined && opensRounds(pair);
   }
 
   /**
-   * The pair as the round's decision reads it. A stopped review marked «follow the branch» counts as running only
+   * The pair as the round's decision reads it. A stopped review that follows the branch (`followsStopped`) counts as running only
    * while there is room to start it: at the limit the move would only fail in `admit`, after the git questions that
    * come before it, every 30 s — the next look finds room for free.
    */
   private followedPair(p: Pair): FollowedPair {
     // A running pair needs no room; a stopped one is not in the count, so `runningCount` is the others.
     const full =
-      p.desired === "stopped" && p.autoFollow === true
+      p.desired === "stopped" && followsStopped(p)
         ? this.limitFor(this.liveOthers(p.hash))
         : undefined;
     return {
       sha: p.sides.branch.sha,
-      running: p.desired === "running" || (p.autoFollow === true && !full),
+      running: p.desired === "running" || (followsStopped(p) && !full),
       full: full?.message,
       starting: p.status === "starting",
+      held: onScreen(p),
       note: p.follow,
       older: p.older !== undefined,
     };

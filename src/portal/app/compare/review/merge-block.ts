@@ -5,8 +5,12 @@
 // (src/review/merge.ts) and is not changed: this only reads the same facts earlier.
 import type { Pair } from "../../../../types.js";
 
-/** Why a merge cannot pass: a conflict with main (its files), or a review of uncommitted changes. */
+/**
+ * Why a merge cannot pass: a conflict with main (its files), a review of uncommitted changes, or the branch began on another
+ * one's work that is not in main yet.
+ */
 export type MergeBlock =
+  | { kind: "earlier"; from: string }
   | { kind: "conflict"; main: string; files: string[] }
   | { kind: "uncommitted" };
 
@@ -16,15 +20,18 @@ export interface MergeKnowledge {
   remembered?: { main: string; files: string[] } | undefined;
   behind?: Pair["behind"] | undefined;
   snapshot?: Pair["snapshot"] | undefined;
+  start?: Pair["start"] | undefined;
 }
 
 /**
  * The reason a merge now would fail, as far as the screen knows; null — nothing known (the merge may still refuse by what
- * only the server sees). A snapshot of uncommitted work comes first: the merge refuses it before it looks at main. A
+ * only the server sees). The branch this one began on comes first: nothing done here lets the merge pass before that one is
+ * merged. Then a snapshot of uncommitted work: the merge refuses it before it looks at main. A
  * conflict: the remembered refusal, else the pair's knowledge that a merge of the branch into main would conflict (main
  * moved before the review started: `behind.conflict`; after: `behind.main.conflicts`).
  */
 export function mergeBlockOf(k: MergeKnowledge): MergeBlock | null {
+  if (k.start) return { kind: "earlier", from: k.start.from };
   if (k.snapshot) return { kind: "uncommitted" };
   if (k.remembered?.files.length) return { kind: "conflict", ...k.remembered };
   if (k.behind?.conflict?.files.length) return { kind: "conflict", ...k.behind.conflict };

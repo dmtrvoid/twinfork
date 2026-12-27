@@ -64,7 +64,9 @@ export function trailOf(steps: TrailStep[]): Trail {
             ? `=${s.picked ? s.picked.join(",") : s.value}`
             : s.type === "keys"
               ? `=${keysText(s.keys)}`
-              : "";
+              : s.type === "request"
+                ? `=${describeStep(s)}`
+                : "";
         return `${s.type}:${t ? anchorKey(t) : ""}${value}`;
       })
       .join("|"),

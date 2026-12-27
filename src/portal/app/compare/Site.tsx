@@ -20,7 +20,9 @@ export function Site() {
         data-restarting={restarting || undefined}
         className={cn(
           "relative flex min-h-0 flex-1 flex-col",
-          restarting && "pointer-events-none opacity-55 grayscale-50",
+          restarting && "pointer-events-none",
+          // Down for a change's way: the page kept in the windows is dimmed by itself (KeptPage.tsx), the line says why.
+          restarting && !state.preparing?.back && "opacity-55 grayscale-50",
         )}
       >
         <Stage />

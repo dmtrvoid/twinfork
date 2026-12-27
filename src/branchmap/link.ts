@@ -18,7 +18,6 @@ import { ownerOf, servedFile, under } from "../text/folders.js";
 import { escapeRe, wholeWordRe } from "../text/regex.js";
 import type { Side } from "../types.js";
 import type { DiffFile } from "./diff.js";
-import { editShape } from "./edit-shape.js";
 import {
   COMPARED_AFTER,
   COMPARED_BEFORE,
@@ -53,7 +52,7 @@ export interface LinkInput {
   /** The branch version; deleted files are placed by the base version when it is given. */
   branch: LinkVersion;
   base?: LinkVersion;
-  /** Service name → folder (config `cwd`); `web` — the services that serve pages. */
+  /** Service name → folder (`pagesFolder`); `web` — the services that serve pages. */
   services: Record<string, string>;
   web: string[];
   /** Visited page (`pageKey`: the address in the app that showed it) → files its documents loaded (both versions). */
@@ -80,6 +79,8 @@ export interface LinkInput {
   components?: NamedOnPages;
   /** The elements of each file the documents drew (`MapFile.elements`), the same way. */
   elements?: NamedOnPages;
+  /** The components of a changed file that ran on none of the pages (`pageKey`): `MapFile.absent`. Missing — not known. */
+  absentFrom?(path: string, pages: readonly string[]): string[];
   /** Every entry of the review (element, page, diverged, API, schema). */
   entries: Entry[];
   /**
@@ -209,28 +210,44 @@ function reachedBy(path: string, graph: ImportGraph): Record<string, number> {
   return out;
 }
 
-/** Templates are «/a/:id»; a layout is «/prefix/*»; prefix «» or «/» is everywhere. `from` — the files it starts at. */
+/** The lines of `file` a route is written in: its own there, and those of the handlers it names. */
+const linesIn = (r: RouteDef, file: string): Array<[number, number]> => [
+  ...(r.definedIn === file ? [r.lines] : []),
+  ...(r.handlers ?? []).filter((h) => h.file === file).map((h) => h.lines),
+];
+
+/**
+ * Templates are «/a/:id»; a layout is «/prefix/*»; prefix «» or «/» is everywhere. A page's other addresses (`also`) stand after
+ * every page's own. `from` — the files it starts at.
+ */
 function placesOf(
   path: string,
   start: DiffFile,
   v: LinkVersion,
   from: readonly string[] = [path],
-): { routes: string[]; everywhere: boolean; linked: boolean } {
+): { routes: string[]; everywhere: boolean; linked: boolean; around: boolean } {
   const rendered = new Map<string, RouteDef[]>();
   const defined = new Map<string, RouteDef[]>();
   for (const r of v.routes) {
     if (r.api) continue;
     for (const f of [...r.files, ...(r.views ?? []).map((x) => x.file)])
       rendered.set(f, [...(rendered.get(f) ?? []), r]);
-    defined.set(r.definedIn, [...(defined.get(r.definedIn) ?? []), r]);
+    for (const f of new Set([r.definedIn, ...(r.handlers ?? []).map((h) => h.file)]))
+      defined.set(f, [...(defined.get(f) ?? []), r]);
   }
   const routes = new Set<string>();
+  const also = new Set<string>();
   let everywhere = false;
+  /** A layout on the way: any page it is around shows the file. */
+  let around = false;
   const asPlace = (r: RouteDef) => {
     if (r.layout) {
       if (r.template === "" || r.template === "/") everywhere = true;
       else routes.add(`${r.template}/*`);
-    } else routes.add(r.template);
+    } else {
+      routes.add(r.template);
+      for (const t of r.also ?? []) also.add(t);
+    }
   };
   const seen = new Set<string>(from.includes(path) ? [] : [path]);
   const queue = [...from];
@@ -240,7 +257,10 @@ function placesOf(
     seen.add(f);
     const own = rendered.get(f);
     if (own) {
-      for (const r of own) asPlace(r);
+      for (const r of own) {
+        asPlace(r);
+        around ||= !!r.around?.includes(f);
+      }
       continue;
     }
     const defs = defined.get(f);
@@ -248,7 +268,7 @@ function placesOf(
       if (f === path) {
         // A changed route file: the routes whose definitions the change touched.
         const touched = defs.filter((r) =>
-          start.hunks.some((h) => hunkOverlaps(h, r.lines[0], r.lines[1])),
+          linesIn(r, f).some(([from, to]) => start.hunks.some((h) => hunkOverlaps(h, from, to))),
         );
         // The innermost ones: the layout around a touched route is not touched itself.
         const inner = touched.filter(
@@ -268,7 +288,12 @@ function placesOf(
     }
     queue.push(...up);
   }
-  return { routes: [...routes].sort(), everywhere, linked: everywhere || routes.size > 0 };
+  return {
+    routes: [...new Set([...[...routes].sort(), ...[...also].sort()])],
+    everywhere,
+    linked: everywhere || routes.size > 0,
+    around,
+  };
 }
 
 /** The keeper sees no screen: a template's address comes from the pages visited alone. */
@@ -431,8 +456,8 @@ export function linkFiles(input: LinkInput): BranchMap {
       v.graph.nodes.has(d.path) ||
       v.graph.importers(d.path).length ||
       webDirs.some((w) => w !== "." && under(d.path, w)) ||
-      // A view template a server's route renders is its page's code.
-      v.routes.some((r) => r.views?.some((x) => x.file === d.path))
+      // A view template a server's route renders is its page's code, and so is a page the graph does not read (`+page.svelte`).
+      v.routes.some((r) => r.files.includes(d.path) || r.views?.some((x) => x.file === d.path))
     ) {
       layer = "web";
     } else if (backendServices.some(([, dir]) => under(d.path, dir))) layer = "backend";
@@ -558,7 +583,9 @@ export function linkFiles(input: LinkInput): BranchMap {
    * (`RouteDef.server`). A document of that route on screen shows them: it is no module that «draws nothing».
    */
   const servesPage = new Set(
-    input.branch.routes.filter((r) => r.server).flatMap((r) => [...r.files, r.definedIn]),
+    input.branch.routes
+      .filter((r) => r.server)
+      .flatMap((r) => [...r.files, r.definedIn, ...(r.handlers ?? []).map((h) => h.file)]),
   );
   // Every page template of the site; a catch-all has no page of its own to open.
   const isPage = (t: string) => t !== "*" && t !== "/*";
@@ -574,16 +601,22 @@ export function linkFiles(input: LinkInput): BranchMap {
     f.at = placed(groupOf(f, visited, input.branch.routes), input.placeOf?.(f.path));
     if (f.layer === "web") Object.assign(f, drewOf(f, visited));
   }
-  const out = files.map(({ plus, minus, app: _a, ...f }) => {
-    const edit = editShape({ plus, minus });
-    return edit ? { ...f, edit } : f;
-  });
+  const out = files.map(({ plus: _p, minus: _m, app: _a, ...f }) => f);
+  /** A source of the app by the import graph; a built file of the worktree (`dist/`) is none. */
+  const isAppSource = (path: string) =>
+    [input.branch, input.base].some(
+      (v) => v && (v.graph.nodes.has(path) || v.graph.importers(path).length > 0),
+    );
+  // A production build without source maps names no source: what its page did not load is not known.
+  const isReported = (key: string) => [...(input.loaded.get(key) ?? [])].some(isAppSource);
+  const visitedKeys = visits.map((v) => v.key).sort();
+  const shown = visitedKeys.filter((k) => !isReported(k));
   return {
     files: out,
     // Each app's page (`pageKey`) — what play's document said of «/» is not web's (the login hint).
-    reported: [...input.loaded.keys()].sort(),
-    // Visited too, with nothing new loaded: a page of the config's `routes` opened inside the app is viewed.
-    ...(shownKeys.length ? { shown: shownKeys } : {}),
+    reported: visitedKeys.filter(isReported),
+    // Visited too: a page of the config's `routes` opened inside the app, or by a build that names no source, is viewed.
+    ...(shown.length ? { shown } : {}),
     apps: Object.fromEntries(input.web.map((n) => [n, input.services[n] ?? "."])),
   };
 
@@ -606,8 +639,11 @@ export function linkFiles(input: LinkInput): BranchMap {
     return drew.every((k) => input.passing?.get(k.key)?.has(f.path)) ? "passing" : true;
   }
 
-  /** The components and the elements of `f` drawn on the pages that show it (`MapFile.drew`, `elements`). */
-  function drewOf(f: WorkFile, visitedPages: string[]): Pick<MapFile, "drew" | "elements"> {
+  /** The components and the elements of `f` drawn on the pages that show it (`MapFile.drew`, `elements`), and those not there. */
+  function drewOf(
+    f: WorkFile,
+    visitedPages: string[],
+  ): Pick<MapFile, "drew" | "elements" | "absent"> {
     const on =
       f.at.group === "behind-action"
         ? f.at.on
@@ -629,7 +665,12 @@ export function linkFiles(input: LinkInput): BranchMap {
       add(drew, input.components?.get(key)?.get(f.path) ?? [["", how]]);
       add(elements, input.elements?.get(key)?.get(f.path) ?? []);
     }
-    return { drew, ...(Object.keys(elements).length ? { elements } : {}) };
+    const absent = input.absentFrom?.(f.path, keys) ?? [];
+    return {
+      drew,
+      ...(absent.length ? { absent } : {}),
+      ...(Object.keys(elements).length ? { elements } : {}),
+    };
   }
 
   function groupOf(
@@ -818,8 +859,12 @@ export function linkFiles(input: LinkInput): BranchMap {
     // The file that names the routes is no module its pages use: its edit is in the routes it touches.
     if (input.branch.routes.some((r) => r.definedIn === f.path && !r.files.includes(f.path)))
       return null;
-    const all = f.everywhere ? [] : f.routes.filter(isPage);
-    if (all.length < 2) return null;
+    // Another address of the page the file is (`RouteDef.also`) is no page more.
+    const again = new Set(
+      input.branch.routes.flatMap((r) => (r.files.includes(f.path) ? (r.also ?? []) : [])),
+    );
+    const all = f.everywhere ? [] : f.routes.filter((t) => isPage(t) && !again.has(t));
+    if (all.length < 2 || placesOf(f.path, f, input.branch).around) return null;
     // The pages that use what changed: those another export of the module is for have nothing of it to show. A file that is
     // a page itself shows it there, whoever else takes it.
     const isOwnPage = input.branch.routes.some((r) => r.files.includes(f.path));
@@ -906,7 +951,14 @@ export function linkFiles(input: LinkInput): BranchMap {
       const by: SeenBy = { kind: "view", route: r.template, call: v.call, name: v.name };
       return place(uniq(views.map((x) => x.r.template)), false, by);
     }
-    const defs = routes.filter((r) => r.definedIn === f.path);
+    const written = routes.filter((r) => linesIn(r, f.path).length);
+    const spans = written.flatMap((r) => linesIn(r, f.path).map((lines) => ({ lines })));
+    const overlaps = (lines: [number, number]) =>
+      f.hunks.some((h) => hunkOverlaps(h, lines[0], lines[1]));
+    // A file of handlers alone, changed beside them: a module those routes use, as any other.
+    const own = written.some((r) => r.definedIn === f.path);
+    const inThem = spans.some((s) => overlaps(s.lines)) && inHandlers(f, spans);
+    const defs = own || inThem ? written : [];
     // After the recheck: the file's other endpoints — a POST, a GET of JSON — no page opens by address.
     const others = defs.length
       ? (input.endpointsOf?.(f.path) ?? []).filter(
@@ -915,9 +967,7 @@ export function linkFiles(input: LinkInput): BranchMap {
       : [];
     if (defs.length && sharedOnly) return null;
     if (defs.length) {
-      const overlaps = (lines: [number, number]) =>
-        f.hunks.some((h) => hunkOverlaps(h, lines[0], lines[1]));
-      const touched = defs.filter((r) => overlaps(r.lines));
+      const touched = defs.filter((r) => linesIn(r, f.path).some(overlaps));
       const asked = uniq(others.filter((e) => overlaps(e.lines)).map((e) => e.endpoint));
       // Each such route heard in both versions, on whatever page (on the commit under review, if changed again).
       const anew = new Set(fresh.map((v) => v.key));
@@ -926,7 +976,7 @@ export function linkFiles(input: LinkInput): BranchMap {
       );
       const heardIn = (e: string) =>
         SIDES.every((side) => heard.some(([, by]) => (by[side] ?? []).some((r) => hits(e, r))));
-      if (!inHandlers(f, [...defs, ...others])) {
+      if (!inHandlers(f, [...spans, ...others])) {
         // After the recheck, live: code outside the handlers changed too — any route of the file may run it.         // routes whose handlers changed are named; seen only when every route of the file was exercised in both versions.
         const pagesAll = uniq(defs.map((r) => r.template));
         const othersAll = uniq(others.map((e) => e.endpoint));

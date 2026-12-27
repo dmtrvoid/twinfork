@@ -3,7 +3,7 @@
 // draws — so two edits of one file have each their own pages. A style goes by who wears its class, a server's answer by who
 // asks for it. What the code does not tell is said (`untold`), never guessed. The keeper's side only (it parses).
 
-import { escapeRe } from "../text/regex.js";
+import { escapeRe, writtenRe } from "../text/regex.js";
 import type { BranchEdit, EditedFile } from "./edits.js";
 import type { MapEdit } from "./edits-seen.js";
 import { type Module, moduleOf, throughOf } from "./export-uses.js";
@@ -37,6 +37,8 @@ export type PlaceSource = "files" | "router" | "server";
 export interface PlaceOfCode {
   /** «/projects/:id». */
   template: string;
+  /** Other addresses of the same page (`RouteDef.also`). */
+  also?: string[];
   /** The web app it is of; absent — the caller did not say which files are whose. */
   app?: string;
   source: PlaceSource;
@@ -47,7 +49,7 @@ export interface PlaceOfCode {
 /**
  * Why a place is not told. `no-routes` — the app names no address this reads; `computed` — a route draws it, its address is
  * made as the app runs; `server` — the server's work, and no page this reads asks for it; `database`; `unworn` — a style no
- * element was found to take; `unused` — code nothing leads to; `unread` — pages in a language this does not read (Vue, Svelte);
+ * element was found to take; `unused` — code nothing leads to; `unread` — components in a language this does not read (Vue, Svelte);
  * `setup` — no code of the app: its packages, its settings.
  */
 export type Untold =
@@ -104,6 +106,8 @@ class Walk {
   readonly untold = new Set<Untold>();
   /** Addresses of the server what runs answers at. */
   readonly answers = new Set<string>();
+  /** The web apps whose code the walk came through. */
+  readonly apps = new Set<string>();
   private readonly seen = new Set<string>();
   private steps = 0;
 
@@ -120,6 +124,8 @@ class Walk {
     const key = `${file}␟${ran ? `${ran.locals.join()}␟${ran.exports.join()}` : "*"}␟${screen?.name ?? (screen ? "?" : "")}`;
     if (this.seen.has(key) || ++this.steps > STEPS_MAX) return;
     this.seen.add(key);
+    const app = this.index.appOf(file);
+    if (app !== null) this.apps.add(app);
     const drawn = this.drawn(step);
     if (ran && !ran.exports.length) return;
     const users = this.index.users(file);
@@ -132,11 +138,12 @@ class Walk {
       // A server's entry stands above no page: which of its routes run this is not known.
       if (this.index.serves(file)) this.untold.add("server");
       // The app's entry stands above its pages. What leads to none of them — a story, a test, code nobody takes — is run by none.
-      else if (this.index.leadsToRoutes(file) || (!first && !this.index.hasRoutes))
-        this.top(screen);
-      // It starts something of its own, with other modules in it, and no page of an app is read: the app's start, its routes
-      // written in a way this does not read. Beside an app that is read it is a script (a seed, a sign-in of the tests).
-      else if (!this.index.readsPages && this.index.starts(file)) this.untold.add("no-routes");
+      else if (this.index.leadsToRoutes(file)) this.top(screen);
+      // It takes our file in an app that names no address: whatever it stands above is not told.
+      else if (!first && !this.index.hasRoutes(app)) this.untold.add("no-routes");
+      // It starts something of its own, with other modules in it, and no page of its app is read: the app's start, its routes
+      // written in a way this does not read. In an app that is read it is a script (a seed, a sign-in of the tests).
+      else if (!this.index.readsPages(app) && this.index.starts(file)) this.untold.add("no-routes");
       else if (first) this.untold.add("unused");
       return;
     }
@@ -248,6 +255,7 @@ class Walk {
     const inside = had && !had.screen ? null : screen;
     this.places.set(key, {
       template: r.template,
+      ...(r.also ? { also: r.also } : {}),
       ...(app ? { app } : {}),
       source,
       ...(inside ? { screen: inside } : {}),
@@ -258,6 +266,9 @@ class Walk {
     this.above = { screen: this.above && !this.above.screen ? null : screen };
   }
 }
+
+/** An element, a component given to the route (`component: Posts`), another file's page given out as its own. */
+const DRAWS = /<[A-Za-z>]|\bcomponent\s*[:,}]|\bexport\s*\{[^}]*\bdefault\b/;
 
 /** What the walk asks of a version over and over, read once. */
 class Index {
@@ -275,6 +286,9 @@ class Index {
   private readonly sources: readonly string[];
   readonly unread: ReadonlySet<RouteDef>;
   private readonly defining: Set<string>;
+  /** The apps with a page read; of them, the ones with a page that is not their server's own. null — a route of no app. */
+  private readonly routedApps = new Set<string | null>();
+  private readonly readApps = new Set<string | null>();
 
   private readonly v: PlacesVersion;
 
@@ -288,19 +302,31 @@ class Index {
       if (r.server || r.api) push(this.servers, r.definedIn, r);
       else if (r.element) push(this.routed, r.definedIn, r);
     }
+    const gathering = new Set(v.routes.flatMap((r) => r.gatheredBy ?? []));
     for (const n of v.graph.nodes.values())
-      for (const edge of n.imports) push(this.uses, edge.to, { by: n.path, edge });
+      for (const edge of n.imports)
+        if (!gathering.has(n.path) || !this.byFile.has(edge.to))
+          push(this.uses, edge.to, { by: n.path, edge });
     this.defining = new Set(v.routes.map((r) => r.definedIn));
+    for (const r of v.routes) {
+      if (r.api || r.layout) continue;
+      const app = this.appOf(r.definedIn);
+      this.routedApps.add(app);
+      if (!r.server) this.readApps.add(app);
+    }
     this.sources = [...v.graph.nodes.keys()].filter((f) => isSource(f) && !this.servers.has(f));
   }
 
-  get hasRoutes(): boolean {
-    return this.v.routes.some((r) => !r.api && !r.layout);
+  appOf = (file: string): string | null => this.v.appOf?.(file) ?? null;
+
+  /** A page of this app is read. */
+  hasRoutes(app: string | null): boolean {
+    return among(this.routedApps, app);
   }
 
-  /** A page of an app is read, a server's own pages aside: they say nothing of how the app beside them writes its routes. */
-  get readsPages(): boolean {
-    return this.v.routes.some((r) => !r.api && !r.layout && !r.server);
+  /** The same, a server's own pages aside: they say nothing of how the app beside them writes its routes. */
+  readsPages(app: string | null): boolean {
+    return among(this.readApps, app);
   }
 
   drawing = (file: string): readonly RouteDef[] => this.byFile.get(file) ?? [];
@@ -327,11 +353,14 @@ class Index {
     return own.filter((r) => r.element && re.test(text.slice(...r.element)));
   }
 
-  /** A page of files that only sends elsewhere (Next's `redirect(…)`, nothing drawn): nobody stands on it. */
+  /**
+   * A page of files that only sends elsewhere (Next's `redirect(…)`, nothing drawn): nobody stands on it. One that lets in or
+   * sends away, its component written in another file, is a page.
+   */
   redirects(r: RouteDef): boolean {
     if (r.draws || r.server) return false;
     const text = this.v.read(r.definedIn) ?? "";
-    return /\b(?:permanentR|r)edirect\(/.test(text) && !/<[A-Za-z>]/.test(text);
+    return /\b(?:permanentR|r)edirect\(/.test(text) && !DRAWS.test(text);
   }
 
   /** A file's text with the elements of its routes blanked, offsets and lines kept: a name there is that route's alone. */
@@ -422,6 +451,13 @@ class Index {
   }
 }
 
+/**
+ * Whether the app is one of these. A route of no app (a router in a shared package) may be any app's, and code of no app may be
+ * run by any.
+ */
+const among = (apps: ReadonlySet<string | null>, app: string | null): boolean =>
+  app === null ? apps.size > 0 : apps.has(app) || apps.has(null);
+
 const indexes = new WeakMap<PlacesVersion, Index>();
 const indexOf = (v: PlacesVersion): Index => {
   const had = indexes.get(v) ?? new Index(v);
@@ -446,13 +482,6 @@ function push<T>(map: Map<string, T[]>, key: string, value: T): void {
 
 const wordsRe = (names: readonly string[], after = ""): RegExp =>
   new RegExp(`(?<![\\w$.])(?:${names.map(escapeRe).join("|")})${after}(?![\\w$])`);
-
-/** A class as code writes it: whole, or its start before a value (`card--${tone}` writes `card--on`). */
-function classRe(name: string): RegExp {
-  const stem = /^(.*[-_])[^-_]+$/.exec(name)?.[1];
-  const made = stem ? `|(?<![\\w-])${escapeRe(stem)}(?:\\$\\{|["'\`]\\s*\\+)` : "";
-  return new RegExp(`(?<![\\w-])${escapeRe(name)}(?![\\w-])${made}`);
-}
 
 /** A file only moved has no line of its own in the diff: what the branch changed is where the whole of it is taken from. */
 const isMoved = (p: Parts[number], files: readonly EditedFile[]): boolean =>
@@ -553,8 +582,8 @@ function walkOf(
     if (code.isSchema(path)) walk.untold.add("database");
     else if (STYLE_FILE.test(path)) styled(walk, index, at, code.selectors(own));
     else if (v.graph.nodes.has(at)) written(walk, index, v, at, lines);
-    else if (v.routes.some((r) => r.views?.some((x) => x.file === at)))
-      for (const r of index.drawing(at)) walk.at(r, null);
+    // A page's own file the graph does not read: a server's template, a `+page.svelte`.
+    else if (index.drawing(at).length) for (const r of index.drawing(at)) walk.at(r, null);
     else if (v.server?.graph.nodes.has(at)) onServer(walk, v, v.server, at, lines);
     else if (index.users(at).length) walk.from({ file: at, ran: null, screen: null }, false);
     else walk.untold.add(MARKUP_FILE.test(path) ? "unread" : "setup");
@@ -570,8 +599,11 @@ function walkOf(
   if (v.foreign)
     for (const u of ["unused", "unworn"] as const)
       if (walk.untold.delete(u)) walk.untold.add("unread");
-  // An app that names no address of its own: whatever stands above its pages is all that is known.
-  if (!index.hasRoutes && (walk.above || walk.untold.has("unused"))) {
+  // An app that names no address of its own: whatever stands above its pages is all that is known. «Nothing calls it» needs the
+  // pages of every app the walk came through; what stands above the pages of one app that is read stays so.
+  const apps = walk.apps.size ? [...walk.apps] : [null];
+  const blind = (app: string | null) => !index.hasRoutes(app);
+  if (walk.above ? apps.every(blind) : walk.untold.has("unused") && apps.some(blind)) {
     walk.above = null;
     walk.untold.delete("unused");
     walk.untold.add("no-routes");
@@ -587,7 +619,8 @@ function written(
   file: string,
   lines: Array<[number, number]>,
 ): void {
-  const inside = ([a, b]: [number, number], r: RouteDef) => a >= r.lines[0] && b <= r.lines[1];
+  const inside = ([a, b]: [number, number], r: Pick<RouteDef, "lines">) =>
+    a >= r.lines[0] && b <= r.lines[1];
   const defined = v.routes.filter((r) => r.definedIn === file && (r.draws || r.server || r.api));
   const left = lines.filter((l) => {
     // A changed route: the innermost one, the layout around it is not touched.
@@ -612,6 +645,16 @@ function written(
     return;
   }
   const ran = throughOf(index.module(file), { lines: left });
+  // `module.exports = { home(req, res) {…} }`: the module's names tell no part of the object, the routes that name the method do.
+  if (!ran) {
+    const answering = left.map((l) =>
+      v.routes.filter((r) => r.handlers?.some((h) => h.file === file && inside(l, h))),
+    );
+    if (answering.every((routes) => routes.length)) {
+      for (const r of answering.flat()) walk.at(r, null);
+      return;
+    }
+  }
   // The server's own file: the routes that use what changed beside them.
   if (index.serving(file).length) {
     const names = ran?.locals.length ? wordsRe(ran.locals) : null;
@@ -646,7 +689,7 @@ function styled(walk: Walk, index: Index, file: string, selectors: readonly stri
       continue;
     }
     // «.card .title» is the look of the title: the last class is the element's own.
-    const re = classRe(classes.at(-1) as string);
+    const re = writtenRe(classes.at(-1) as string);
     const wearing = index.saying(re);
     for (const f of wearing) walk.through(f, re, null);
     const views = index.viewsSaying(re);

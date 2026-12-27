@@ -1,10 +1,12 @@
 // The list of a review made of the branch's edits: its rows are the edits, and the differences the screen finds stand inside
-// them. What the page on screen shows comes first, the rest after it in the order the person goes (walk.ts); an edit keeps its
-// number wherever it stands. Pure: the
+// them. What the page on screen shows comes first, the rest after it in the order the person goes (walk.ts), then what stands in
+// the blocks under the cards — «Nothing differs», «Cannot be shown» (review/pile-rule.ts); an edit keeps its number wherever it
+// stands. Pure: the
 // session numbers the page by it, the panel draws it, J / K walk it.
 
 import { headlineOn } from "../data/head.js";
 import { countsItem, isDifference, placeOf, type Roots, rootsOf } from "../review/counting.js";
+import { pileOf } from "../review/pile-rule.js";
 import { isEdit } from "../review/subject.js";
 import type { EditSubject, ReviewItem } from "../review/types.js";
 import { type Alone, NOT_ALONE } from "./alone.js";
@@ -159,7 +161,7 @@ export function briefOf(
 
 /**
  * The rows of the edits: those the page on screen shows (the sure ones first), then the rest in the order the person goes —
- * what the page was opened for, what is ahead, what was passed (walk.ts).
+ * what the page was opened for, what is ahead, what was passed (walk.ts) —, the rows of the blocks last, block by block.
  */
 export function editRows(
   entries: readonly Entry[],
@@ -193,11 +195,24 @@ export function editRows(
       [...rows.filter((r) => r.here === "sure"), ...rows.filter((r) => r.here === "maybe")],
       walk,
     ),
-    next: inWalkOrder(
-      rows.filter((r) => !r.here),
-      walk,
+    next: blocksLast(
+      inWalkOrder(
+        rows.filter((r) => !r.here),
+        walk,
+      ),
+      index.edits,
     ),
   };
+}
+
+/** The cards first, then the rows of «Nothing differs», then of «Cannot be shown»: each in the order it had. */
+function blocksLast(rows: readonly EditRow[], edits: readonly ReviewItem[]): EditRow[] {
+  const piles = new Map(edits.map((i) => [i.id, pileOf(i)?.pile]));
+  const at = ({ uid }: EditRow) => {
+    const pile = piles.get(uid);
+    return pile === "read" ? 2 : pile === "same" ? 1 : 0;
+  };
+  return [...rows].sort((a, b) => at(a) - at(b));
 }
 
 /** What runs comes before what runs nowhere; else the order of the branch's files. */

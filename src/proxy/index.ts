@@ -15,6 +15,7 @@ import {
   type ServerResponse,
 } from "node:http";
 import type { Socket } from "node:net";
+import { dirname, join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { createProxyServer } from "http-proxy-3";
 import type { AskAgain, Reanswer } from "../backend/types.js";
@@ -23,9 +24,11 @@ import {
   AGENT_CONFIG_ATTRIBUTE,
   AGENT_LOGIN_PATH,
   AGENT_SCRIPT_PATH,
+  AGENT_SERVED_PATH,
   AGENT_SOURCE_PATH,
   LOOK_HEADER,
   markLook,
+  UNSERVED,
   unmarkLook,
   VAULT_PATH,
 } from "../compare/protocol.js";
@@ -39,15 +42,16 @@ import { listenLoopback } from "../ports.js";
 import { isOwnHost } from "../refusal.js";
 import { LOOPBACK } from "../text/loopback.js";
 import {
-  CONNECT_ATTEMPT_MS,
+  LOOPBACK_ATTEMPT_MS,
   MAX_JSON_COPY,
   REPEAT_TIMEOUT_MS,
   STREAM_AFTER_MS,
 } from "../text/rules.js";
+import { SHEETS_FENCE_PATH, SHEETS_HELD_PATH } from "../text/sheets-fence.js";
 import { ERROR_ANSWER, emptied, multiplied } from "./answers.js";
 import { prefixSetCookie, unprefixCookies } from "./cookies.js";
 import { blocksAgentScript, metaPolicies, scriptNonce } from "./csp.js";
-import { AgentInjection, injectIntoHtml } from "./inject.js";
+import { AgentInjection, aheadOfScripts, injectIntoHtml } from "./inject.js";
 import { type Copied, canDecode, copyJson, copyText, decodersFor, NO_SHAPE } from "./json-copy.js";
 import { type MarkedLines, withMarks } from "./marks.js";
 import { ServerSources } from "./server-source.js";
@@ -349,9 +353,12 @@ function markedOn(location: string, origin: string): string {
 export async function startSideProxy(opts: SideProxyOptions): Promise<SideProxy> {
   const target = new URL(opts.target);
   const sockets = new Set<Socket>();
-  // No keep-alive: a dev server that restarts must not leave us with dead pooled sockets. Each
-  // address of `localhost` gets time to connect on a busy machine (CONNECT_ATTEMPT_MS).
-  const agent = new Agent({ keepAlive: false, autoSelectFamilyAttemptTimeout: CONNECT_ATTEMPT_MS });
+  // No keep-alive: a dev server that restarts must not leave us with dead pooled sockets. The next
+  // address of `localhost` is tried when this one refuses, never by a timer (LOOPBACK_ATTEMPT_MS).
+  const agent = new Agent({
+    keepAlive: false,
+    autoSelectFamilyAttemptTimeout: LOOPBACK_ATTEMPT_MS,
+  });
   const proxy = createProxyServer({
     target: opts.target,
     agent,
@@ -396,6 +403,30 @@ export async function startSideProxy(opts: SideProxyOptions): Promise<SideProxy>
   let lastAsked: IncomingHttpHeaders | null = null;
   /** Tells that a page request got its answer, at most once (see SideProxyOptions.onPage). */
   const pageServed = (req: IncomingMessage, at: number) => flights.get(req)?.served(at);
+  /** The scripts and styles of pages answered with our 502 and not given by the server since (`serveServed`). */
+  const unserved = new Set<string>();
+  /**
+   * Whether the version's server gives this file now: asked past the browser's requests, so it is no request of the page.
+   * Only of a file we answered 502 for; one given since (another window asked) — yes.
+   */
+  function serveServed(search: string, res: ServerResponse) {
+    const url = new URLSearchParams(search).get("url") ?? "";
+    const say = (status: number) => {
+      if (status === 204) unserved.delete(url);
+      if (!res.headersSent) res.writeHead(status, { "cache-control": "no-store" }).end();
+    };
+    if (!unserved.has(url)) return say(204);
+    const ask = request(
+      new URL(target.origin + url),
+      { agent, headers: { accept: "*/*" }, signal: AbortSignal.timeout(REPEAT_TIMEOUT_MS) },
+      (answer) => {
+        answer.resume();
+        say(204);
+      },
+    );
+    ask.on("error", () => say(503));
+    ask.end();
+  }
   /** The 502 page, noted as the page this request got. */
   const failed = (req: IncomingMessage, res: ServerResponse, e: unknown) => {
     note(
@@ -405,6 +436,13 @@ export async function startSideProxy(opts: SideProxyOptions): Promise<SideProxy>
       ["answer", res.headersSent ? "cut" : 502],
       ["error", describeError(e)],
     );
+    const dest = req.headers["sec-fetch-dest"];
+    if (!res.headersSent && (dest === "script" || dest === "style") && req.url) {
+      // The page is told, and loads itself anew once the server gives the file (src/agent/unserved.ts).
+      unserved.add(req.url);
+      if (unserved.size > MAX_SERVED) unserved.delete(unserved.values().next().value ?? "");
+      res.setHeader("server-timing", UNSERVED);
+    }
     if (!res.headersSent) {
       noteDocument(req, {
         status: 502,
@@ -523,6 +561,11 @@ export async function startSideProxy(opts: SideProxyOptions): Promise<SideProxy>
 
     let doc = 0;
     const page = new AgentInjection({
+      before: (before) => {
+        const nonce = headerNonce ?? scriptNonce(metaPolicies(before));
+        const own = nonce ? ` nonce="${nonce}"` : "";
+        return aheadOfScripts(before, `<script${own} src="${SHEETS_FENCE_PATH}"></script>`);
+      },
       snippet: (before) => {
         // The page goes out now — this moment is its document's epoch.
         // A posted page's load begins with its answer: what the server did of the form is the step's, as before a redirect.
@@ -792,7 +835,7 @@ export async function startSideProxy(opts: SideProxyOptions): Promise<SideProxy>
    * own server sends no Sec-Fetch-Site by itself, but can write one (docs/SECURITY.md says so).
    */
   function serveLogin(req: IncomingMessage, res: ServerResponse) {
-    const login = opts.agent.login;
+    const login = opts.agent.login ?? opts.agent.signIn;
     const password = opts.loginPassword?.() ?? null;
     const head = { "content-type": "application/json", "cache-control": "no-store" };
     if (!login || password === null) {
@@ -815,6 +858,22 @@ export async function startSideProxy(opts: SideProxyOptions): Promise<SideProxy>
     res
       .writeHead(403, { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" })
       .end("Twinfork: answer rules are set by the portal's scenario player, not by the page");
+  }
+
+  /**
+   * A request the page's fence held (src/text/sheets-fence.ts): refused in the shape Google refuses one. A form sent here
+   * gets no content, so the page it was sent from stays.
+   */
+  function refuseSheets(req: IncomingMessage, res: ServerResponse) {
+    req.resume();
+    if (req.headers["sec-fetch-mode"] === "navigate") {
+      res.writeHead(204, { "cache-control": "no-store" }).end();
+      return;
+    }
+    const message = "Twinfork: a review does not write to your real Google Sheets";
+    res
+      .writeHead(403, { "content-type": "application/json", "cache-control": "no-store" })
+      .end(JSON.stringify({ error: { code: 403, status: "PERMISSION_DENIED", message } }));
   }
 
   const sources = opts.root ? new ServerSources(opts.root) : null;
@@ -916,6 +975,14 @@ export async function startSideProxy(opts: SideProxyOptions): Promise<SideProxy>
       void serveAgent(res, opts.agentScript);
       return;
     }
+    if (pathname === SHEETS_FENCE_PATH && req.method === "GET") {
+      void serveAgent(res, join(dirname(opts.agentScript), "sheets-fence.js"));
+      return;
+    }
+    if (pathname === SHEETS_HELD_PATH) {
+      refuseSheets(req, res);
+      return;
+    }
     if (pathname === WORKER_SCRIPT_PATH && req.method === "GET") {
       res.writeHead(200, { "content-type": "text/javascript", "cache-control": "no-store" });
       res.end(PAGES_PAST_WORKER);
@@ -934,6 +1001,10 @@ export async function startSideProxy(opts: SideProxyOptions): Promise<SideProxy>
     }
     if (pathname === AGENT_ANSWERS_PATH) {
       refuseAnswers(req, res);
+      return;
+    }
+    if (pathname === AGENT_SERVED_PATH && req.method === "GET") {
+      serveServed(search, res);
       return;
     }
     if (pathname === AGENT_SOURCE_PATH && req.method === "GET") {

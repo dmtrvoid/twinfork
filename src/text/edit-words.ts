@@ -43,15 +43,6 @@ export const EDIT_WORDS = {
     `Opened ${named(pages)}: Twinfork cannot compare all of it — look for yourself`,
   /** The same, after «nothing differs» of an edit whose code ran there. */
   openedOn: (pages: readonly string[]): string => `Opened: ${named(pages)}.`,
-  /** The accept of an edit nothing of which was on screen; after it, on its card and in the lists. */
-  acceptUnseen: "✓ Accept without seeing",
-  acceptedUnseen: "accepted without seeing it",
-  acceptedUnseenHere: "Accepted without seeing it",
-  /** The same in a row with no room: the part that matters is not the one cut off. */
-  acceptedNotSeen: "not seen",
-  /** Accepted so, and on screen since. */
-  seenSince: "It was accepted without seeing it, and it has been on screen since",
-  acceptSeen: "✓ Accept, now seen",
   /** The accept waits while its page is on the way: it may show in a moment. */
   onTheWay: "Its page is being opened and compared — it may show in a moment",
   /** A difference that comes from this change or from another, which is not known. */

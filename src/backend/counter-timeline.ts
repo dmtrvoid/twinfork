@@ -130,6 +130,11 @@ export class CounterTimeline {
     };
   }
 
+  /** The latest sample. */
+  get last(): Sample | undefined {
+    return this.samples.at(-1);
+  }
+
   /** The first sample taken at or after `t`. */
   after(t: number): Sample | undefined {
     return this.samples.find((s) => s.at >= t);

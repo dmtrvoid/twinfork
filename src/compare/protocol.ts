@@ -9,6 +9,7 @@ import type { RoundKind } from "../round/slice.js";
 import type { TimeSaid } from "../text/moments.js";
 import type { Own } from "../text/own.js";
 import type { PanelPlace } from "../text/review-words.js";
+import type { SheetsHeld } from "../text/sheets-fence.js";
 import type { Side } from "../types.js";
 import type { Anchor, Point } from "./anchor.js";
 import type { Step } from "./steps.js";
@@ -49,6 +50,11 @@ export interface AgentConfig extends Partial<DocumentStart> {
    */
   login: { path: string; user: string } | null;
   /**
+   * A search port's word on the same test user: only its page that signs in (`SIGN_IN_FRAME`) reads it, every other page
+   * there has `login: null` and signs in nowhere.
+   */
+  signIn?: { path: string; user: string };
+  /**
    * The seed both versions of the pair draw their randomness from (config.yml `random: same`, src/agent/random.ts);
    * absent — each version its browser's own.
    */
@@ -75,8 +81,11 @@ export interface Started {
  */
 export type CursorLevel = "exact" | "approx" | "absent";
 
-/** Why a step could not be done in a version. */
-export type PerformFailure = "not-found" | "timeout" | "rejected" | "secret";
+/**
+ * Why a step could not be done in a version. `not-drawn` — the page drew nothing or stands under an error: that the element
+ * is not there says nothing of the element.
+ */
+export type PerformFailure = "not-found" | "not-drawn" | "timeout" | "rejected" | "secret";
 
 /**
  * Where a repeated step spent its time in the version repeating it. All are
@@ -108,6 +117,10 @@ export const AGENT_ANSWERS_PATH = "/__twinfork/answers";
  * the frame names the server's own chunk, which only the proxy can read. `{file, line, column}`, or `null`.
  */
 export const AGENT_SOURCE_PATH = "/__twinfork/source";
+/** Where the agent asks its proxy whether the version's server gives a file now (`?url=`) the proxy answered 502 for: 204 — it does. */
+export const AGENT_SERVED_PATH = "/__twinfork/served";
+/** The name in `Server-Timing` by which a page knows the proxy's own 502 for its script or style (src/agent/unserved.ts). */
+export const UNSERVED = "twinfork-unserved";
 /** The file of a Server Component's frame: React names the server's chunk under its own scheme (`about://React/Server/file:///…`). */
 export const SERVER_FRAME = /^(?:about|rsc):\/\/React\/[^/]+\//;
 
@@ -139,6 +152,23 @@ export const PRESS_FRAME = "twinfork-press-look";
  */
 export const VAULT_FRAME = "twinfork-vault";
 export const VAULT_PATH = "/__twinfork/vault";
+/**
+ * The unseen page of a search port that signs in with the test user, before the changes' ways are walked there and no version is on
+ * screen to be signed in as (src/places/page/way-check.ts). The one unseen page that writes: the sign-in is what it is for.
+ */
+export const SIGN_IN_FRAME = "twinfork-sign-in";
+/**
+ * The unseen page a change's way is walked in (src/places/page/way-check.ts): the agent of the page on screen, kept from
+ * everything that would outlast the page (src/agent/walk-apart.ts).
+ */
+export const WALK_FRAME = "twinfork-walk";
+
+/**
+ * What a page walked out of sight was kept from: a word to the server, a question to the person, another site. `kept` — it wrote
+ * to its copy of the browser's storage: its next document does not have it; `unsent` — it set a cookie, then asked the server,
+ * who was not sent it; `empty` — it keeps a database the browser has, and this page has none of it.
+ */
+export type Withheld = "writes" | "asks" | "leaves" | "kept" | "unsent" | "empty" | "acts" | "back";
 
 /** What a page pressed out of sight came to after its steps. */
 export interface Pressed {
@@ -156,6 +186,8 @@ export interface Pressed {
   stopped?: "writes" | "asks" | "leaves";
   /** Pieces of the branch's changed code that ran at the last step and not before it (`MarkedLines.id`, src/proxy/marks.ts). */
   ran?: string[];
+  /** Nodes of the snapshot a person sees that React has a click handler on; absent — none, or a page without React. */
+  clicked?: number[];
 }
 
 /** The window's function the marks in a module call (src/proxy/marks.ts). */
@@ -312,10 +344,11 @@ export type OverlayBy = "vite" | "webpack" | "next";
  * A page the version did not draw: blank (nothing visible — no text, no media, no control), or covered by its dev
  * server's error overlay (a build or runtime error: Vite's, webpack's or rspack's, Next's). Nothing on it is comparable:
  * an answer of `/` with 200 says the server is up, not that the page drew. `message` — the overlay's first words, or
- * the page's last uncaught error on a blank page; absent when there is none.
+ * the page's last uncaught error on a blank page; absent when there is none. `unserved` — a script or a style of the blank
+ * page Twinfork's own proxy could not get from the version's server: the review's hitch, not the project's.
  */
 export type Broken =
-  | { how: "blank"; message?: string }
+  | { how: "blank"; message?: string; unserved?: string }
   | { how: "overlay"; by: OverlayBy; message?: string }
   /** The app's own printed line of its uncaught error (em's red «Uncaught Error: …» bar): the page's last error is on it in words. */
   | { how: "error"; message: string }
@@ -587,13 +620,24 @@ export interface Blocked {
 
 /** A React component a document drew, as its facts know it (`CompFact`). */
 export interface DrawnComponent {
-  /** The file it is written in, as served: «/src/components/X.tsx». */
+  /**
+   * The file it is written in, as served: «/src/components/X.tsx»; "" — not known: it wrote no element there (it gave back what
+   * it was given, a string, nothing), its name is all there is. A reader of before drops such one, as a file no proxy served.
+   */
   file: string;
   /** Its display name; a build may cut it or give it none of the source's («_c», «Anonymous»). */
   name: string;
   /** The line of the source it begins at; absent — the served file's alone is known. */
   line?: number;
+  /** Of one with no file: a library put it there, and it may be the library's own of that name. */
+  byLibrary?: true;
 }
+
+/**
+ * Among the components drawn: every one on the page that has a name is told, by its file or by its name alone — one that is not told
+ * was not there.
+ */
+export const ALL_NAMED: DrawnComponent = { file: "", name: "" };
 
 /** An element a document drew, where its JSX is written. */
 export interface DrawnElement {
@@ -649,6 +693,8 @@ export type AgentMessage =
   | { type: "place-look"; snapshot: Snapshot; facts: FrontFacts | null; wrote?: true }
   /** A page pressed out of sight (`PRESS_FRAME`), once it rests after the steps of a `press` of the same `n`. */
   | ({ type: "pressed" } & Pressed)
+  /** A page walked out of sight (`WALK_FRAME`) was kept from this: what it shows from now on may be not what it would show. */
+  | { type: "withheld"; what: Withheld }
   /** The vault (`VAULT_FRAME`) holds the copy that came by the port of `storage-in` of the same `n`. */
   | { type: "stored"; n: number }
   /**
@@ -660,7 +706,7 @@ export type AgentMessage =
    * The React components this document drew on the
    * page since the last report there; none — on a page not reported yet: it drew no component of the app.
    * `passing` — drawn in a passing snapshot only (`PassingStates`, a hover). `elements` — the elements of the app's code a
-   * person has before them there, those not told yet; absent — none new.
+   * person has before them there, those not told yet; absent — none new. `cut` — the page is larger than is read: it drew more.
    */
   | {
       type: "drawn";
@@ -668,6 +714,7 @@ export type AgentMessage =
       components: DrawnComponent[];
       elements?: DrawnElement[];
       passing?: true;
+      cut?: true;
     }
   /** The React components behind snapshot `facts.seq` and the requests made so far. */
   | { type: "facts"; facts: FrontFacts }
@@ -735,14 +782,17 @@ export type AgentMessage =
    * its top edge (`src/agent/tint.ts`); `dark` — light text reads on it. Said when it changes.
    */
   | { type: "tint"; color: string; dark: boolean }
+  /** A request to the person's real Google Sheets did not go out (src/text/sheets-fence.ts): one message per request. */
+  | { type: "sheets-held"; what: SheetsHeld }
   /**
    * Reply to `snap`: the window drawn as a picture (src/agent/snapshot.ts) — a JPEG data address, of the window `w` × `h`
-   * the page had; null — it could not be drawn.
+   * the page had; null — it could not be drawn, `why` — the browser's words for it. One that takes long comes late, not as null.
    */
   | {
       type: "snapped";
       seq: number;
       url: string | null;
+      why?: string;
       w: number;
       h: number;
       look: PictureLook;

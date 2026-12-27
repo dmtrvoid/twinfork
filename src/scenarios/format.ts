@@ -114,6 +114,73 @@ const DATA_STEP = {
 };
 export const DataStepSchema = z.object(DATA_STEP);
 
+/** The methods a page can send: a browser refuses CONNECT and TRACE. */
+const REQUEST_METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"];
+/** Twinfork's own addresses and headers on a version's origin (src/compare/protocol.ts): no request of the app's. */
+const OWN_ADDRESS = "/__twinfork/";
+const OWN_HEADER = "x-twinfork-";
+/** The Fetch standard's forbidden request headers: a browser drops them without a word, and the step would not be what it says. */
+const BROWSER_HEADER =
+  /^(accept-charset|accept-encoding|access-control-request-.*|connection|content-length|cookie2?|date|dnt|expect|host|keep-alive|origin|proxy-.*|referer|sec-.*|set-cookie|te|trailer|transfer-encoding|upgrade|via)$/i;
+const HEADER_NAME = /^[\w!#$%&'*+.^`|~-]+$/;
+const HEADER_VALUE = /^[\t\x20-\x7e\x80-\xff]*$/;
+
+/**
+ * The address of the app a browser on a version's origin goes to by `path`; null — another one's. Read as the browser reads
+ * it: «//host», «/\host» and a slash behind a dropped tab lead to a host.
+ */
+function pathInApp(path: string): string | null {
+  const origin = "http://version";
+  if (!path.startsWith("/") || !URL.canParse(path, origin)) return null;
+  const url = new URL(path, origin);
+  return url.origin === origin ? url.pathname : null;
+}
+
+/** Why a header of a request step cannot be sent; null — it can. */
+function headerFault([name, value]: [string, string]): string | null {
+  if (!HEADER_NAME.test(name) || !HEADER_VALUE.test(value))
+    return `“${name}” is not a header a request can carry`;
+  if (name.toLowerCase().startsWith(OWN_HEADER)) return `“${name}” is Twinfork's own`;
+  if (BROWSER_HEADER.test(name))
+    return `“${name}” is set by the browser, not by a step — the request goes with the session of the person on screen`;
+  return null;
+}
+
+/** A request to the version's own server, past the page (src/agent/performer.ts sends it). */
+const RequestStepSchema = z
+  .object({
+    type: z.literal("request"),
+    method: z
+      .string()
+      .refine((m) => REQUEST_METHODS.includes(m.toUpperCase()), {
+        message: `method — one of ${REQUEST_METHODS.join(", ")}`,
+      })
+      .optional(),
+    path: z
+      .string()
+      .refine((p) => pathInApp(p) !== null, {
+        message:
+          "a path of the app itself starting with “/”, e.g. /api/projects — a request goes to its own version only, never to another address",
+      })
+      .refine((p) => !pathInApp(p)?.startsWith(OWN_ADDRESS), {
+        message: `an address of the app — ${OWN_ADDRESS} is Twinfork's own`,
+      }),
+    headers: z
+      .record(z.string(), z.string())
+      .superRefine((headers, ctx) => {
+        for (const header of Object.entries(headers)) {
+          const message = headerFault(header);
+          if (message) ctx.addIssue({ code: "custom", message });
+        }
+      })
+      .optional(),
+    body: z.unknown().optional(),
+  })
+  .refine((r) => r.body === undefined || !/^(get|head)$/i.test(r.method ?? "GET"), {
+    message: "a GET or HEAD request has no body",
+    path: ["body"],
+  });
+
 const StepSchema: z.ZodType<Step> = z.discriminatedUnion(
   "type",
   [
@@ -209,6 +276,7 @@ const StepSchema: z.ZodType<Step> = z.discriminatedUnion(
       }),
     // Rows put alike into both versions' own databases (src/db/rows.ts).
     z.object({ type: z.literal("data"), ...DATA_STEP }),
+    RequestStepSchema,
   ],
   { error: `unknown step type: use ${STEP_TYPES.join(", ")}` },
 );

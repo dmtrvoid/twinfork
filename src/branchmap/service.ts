@@ -24,11 +24,12 @@ import type {
   TestsProof,
 } from "../review/types.js";
 import { type RoundFile, touchedBy } from "../round/touched.js";
+import { pagesFolder } from "../static-site/index.js";
 import { ownerOf } from "../text/folders.js";
 import { PAGE_QUIET_MS, RESNAP_MAX_MS } from "../text/rules.js";
 import { INTENT_PATH } from "../twinfork-files.js";
 import { type Pair, SIDES, type Side } from "../types.js";
-import { type Components, componentsOf } from "./components.js";
+import { type Components, componentsOf, versionsOf } from "./components.js";
 import {
   changedFiles,
   type DiffFile,
@@ -47,16 +48,17 @@ import {
   placesOfEdit,
   withNowhere,
 } from "./edit-places.js";
-import { elementKey } from "./edit-ran.js";
+import { elementKey, notRunOn } from "./edit-ran.js";
 import { keepsSchema } from "./edit-schema.js";
+import type { NotRun } from "./edit-seen.js";
 import { editSubjects, editsOfEntries, withUids } from "./edit-subject.js";
 import { UNREAD, type Versions } from "./edit-touches.js";
 import type { BranchEdit, EditedFile } from "./edits.js";
 import { editsAt } from "./edits-at.js";
-import { pageFilesOf, seenEdits } from "./edits-seen.js";
+import { type PageFiles, pageFilesOf, seenEdits } from "./edits-seen.js";
 import { exportsTouched } from "./export-uses.js";
 import { fileSubjectOf } from "./file-subject.js";
-import { buildGraph, type ImportGraph, listSources } from "./graph.js";
+import { BESIDE_THE_APP, buildGraph, type ImportGraph, listSources } from "./graph.js";
 import { lineFactsOf } from "./line-facts.js";
 import {
   drawnBetter,
@@ -65,6 +67,7 @@ import {
   linkFiles,
   type NamedOnPages,
   pageKey,
+  showsApp,
   webAppOf,
 } from "./link.js";
 import { MARKUP_FILE } from "./markup.js";
@@ -267,7 +270,7 @@ export const FIRST_SNAPSHOT_MS = RESNAP_MAX_MS + PAGE_QUIET_MS;
 const settled = (pair: Pair) => pair.status === "ready";
 
 interface Inputs {
-  /** Service → its folder (config `cwd`). */
+  /** Service → its folder (`pagesFolder`). */
   services: Record<string, string>;
   /** The services that serve pages now, and their folders. */
   web: string[];
@@ -281,6 +284,21 @@ interface HeardInPart extends PartRead {
   sha: string;
   none?: true;
 }
+
+/** The commit a version's page named the app's components on; `cut` — the page is larger than is read, it drew more. */
+interface Told {
+  sha: string;
+  cut?: boolean;
+}
+
+/** What a version's page on the commit `sha` named with no file of the app known for it; `all` — with those, it named all it drew. */
+interface NamedAlone {
+  sha: string;
+  names: string[];
+  all?: true;
+}
+
+const toldWhole = (told: Told | undefined, sha: string) => told?.sha === sha && !told.cut;
 
 interface PairState {
   pair: Pair;
@@ -297,10 +315,18 @@ interface PairState {
    * `passing`, a hover). A map saved before it has none: what it drew was kept.
    */
   passing: Map<string, Set<string>>;
+  /** Page (`pageKey`) → the commit of each version whose document named the app's components there. */
+  told: Map<string, Partial<Record<Side, Told>>>;
+  /** Page (`pageKey`) → the components each version's document told by a name alone (`ALL_NAMED`). */
+  named: Map<string, Partial<Record<Side, NamedAlone>>>;
+  /** Whether another component a page of an app draws may have the name of a file's (`sha␟app␟path␟name`), read once. */
+  namesakes: Map<string, boolean>;
   /** Of `drawn`, which components of each file (linkFiles' `components`): page → file → component → how so far. */
   components: Map<string, Map<string, Map<string, HowDrawn>>>;
   /** The edits (uids) the person was led to by buttons on the commit `sha` (`EditSubject.led`). */
   led: { sha: string; by: Map<string, LedBy> };
+  /** The edits (uids) looked for everywhere on the commit `sha`, with no way to them found (`EditSubject.sought`). */
+  sought: { sha: string; uids: Set<string> };
   /** The elements of each file drawn there (linkFiles' `elements`), by `elementKey`, the same way. */
   elements: Map<string, Map<string, Map<string, HowDrawn>>>;
   /**
@@ -387,10 +413,14 @@ export class BranchMaps {
       loaded: new Map(),
       shown: new Set(),
       drawn: new Map(),
+      told: new Map(),
+      named: new Map(),
+      namesakes: new Map(),
       passing: new Map(),
       components: new Map(),
       elements: new Map(),
       led: { sha: "", by: new Map() },
+      sought: { sha: "", uids: new Set() },
       texts: new Map(),
       hashes: new Map(),
       parsed: new Map(),
@@ -413,10 +443,13 @@ export class BranchMaps {
         loaded?: Record<string, string[]>;
         shown?: string[];
         drawn?: Record<string, string[]>;
+        told?: Record<string, Partial<Record<Side, Told>>>;
+        named?: Record<string, Partial<Record<Side, NamedAlone>>>;
         passing?: Record<string, string[]>;
         components?: KeptOnPages;
         elements?: KeptOnPages;
         led?: { sha: string; by: Record<string, LedBy> };
+        sought?: { sha: string; uids: string[] };
         texts?: Record<string, Partial<Record<Side, string>>>;
         viewed?: Record<string, string>;
         requested?: Record<string, { base?: string[]; branch?: string[] }>;
@@ -428,11 +461,14 @@ export class BranchMaps {
       if (saved.texts) {
         s.texts = new Map(Object.entries(saved.texts));
         for (const [p, fs] of Object.entries(saved.drawn ?? {})) s.drawn.set(p, new Set(fs));
+        s.told = new Map(Object.entries(saved.told ?? {}));
+        s.named = new Map(Object.entries(saved.named ?? {}));
         for (const [p, fs] of Object.entries(saved.passing ?? {})) s.passing.set(p, new Set(fs));
         s.components = readOnPages(saved.components);
         s.elements = readOnPages(saved.elements);
       }
       if (saved.led) s.led = { sha: saved.led.sha, by: new Map(Object.entries(saved.led.by)) };
+      if (saved.sought) s.sought = { sha: saved.sought.sha, uids: new Set(saved.sought.uids) };
       for (const [p, d] of Object.entries(saved.viewed ?? {})) s.viewed.set(p, d);
       // The endpoints a page requested outlive a restart of the keeper, as the pages seen do.
       for (const [k, by] of Object.entries(saved.requested ?? {}))
@@ -488,7 +524,7 @@ export class BranchMaps {
    */
   private async inputsOf(pair: Pair): Promise<Inputs> {
     const services = Object.fromEntries(
-      Object.entries(this.deps.config().services).map(([n, svc]) => [n, svc.cwd]),
+      Object.entries(this.deps.config().services).map(([n, svc]) => [n, pagesFolder(svc)]),
     );
     const web = await this.deps.webServices(pair);
     const webDirs = web.map((n) => services[n] ?? ".");
@@ -577,7 +613,9 @@ export class BranchMaps {
    * here: another commit moves the lines. Kept per page, both versions, all along: a component
    * drawn once there is drawn on that page. Only the paths the version's proxy served count; a report none
    * of whose paths it served says nothing. `how` (`HowDrawn`) — a
-   * component is as its best drawing on the page was; a file is passing there until a kept snapshot of either version draws it. `elements` — the elements it drew, each where it is written: they say which code of a component ran. All
+   * component is as its best drawing on the page was; a file is passing there until a kept snapshot of either version draws it. `elements` — the elements it drew, each where it is written: they say which code of a component ran. `cut` —
+   * the page is larger than is read: it drew more than this. One told by its name alone (no `file`) is looked for in the files the
+   * branch changed (`fileNaming`). All
    * of it is of the file's text the page drew (`PairState.texts`).
    */
   async drawn(
@@ -588,8 +626,9 @@ export class BranchMaps {
     app?: string,
     how: HowDrawn = "kept",
     elements: readonly DrawnElement[] = [],
+    cut = false,
   ): Promise<void> {
-    const paths = [...new Set([...said, ...elements].map((c) => c.file))];
+    const paths = [...new Set([...said, ...elements].flatMap((c) => c.file || []))];
     const heard = await this.heardReport(pair, side, page, paths, app);
     if (!heard || partedNow(heard.s)) return;
     const { urls, s, web, own, key } = heard;
@@ -598,8 +637,26 @@ export class BranchMaps {
     for (const url of urls)
       for (const service of own ? [own] : web)
         at.set(`${service}␟${url}`, await this.filesOf(s, side, [service], [url]));
-    for (const f of new Set([...at.values()].flatMap((fs) => [...fs])))
-      if (this.drawnAnew(s, side, f)) changed = true;
+    const libraries = new Set(said.flatMap((c) => (c.byLibrary ? c.name : [])));
+    const byName = new Map<string, { path: string; id: string }>();
+    for (const { file, name } of said) {
+      const its =
+        file || !name || libraries.has(name) ? null : await this.fileNaming(s, side, name, own);
+      if (its) byName.set(name, its);
+    }
+    // From here on nothing is waited for: the other version may be telling of the same page.
+    const drew = [
+      ...[...at.values()].flatMap((fs) => [...fs]),
+      ...[...byName.values()].map((x) => x.path),
+    ];
+    for (const f of new Set(drew)) if (this.drawnAnew(s, side, f)) changed = true;
+    const { sha } = pair.sides[side];
+    const told = s.told.get(key)?.[side];
+    const before = told?.sha === sha ? told : null;
+    if (([...at.values()].some((fs) => fs.size) && !before) || (cut && !before?.cut)) {
+      s.told.set(key, { ...s.told.get(key), [side]: { sha, ...(cut ? { cut } : {}) } });
+      changed = true;
+    }
     const files = new Set(s.drawn.get(key) ?? []);
     const passingFiles = new Set(s.passing.get(key) ?? []);
     /** Noted as drawn there, by `name`; a kept drawing stands. */
@@ -613,35 +670,131 @@ export class BranchMaps {
       named.set(name, now);
       changed = true;
     };
+    const noteFile = (f: string) => {
+      if (!files.has(f)) {
+        files.add(f);
+        if (how !== "kept") passingFiles.add(f);
+        changed = true;
+      } else if (how === "kept" && passingFiles.delete(f)) changed = true;
+    };
+    /** Those whose own component of a file is known. */
+    const known = new Set<DrawnComponent>();
     for (const [where, found] of at) {
       const url = where.slice(where.indexOf("␟") + 1);
       const of = said.filter((c) => c.file === url);
-      const drew = elements.filter((e) => e.file === url);
+      const written = elements.filter((e) => e.file === url);
       for (const f of found) {
-        for (const e of drew) {
+        for (const e of written) {
           const start = this.parsedAt(s, side, f)?.element(e.line, e.column) ?? null;
           if (start !== null) note(s.elements, f, elementKey(side, start));
         }
-        if (!of.length) continue;
-        if (!files.has(f)) {
-          files.add(f);
-          if (how !== "kept") passingFiles.add(f);
-          changed = true;
-        } else if (how === "kept" && passingFiles.delete(f)) changed = true;
+        if (of.length) noteFile(f);
         for (const c of of) {
           const id = this.parsedAt(s, side, f)?.find(c) ?? null;
+          if (id !== null) known.add(c);
           // A bundle of many files says of none of them that it is the one: only a name of its own does.
-          if (id === null && found.size > 1) continue;
+          else if (found.size > 1) continue;
           note(s.components, f, id ?? "");
         }
       }
     }
+    for (const { path, id } of byName.values()) {
+      noteFile(path);
+      note(s.components, path, id);
+    }
+    const names = said.flatMap((c) => (c.name && !known.has(c) ? c.name : []));
+    const all = said.some((c) => !c.file && !c.name);
+    if (this.nameAlone(s, side, key, names, all)) changed = true;
     if (!changed) return;
     s.drawn.set(key, files);
     if (passingFiles.size) s.passing.set(key, passingFiles);
     else s.passing.delete(key);
     this.save(s);
     this.schedule(s);
+  }
+
+  /**
+   * The changed file whose component a page of `app` (null — of any) calls `name`, told with no file; null — none, or it may be
+   * another one: a second of that name in the version's web code, or one a package gives. The app is read only for a name that
+   * a changed file has.
+   */
+  private async fileNaming(
+    s: PairState,
+    side: Side,
+    name: string,
+    app: string | null,
+  ): Promise<{ path: string; id: string } | null> {
+    const { files } = await this.diffOf(s);
+    const { services, web, webDirs } = await this.inputsOf(s.pair);
+    const ofApp = (path: string) => showsApp(webAppOf(ownerOf(path, services), web), app);
+    const its = files.flatMap(({ path, status }) => {
+      const id =
+        status !== "deleted" && ofApp(path) && this.parsedAt(s, side, path)?.find({ name });
+      return id ? [{ path, id }] : [];
+    })[0];
+    if (!its) return null;
+    const { sha, dir } = s.pair.sides[side];
+    const holds = (path: string) => {
+      try {
+        return readFileSync(join(dir, path), "utf8").includes(name);
+      } catch {
+        return false;
+      }
+    };
+    const key = `${sha}␟${app ?? ""}␟${its.path}␟${name}`;
+    let another = s.namesakes.get(key);
+    if (another === undefined) {
+      const graph = this.version(s, side, webDirs)?.graph;
+      another =
+        !graph ||
+        [...graph.nodes.keys()].some((path) => {
+          if (BESIDE_THE_APP.test(path) || !ofApp(path) || !holds(path)) return false;
+          const read = this.parsedAt(s, side, path)?.names(name);
+          return (
+            !!read &&
+            (read.own > (path === its.path ? 1 : 0) ||
+              read.from.some((b) => !b.module.startsWith(".") && !graph.bindingOf(path, b.as)))
+          );
+        });
+      if (settled(s.pair)) s.namesakes.set(key, another);
+    }
+    return another ? null : its;
+  }
+
+  /** The names a page told with no file known, kept beside those told before on the same commit; true — something new. */
+  private nameAlone(s: PairState, side: Side, key: string, names: string[], all: boolean): boolean {
+    const { sha } = s.pair.sides[side];
+    const kept = s.named.get(key)?.[side];
+    const had = kept?.sha === sha ? kept : null;
+    const now = [...new Set([...(had?.names ?? []), ...names])].sort();
+    const whole = all || !!had?.all;
+    if (now.length === (had?.names.length ?? 0) && whole === !!had?.all) return false;
+    const next = { sha, names: now, ...(whole ? { all: true as const } : {}) };
+    s.named.set(key, { ...s.named.get(key), [side]: next });
+    return true;
+  }
+
+  /**
+   * The components of a changed file that ran on none of the pages `keys` (`MapFile.absent`): both versions told there all they drew,
+   * as they are now, and not one by the name of it.
+   */
+  private absentFrom(s: PairState, text: EditedFile | undefined, keys: readonly string[]) {
+    if (!text || !keys.length) return [];
+    const told = new Set<string>();
+    for (const key of keys)
+      for (const side of SIDES) {
+        const { sha } = s.pair.sides[side];
+        const named = s.named.get(key)?.[side];
+        if (!toldWhole(s.told.get(key)?.[side], sha) || named?.sha !== sha || !named.all) return [];
+        for (const name of named.names) told.add(name);
+      }
+    const versions = Object.values(versionsOf(text)).flatMap((v: Components | null) => v ?? []);
+    return [...new Set(versions.flatMap((v) => v.ids))].filter((id) =>
+      versions.every((v) => {
+        const name = v.ids.includes(id) ? v.calledAs(id) : undefined;
+        return name === undefined || (name !== null && !told.has(name));
+      }),
+    );
   }
 
   /**
@@ -686,6 +839,59 @@ export class BranchMaps {
       passing: sets(s.passing),
       components: maps(s.components),
       elements: maps(s.elements),
+    };
+  }
+
+  /**
+   * Whether a page told what it drew and none of an edit's code ran there (edit-ran.ts `notRunOn`). Never of a page that has not
+   * told of both versions as they are now, nor of one that cannot: it named no component of the app, or not the one of its own
+   * route (a server's, of an older React). Nor by a file it drew another text of.
+   */
+  private notRunIn(
+    s: PairState,
+    diff: readonly DiffFile[],
+    web: readonly string[],
+    files: readonly MapFile[],
+    texts: readonly EditedFile[],
+    pageFiles: PageFiles,
+  ): NotRun {
+    const now = this.drawnNow(s, diff);
+    const pages = new Map<string, Map<string, Pick<MapFile, "drew" | "elements">>>();
+    /** Asked per difference: a page of many asks the same. */
+    const asked = new Map<Pick<BranchEdit, "parts">["parts"], Map<string, boolean>>();
+    const drewOn = (key: string) => {
+      const known = pages.get(key);
+      if (known) return known;
+      const [told, drawn] = [s.drawn.get(key), now.drawn.get(key)];
+      const out = new Map(
+        files
+          .filter((f) => told && !(told.has(f.path) && !drawn?.has(f.path)))
+          .map((f) => [
+            f.path,
+            {
+              drew: Object.fromEntries<HowDrawn>(
+                drawn?.has(f.path) ? (now.components.get(key)?.get(f.path) ?? [["", "kept"]]) : [],
+              ),
+              elements: Object.fromEntries(now.elements.get(key)?.get(f.path) ?? []),
+            },
+          ]),
+      );
+      pages.set(key, out);
+      return out;
+    };
+    return (edit, page, app) => {
+      const key = pageKey(page, app && web.includes(app) ? app : null);
+      const [named, own] = [s.drawn.get(key), pageFiles(page, app)];
+      const known = asked.get(edit.parts) ?? new Map<string, boolean>();
+      asked.set(edit.parts, known);
+      const had = known.get(key);
+      if (had !== undefined) return had;
+      const tells =
+        SIDES.every((side) => toldWhole(s.told.get(key)?.[side], s.pair.sides[side].sha)) &&
+        (!own.length || own.some((f) => named?.has(f)));
+      const said = tells && notRunOn(edit.parts, drewOn(key), files, texts);
+      known.set(key, said);
+      return said;
     };
   }
 
@@ -1014,7 +1220,7 @@ export class BranchMaps {
   private mapperOf(s: PairState, side: Side, service: string, config: Config): ModuleMapper {
     const { sha, ports, dir } = s.pair.sides[side];
     const port = ports[service];
-    const webDir = config.services[service]?.cwd ?? ".";
+    const webDir = pagesFolder(config.services[service]);
     const key = [side, service, sha, port ?? "", webDir].join("␟");
     let m = s.mappers.get(key);
     if (!m) {
@@ -1041,12 +1247,17 @@ export class BranchMaps {
     const shown = s.shown.size ? { shown: [...s.shown].sort() } : {};
     // Nor without what the pages drew.
     const drawn = s.drawn.size ? { drawn: sortedSets(byPage(s.drawn)) } : {};
+    const told = s.told.size ? { told: Object.fromEntries([...s.told].sort()) } : {};
+    const namedAlone = s.named.size ? { named: Object.fromEntries([...s.named].sort()) } : {};
     // Nor without what they drew only in passing.
     const passing = s.passing.size ? { passing: sortedSets(byPage(s.passing)) } : {};
     const named = s.components.size ? { components: keptOnPages(s.components) } : {};
     const elements = s.elements.size ? { elements: keptOnPages(s.elements) } : {};
     const led = s.led.by.size
       ? { led: { sha: s.led.sha, by: Object.fromEntries([...s.led.by].sort()) } }
+      : {};
+    const sought = s.sought.uids.size
+      ? { sought: { sha: s.sought.sha, uids: [...s.sought.uids].sort() } }
       : {};
     const texts = s.texts.size ? { texts: Object.fromEntries([...s.texts].sort()) } : {};
     // Nor without a file seen through its items.
@@ -1083,7 +1294,7 @@ export class BranchMaps {
       : {};
     writeAtomic(
       file,
-      `${JSON.stringify({ loaded, ...shown, ...drawn, ...passing, ...named, ...elements, ...led, ...texts, ...viewed, ...requested, ...partly }, null, 2)}\n`,
+      `${JSON.stringify({ loaded, ...shown, ...drawn, ...told, ...namedAlone, ...passing, ...named, ...elements, ...led, ...sought, ...texts, ...viewed, ...requested, ...partly }, null, 2)}\n`,
     );
   }
 
@@ -1103,12 +1314,17 @@ export class BranchMaps {
   private version(s: PairState, side: Side, webDirs: string[]): LinkVersion | undefined {
     const { dir, sha } = s.pair.sides[side];
     if (!existsSync(dir)) return undefined;
-    const key = `${side}␟${sha}␟${webDirs.join("␟")}`;
+    // The folders of its web apps that Twinfork serves itself: every HTML file there is a page.
+    const sites = Object.values(this.deps.config().services)
+      .filter((svc) => svc.static !== undefined)
+      .map(pagesFolder)
+      .filter((folder) => webDirs.includes(folder));
+    const key = [side, sha, ...webDirs, "", ...sites].join("␟");
     let v = s.versions.get(key);
     if (!v) {
       const graph = buildGraph(dir, webDirs);
       const unread: RouteDef[] = [];
-      v = { graph, routes: findRoutes(dir, graph, webDirs, unread), unread };
+      v = { graph, routes: findRoutes(dir, graph, webDirs, unread, sites), unread };
       if (settled(s.pair)) s.versions.set(key, v);
     }
     return v;
@@ -1120,14 +1336,14 @@ export class BranchMaps {
     const key = `${base.sha}..${branch.sha}`;
     if (s.diff?.key === key && (s.diff.until === undefined || Date.now() < s.diff.until))
       return s.diff;
-    const { files, lockfiles, unshown, roots } = await readDiff(
+    const { files, lockfiles, unshown, roots, loaded } = await readDiff(
       this.deps.root,
       base.sha,
       branch.sha,
       serviceDirs(this.deps.config().services),
     );
     const ran = await versionsAt(this.deps.root, base.sha, branch.sha, files);
-    const edits = await editsAt(this.deps.root, base.sha, branch.sha, roots);
+    const edits = await editsAt(this.deps.root, base.sha, branch.sha, roots, loaded);
     const intent = await fileAt(this.deps.root, branch.sha, INTENT_PATH);
     this.scope(files, branch.dir);
     // A file whose version git could not read holds the merge as code — said in the
@@ -1166,7 +1382,7 @@ export class BranchMaps {
     graph: ImportGraph,
     endpointsUsing: (path: string) => EndpointUsing[],
     mountOf: (path: string) => string,
-    read: (path: string) => string | null,
+    fromDisk: (path: string) => string | null,
     /** The branch's own folder. */
     dir: string,
   ): NonNullable<Diff["named"]> {
@@ -1182,6 +1398,15 @@ export class BranchMaps {
     const pages = listSources(dir, ".", (name) => MARKUP_FILE.test(name)).filter(
       (p) => !/(^|\/)(?:vendor|target)\//.test(p),
     );
+    // Asked of every file for every word: read from the disk once for all the edits of the diff.
+    const texts = new Map<string, string | null>();
+    const read = (path: string): string | null => {
+      const known = texts.get(path);
+      if (known !== undefined) return known;
+      const text = fromDisk(path);
+      texts.set(path, text);
+      return text;
+    };
     const project: Project = {
       read,
       importers: (p) => graph.importers(p),
@@ -1302,6 +1527,12 @@ export class BranchMaps {
       loaded: s.loaded,
       shown: s.shown,
       ...this.drawnNow(s, diff),
+      absentFrom: (path, keys) =>
+        this.absentFrom(
+          s,
+          edits?.files.find((f) => f.path === path),
+          keys,
+        ),
       entries,
       changed,
       fresh,
@@ -1340,8 +1571,10 @@ export class BranchMaps {
         s.pair.sides.branch.dir,
       );
     const pageFiles = pageFilesOf(branch.routes, (p) => webAppOf(ownerOf(p, services), web));
+    const notRun = this.notRunIn(s, diff, web, linked.files, edits?.files ?? [], pageFiles);
     const tied =
-      named && seenEdits(there.filter(isEntry), named.edits, named.code, linked.files, pageFiles);
+      named &&
+      seenEdits(there.filter(isEntry), named.edits, named.code, linked.files, pageFiles, notRun);
     // What the walk of its code found no use of changes nothing (edit-places.ts `nowhereOf`): said where Twinfork looked.
     const where = tied && this.whereOf(s, { services, web, webDirs }, diffNow);
     const seen = tied && {
@@ -1372,7 +1605,16 @@ export class BranchMaps {
     if (read) return map;
     s.writing = true;
     try {
-      this.toReview(s, review, map, diff, named?.code, edits?.files ?? [], diffNow.refactorings);
+      this.toReview(
+        s,
+        review,
+        map,
+        diff,
+        named?.code,
+        edits?.files ?? [],
+        diffNow.refactorings,
+        notRun,
+      );
       // The map of the round's commits gave the review its files — the
       // comparison computed the round (review/checked.ts). One computed while the pair is not up is not that round's.
       if (settled(pair)) review.compared(pair.sides.base.sha, pair.sides.branch.sha);
@@ -1416,6 +1658,7 @@ export class BranchMaps {
     code: DiffCode | undefined,
     texts: readonly EditedFile[],
     refactorings: RefactoringNote[],
+    notRun: NotRun,
   ) {
     const lines = new Map(diff.map((d) => [d.path, d]));
     const current = review.get().items;
@@ -1436,7 +1679,9 @@ export class BranchMaps {
             refactorings,
             ...(tests ? { tests: (files: readonly string[]) => tests.proof(s.pair, files) } : {}),
             base: s.pair.sides.base.sha,
+            notRun,
             led: s.led.sha === s.pair.sides.branch.sha ? s.led.by : new Map(),
+            sought: s.sought.sha === s.pair.sides.branch.sha ? s.sought.uids : new Set(),
           })
         : []),
     ];
@@ -1542,6 +1787,17 @@ export class BranchMaps {
         this.save(s);
         this.schedule(s);
       },
+      sought: (uids, not = []) => {
+        const kept = s.sought.sha === sha ? s.sought.uids : new Set<string>();
+        const more = uids.filter((uid) => !kept.has(uid));
+        const less = not.filter((uid) => kept.has(uid));
+        if (!more.length && !less.length) return;
+        for (const uid of more) kept.add(uid);
+        for (const uid of less) kept.delete(uid);
+        s.sought = { sha, uids: kept };
+        this.save(s);
+        this.schedule(s);
+      },
       drewIn: async (look, app) => {
         const of = app && web.includes(app) ? [app] : web;
         const out = new Map<string, { drew: NamesDrawn; elements: NamesDrawn }>();
@@ -1568,9 +1824,19 @@ export class BranchMaps {
    */
   async unsee(pair: Pair): Promise<void> {
     const s = await this.stateOf(pair);
-    for (const seen of [s.loaded, s.shown, s.drawn, s.passing, s.components, s.elements, s.texts])
+    for (const seen of [
+      s.loaded,
+      s.shown,
+      s.drawn,
+      s.told,
+      s.named,
+      s.passing,
+      s.components,
+      s.elements,
+      s.texts,
+    ])
       seen.clear();
-    for (const seen of [s.viewed, s.oneSided, s.led.by]) seen.clear();
+    for (const seen of [s.viewed, s.oneSided, s.led.by, s.sought.uids]) seen.clear();
     for (const heard of [s.requested, s.partly]) heard.clear();
     s.parted = [];
     s.reports = { base: [], branch: [] };

@@ -6,9 +6,10 @@ import { join } from "node:path";
 import { branchFolder } from "../branch-state.js";
 import { writeAtomic } from "../fs-atomic.js";
 import { stateDir } from "../state.js";
+import type { Left } from "./commit-words.js";
 import type { DecisionCount } from "./types.js";
 
-export interface MergeNews extends Pick<DecisionCount, "accepted" | "total" | "unseen"> {
+export interface MergeNews extends Pick<DecisionCount, "accepted" | "total">, Left {
   branch: string;
   /** The main branch, by its local name. */
   main: string;

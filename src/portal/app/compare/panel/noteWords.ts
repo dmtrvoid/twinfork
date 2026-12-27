@@ -10,6 +10,7 @@ import { heldWords } from "../../../../text/catchup-words.js";
 import { requestCount } from "../../../../text/data-words.js";
 import { plural } from "../../../../text/labels.js";
 import { STATE_LINE_TAIL, TASK_ELSEWHERE } from "../../../../text/review-words.js";
+import type { SheetsHeld } from "../../../../text/sheets-fence.js";
 import {
   notAnsweringVerb,
   PAUSED_ACCEPT,
@@ -49,6 +50,26 @@ export const originsWord = (origins: string[]): string =>
 
 export const elsewhereTitle = (requests: number): string =>
   `API on another port (${requestCount(requests)}) — backend not observed`;
+
+/** The note of the fence around the person's Google Sheets: its title and what it means for what is on screen. */
+export function sheetsHeldNote(held: Record<SheetsHeld, number>): { title: string; text: string } {
+  const saves = held.table + held.form;
+  const title = [
+    saves > 0 && `${saves} ${plural(saves, "save", "saves")} to Google Sheets stopped`,
+    held.script > 0 &&
+      `${held.script} ${plural(held.script, "Apps Script call", "Apps Script calls")} stopped`,
+  ].filter(Boolean);
+  return {
+    title: title.join(" · "),
+    text: [
+      "What was stopped never reached your real table, from either version. The page may still say it saved.",
+      held.script > 0 &&
+        "An Apps Script can write even when it is asked to read, so no call goes out: data that comes from it is missing here.",
+    ]
+      .filter(Boolean)
+      .join(" "),
+  };
+}
 
 export const ELSEWHERE_HOW =
   "Proxy /api through the frontend dev server (as in the demo): in its settings, a proxy of /api to the API port (Vite — server.proxy, Next — rewrites); in the frontend, the relative address /api. Then requests go through the Twinfork proxy and everything is seen.";

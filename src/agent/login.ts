@@ -2,6 +2,10 @@
 // person would (React-controlled inputs need the native setter and an input event) and submit.
 // The password is not in the page's config: once the form is there the agent asks the proxy
 // for it (AGENT_LOGIN_PATH), which gives it to a same-origin request of the version only.
+// A sent form is judged only once its answer is in: while a request of the page has none, or the document is on its way
+// out (a form the browser sends itself), nothing is concluded, for no longer than a page may load; no answer by then —
+// "failed", and the form is not sent over the one still on its way. A sign-in page the server answered with an error
+// (5xx) has not come yet: its form gets a page's time, not LOGIN_FORM_MS.
 // Two tries per tab session; still on the login page after that — "failed", said out loud. So is a form that was sent and went
 // while the address stayed (a code to type, a link sent by e-mail, a spinner that never ends): the agent has nothing more to do there.
 // An app that draws its sign-in form over whatever page is open (no login page to go to) is
@@ -14,7 +18,9 @@
 // Once the session has stayed signed in, the login page is the person's: a logout lands there
 // and must stay there, otherwise the form would sign straight back in. That is of one run of the
 // pair (`AgentConfig.run`): a new pair of the same branch in the same tab signs in again.
+
 import { AGENT_LOGIN_PATH, type AgentConfig, type LoginState } from "../compare/protocol.js";
+import { bare, isLoginPage } from "../compare/sign-in.js";
 import {
   LOGIN_BLOCKED_MAX,
   LOGIN_BOUNCE_MS,
@@ -75,11 +81,30 @@ export interface LoginEnv {
   anew(url: string): void;
   /** To a page of the app the way its own links go: what it keeps in memory stays (`Navigation.go`). */
   go(path: string): void;
+  /**
+   * When the page's last request was answered (Date.now); 0 — it asked nothing. null — a request has no answer yet, or
+   * the document is on its way out.
+   */
+  answered(): number | null;
 }
 
-/** The real thing: Date, sessionStorage, location and the document's form. */
-export function pageEnv(go: (path: string) => void = (path) => location.assign(path)): LoginEnv {
+/** The real thing: Date, sessionStorage, location and the document's form. `answered` — of the page's requests. */
+export function pageEnv(
+  go: (path: string) => void = (path) => location.assign(path),
+  answered: () => number | null = () => 0,
+): LoginEnv {
+  // A form the browser sends itself, or a `location` set by the app: the answer is the next document.
+  let leaving = false;
+  if (typeof window !== "undefined") {
+    addEventListener("beforeunload", () => {
+      leaving = true;
+    });
+    addEventListener("pageshow", () => {
+      leaving = false;
+    });
+  }
   return {
+    answered: () => (leaving ? null : answered()),
     now: () => Date.now(),
     storage: {
       get: (k) => sessionStorage.getItem(k),
@@ -169,16 +194,6 @@ function postsItself(e: Event): boolean {
   return method === "post";
 }
 
-/** The page at `pathname` + `hash` is the sign-in page of the config. A hash router's (`/#/login`) is in the fragment, its query there too. */
-export function isLoginPage(login: { path: string }, pathname: string, hash: string): boolean {
-  const [path = "", route] = login.path.split("#");
-  if (bare(pathname) !== bare(path || "/")) return false;
-  return route === undefined || bare(hash.slice(1).split("?")[0] ?? "") === bare(route);
-}
-
-/** An address without what changes nothing in it: a slash at its end, an empty fragment (`/#/` is `/`). */
-const bare = (address: string) => address.replace(/#\/?$/, "").replace(/(.)\/$/, "$1");
-
 export class AutoLogin {
   state: LoginState = "none";
   private key: string;
@@ -213,10 +228,13 @@ export class AutoLogin {
     private env: LoginEnv = pageEnv(),
     /** `signsIn` changed. */
     private wait: (on: boolean) => void = () => {},
+    /** The sign-in this document is of, where each is one of its own: the tab may have had others, their tries are not its. */
+    afresh?: string,
   ) {
     // Of this run of the pair: a new pair of the same branch in the same tab is not handed over.
     const run = cfg.run === undefined ? "" : `.${cfg.run}`;
     this.key = `__twinfork_login_${cfg.pair}${run}_${cfg.side}`;
+    if (afresh !== undefined) this.beginOnce(afresh);
     this.resume();
     this.told = this.signsIn;
   }
@@ -232,13 +250,18 @@ export class AutoLogin {
     if (this.back !== null || this.returning !== null) return true;
     // A sign-in page that has not drawn its form yet. Signed in (`ok`), it has none to draw.
     return (
-      this.state === "none" && this.formless > 0 && this.env.now() - this.formless < LOGIN_FORM_MS
+      this.state === "none" && this.formless > 0 && this.env.now() - this.formless < this.formWait
     );
   }
 
   /** Of «failed»: the form was filled, sent and went, and the page after it is the login page still (a code to type). */
   get sent(): boolean {
     return this.state === "failed" && this.formless > 0 && this.tries > 0;
+  }
+
+  /** How long this login page gets to draw its form. A server's error page is not the login page yet. */
+  private get formWait(): number {
+    return this.cfg.status >= 500 ? PAGE_LOAD_MAX_MS : LOGIN_FORM_MS;
   }
 
   private tell() {
@@ -288,6 +311,16 @@ export class AutoLogin {
     // Said by the first snapshot (Page reads `state`): a report now would come before the hello.
     this.state = "ok";
     this.keep("ok");
+  }
+
+  /** The first document of the sign-in `name`: what the tab and the browser keep of the one before is over. */
+  private beginOnce(name: string) {
+    const { storage } = this.env;
+    if (storage.get(`${this.key}_of`) === name) return;
+    for (const of of ["", "_state", "_left", "_own", "_back", "_visited"])
+      storage.remove(`${this.key}${of}`);
+    storage.set(`${this.key}_of`, name);
+    this.env.session.set(this.key, false);
   }
 
   /** When we left the login page after a submit; a quick bounce back is not a success. Of the tab. */
@@ -449,7 +482,7 @@ export class AutoLogin {
       if (this.state === "none" && this.env.session.get(this.key)) this.set("ok");
       else if (this.back !== null) {
         // A visited page that never draws one is no login page.
-        if (this.env.now() - this.formless >= LOGIN_FORM_MS) this.set("failed");
+        if (this.env.now() - this.formless >= this.formWait) this.set("failed");
       } else if (
         (this.state === "trying" && this.env.now() - this.formless >= PAGE_LOAD_MAX_MS) ||
         (this.state === "none" && this.unanswered)
@@ -467,7 +500,7 @@ export class AutoLogin {
       this.env.session.set(this.key, false);
       return;
     }
-    if (this.env.now() - this.lastTry < LOGIN_RETRY_MS) return;
+    if (this.awaitsAnswer()) return;
     if (this.tries >= LOGIN_TRIES) {
       this.set("failed");
       return;
@@ -489,6 +522,24 @@ export class AutoLogin {
       this.blocked += 1;
       if (this.blocked < LOGIN_BLOCKED_MAX) this.tries = Math.max(0, this.tries - 1);
     });
+  }
+
+  /**
+   * The form sent from this document is not to be judged yet: its answer is still to come, or came a moment ago and the
+   * app has not acted on it. No longer than a page may load; no answer by then is a failure of its own.
+   */
+  private awaitsAnswer(): boolean {
+    if (!this.lastTry) return false;
+    const now = this.env.now();
+    const answered = this.env.answered();
+    if (now - this.lastTry >= PAGE_LOAD_MAX_MS) {
+      if (answered !== null) return false;
+      // A late answer finds the tries spent: the failure stays as it was said, until «retry».
+      this.tries = LOGIN_TRIES;
+      this.set("failed");
+      return true;
+    }
+    return answered === null || now - Math.max(this.lastTry, answered) < LOGIN_RETRY_MS;
   }
 
   /**
@@ -547,6 +598,7 @@ export class AutoLogin {
       return;
     }
     this.tries = 0;
+    this.lastTry = 0;
     this.password = null;
     this.refused = false;
     this.handedOver = false;

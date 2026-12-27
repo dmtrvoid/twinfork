@@ -1,15 +1,11 @@
 // `twinfork replay --reasons`: the agent checks its `.twinfork/reasons.json` the way the review will read it — before it
 // commits. Pure: the file's text and the diff in, what to print and what the open review should play out. The playing
 // itself is the screen's (the same engine as «▶ Show in both versions»), so «it worked for me» means «it works there».
-import type { Anchor } from "../compare/anchor.js";
-import type { CodeOf } from "../compare/change-numbers.js";
 import type { PlayItem } from "../compare/replay.js";
-import { parseAnchor } from "../scenarios/format.js";
 import { readAgentReasons } from "./agent.js";
-import { codeOf } from "./code-of.js";
 import { fragmentsOf, untold } from "./fragments.js";
 import { type Span, spanOf } from "./span.js";
-import type { ReasonScenario } from "./types.js";
+import { waysOf, withWays } from "./way.js";
 
 export interface ReasonsCheck {
   /** Lines for the terminal, before the playing. */
@@ -20,16 +16,11 @@ export interface ReasonsCheck {
   clean: boolean;
 }
 
-type Looks = NonNullable<PlayItem["looks"]>;
-
 /** Looked for by their words alone: the lines are of another state of the code than the one the review has up. */
 export const byWordsAlone = (items: readonly PlayItem[]): PlayItem[] =>
   items.map(({ looks, ...i }) =>
     looks ? { ...i, looks: looks.map(({ code: _, ...x }) => x) } : i,
   );
-
-/** How the output names the place a reason itself ends on. */
-const OWN_LOOK = "its `look`";
 
 const spanWords = (s: Span) =>
   s.is === "lines"
@@ -37,6 +28,10 @@ const spanWords = (s: Span) =>
     : s.is === "removed"
       ? `removed before ${s.start}`
       : "new file";
+
+/** What to do with a change no steps lead to, once under all of them. */
+const NO_STEPS =
+  "A change with no steps: give it its `scenario`; `cannot` only when no step can show it; a refactoring needs neither — a test that gives the same on the base version.";
 
 export function checkReasons(
   text: string | null,
@@ -67,51 +62,15 @@ export function checkReasons(
     }
   } else lines.push(`All ${pieces.length} changed pieces are in a reason.`);
   lines.push(...read.errors);
-  const items: PlayItem[] = [];
-  let missing = 0;
-  const fault = (line: string) => {
-    lines.push(line);
-    missing++;
+  const { reasons } = read.file;
+  const ways = waysOf(read.file);
+  // One that says why it cannot be shown owes no steps.
+  const faults = ways.flatMap((w, i) => (reasons[i]?.cannot ? [] : w.faults));
+  if (withWays(reasons).some((r) => !r.scenario && !r.cannot)) faults.push(NO_STEPS);
+  lines.push(...faults);
+  return {
+    lines,
+    items: ways.flatMap((w) => w.items),
+    clean: !left.length && !read.errors.length && !faults.length,
   };
-  /** An element to look for where the steps end; one its anchor cannot name is said here, not looked for. */
-  const lookAt = (of: string, name: string, look: Anchor | undefined, code: CodeOf): Looks => {
-    if (!look) return [];
-    const read = parseAnchor(look);
-    if (read.ok) return [{ name, look: read.anchor, code }];
-    fault(`${of}: \`look\` — ${read.error}`);
-    return [];
-  };
-  const play = (name: string, s: ReasonScenario, looks: Looks = []) =>
-    items.push({
-      name,
-      start: s.start,
-      steps: s.steps,
-      source: "agent",
-      beyond: true,
-      ...(looks.length ? { looks } : {}),
-    });
-  read.file.reasons.forEach((r, i) => {
-    const name = `${i + 1}. ${r.name}`;
-    const parts = (r.parts ?? []).map((p, j) => ({
-      p,
-      part: `${i + 1}.${j + 1}. ${p.name}`,
-      code: codeOf(read.file, i, j),
-    }));
-    // A part on a screen of its own is played as its own way; one on the reason's screen is looked for there, at its `look`.
-    const here = parts.flatMap(({ p, part, code }) =>
-      p.scenario ? [] : lookAt(part, part, p.look, code),
-    );
-    if (r.scenario)
-      play(name, r.scenario, [
-        ...lookAt(name, OWN_LOOK, r.scenario.look, codeOf(read.file, i)),
-        ...here,
-      ]);
-    else fault(`${name}: no steps to reach it`);
-    for (const { p, part, code } of parts) {
-      if (p.scenario) play(part, p.scenario, lookAt(part, OWN_LOOK, p.scenario.look, code));
-      else if (!p.look)
-        fault(`${part}: neither \`look\` on the reason's screen nor steps of its own`);
-    }
-  });
-  return { lines, items, clean: !left.length && !read.errors.length && !missing };
 }

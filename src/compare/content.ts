@@ -31,22 +31,39 @@ export function pageContent(s: Snapshot): string {
   return content;
 }
 
+/** Of a larger block the first ones: enough to tell whose it is, and the list is kept and sent whole. */
+const WORDS_KEPT = 60;
+
+/** What each element of the block rooted at `root` says on the page, in its order: its text, and the name it has besides. */
+export function blockWords(nodes: readonly SnapNode[], root: number): string[] {
+  const said = new Set<string>();
+  for (const n of blockAt(nodes, root)) {
+    for (const w of [n.text, n.label ?? ""]) if (w) said.add(w);
+    if (said.size >= WORDS_KEPT) break;
+  }
+  return [...said].slice(0, WORDS_KEPT);
+}
+
+/** The subtree of `root`. Preorder: the run of nodes after it whose parents are in it. */
+function blockAt(nodes: readonly SnapNode[], root: number): SnapNode[] {
+  const inside = new Set([root]);
+  const out = [nodes[root] as SnapNode];
+  for (let i = root + 1; i < nodes.length; i++) {
+    const n = nodes[i] as SnapNode;
+    if (!inside.has(n.parent)) break;
+    inside.add(i);
+    out.push(n);
+  }
+  return out;
+}
+
 /**
  * The blocks rooted at `roots` (an added item, or each block of one folded ×N), the way the version draws them: the
  * subtree of each, its parents counted from its root — the same block elsewhere on the page is the same content.
  */
 export function blockContent(nodes: readonly SnapNode[], roots: readonly number[]): string {
-  const blocks = roots.map((r) => {
-    // Preorder: a subtree is the run of nodes after its root whose parents are in it.
-    const inside = new Set([r]);
-    const out = [facts(nodes[r] as SnapNode, -1)];
-    for (let i = r + 1; i < nodes.length; i++) {
-      const n = nodes[i] as SnapNode;
-      if (!inside.has(n.parent)) break;
-      inside.add(i);
-      out.push(facts(n, n.parent - r));
-    }
-    return out;
-  });
+  const blocks = roots.map((r) =>
+    blockAt(nodes, r).map((n, k) => facts(n, k === 0 ? -1 : n.parent - r)),
+  );
   return hash(JSON.stringify(blocks));
 }

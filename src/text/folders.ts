@@ -1,4 +1,4 @@
-// Which folder of the repo a path is in. Each config service lives in a folder (`cwd`); the deepest
+// Which folder of the repo a path is in. Each config service lives in a folder (`cwd`, or the `static` one Twinfork serves); the deepest
 // one that holds a path owns it. One rule for the branch map (a changed file's service,
 // branchmap/link.ts) and the data analysis (the web app a file is code of, data/locate.ts).
 // And which repo file a dev server serves at an address (`servedFile`): one rule for the line of code an

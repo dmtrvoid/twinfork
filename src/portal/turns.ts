@@ -23,6 +23,8 @@ interface Turn {
   asked: Asked;
   /** The process of its session; null — its hook could not tell. */
   pid: number | null;
+  /** Its agent's word has moved the review in it (`show`). */
+  showed?: boolean;
 }
 
 /** A session's turn that ended on its branch. */
@@ -66,6 +68,16 @@ export class Turns {
 
   has(id: string): boolean {
     return this.going.has(id);
+  }
+
+  /** The agent said its code is done and the review went to it: once a turn. A turn nobody announced is not counted. */
+  show(id: string): void {
+    const t = this.going.get(id);
+    if (t) t.showed = true;
+  }
+
+  showed(id: string): boolean {
+    return this.going.get(id)?.showed === true;
   }
 
   /** The session itself goes on, in the process `pid` when it could tell. */

@@ -25,8 +25,7 @@ import {
 import { playsSteps, type QueueView } from "../../../../compare/replay.js";
 import { rowUid, screenRows } from "../../../../compare/rows.js";
 import { stepCauses } from "../../../../compare/step-cause.js";
-import { acceptsOf, type ByEye } from "../../../../review/by-eye.js";
-import { acceptedChanges } from "../../../../review/changes.js";
+import { type ByEye, byEyeOf } from "../../../../review/by-eye.js";
 import {
   countsEntry,
   countsItem,
@@ -91,6 +90,11 @@ export interface Mark {
   question: boolean;
   /** Where the last remark stands with the agent; shown only while the remark is the verdict. */
   agent: AgentState | null;
+  /**
+   * The agent answered the remark in words, and the next word is the person's: of a change of the branch it is theirs to decide again
+   * (the head counts it so). An answer on a difference, in a list of differences, stays with the comments.
+   */
+  answered?: true;
   /** `changed`: the round the accept was made in and what was accepted then. */
   accepted?: { round: number; was?: string };
   /**
@@ -141,7 +145,15 @@ function markOfVerdict(item: ReviewItem): Mark {
   if (isTaskWords(item, remark)) {
     return { verdict: "unseen", question: false, agent: agentStateOf(item) };
   }
-  return { verdict, question: !!remark && isQuestion(remark), agent: agentStateOf(item) };
+  const agent = agentStateOf(item);
+  // An edit, or a difference the keeper looked for the edit of: the review is made of the branch's edits.
+  const byEdits = isEdit(item.subject) || item.edits !== undefined;
+  return {
+    verdict,
+    question: !!remark && isQuestion(remark),
+    agent,
+    ...(byEdits && agent === "answered" ? { answered: true as const } : {}),
+  };
 }
 
 /**
@@ -189,12 +201,13 @@ export const hasConversation = (item: ReviewItem | undefined): boolean =>
 export type ItemFilter = "all" | "unseen" | "remarks" | "accepted" | "round";
 
 /**
- * Nobody has decided on it now: never looked at, accepted and changed since, or commented and fixed by the agent since
- * (the comment is the person's again).
+ * The next word on it is the person's: never looked at, accepted and changed since, or commented and fixed by the agent since — a
+ * change of the branch, answered in words too (`Mark.answered`).
  */
-export const isOpenMark = (mark: Mark): boolean => isOpenVerdict(mark.verdict);
+export const isOpenMark = (mark: Mark): boolean =>
+  isOpenVerdict(mark.verdict) || mark.answered === true;
 
-/** A remark the agent has not fixed, or an open objection to an Effect: what the agent is to answer. */
+/** A remark the agent has not fixed, answered or not, or an open objection to an Effect: what is talked about. */
 export const isRemarkMark = (mark: Mark): boolean => mark.verdict === "remark" || !!mark.objections;
 
 export function matchesMark(filter: ItemFilter, mark: Mark): boolean {
@@ -225,8 +238,6 @@ export interface ReviewView {
   slice?: RoundSlice | null;
   /** The comments on the whole branch, every round's (`ReviewFile.branchNotes`); absent — none. */
   branchNotes?: BranchNoteRecord[];
-  /** The keys of the changes of a branch told as reasons, and of their parts, the person accepted (`acceptedChanges`). */
-  accepted?: ReadonlySet<string>;
   /** The edits the review is made of, and which each difference comes from; null or absent — not made of edits. */
   edits?: EditIndex | null;
   /** The open objections each edit holds through its differences (`objectionsByEdit`); absent — none. */
@@ -300,7 +311,6 @@ export function viewOf(review: CompareState["review"], code?: RoundCode): Review
     toTell: withdrawalsToTell(review.review),
     conflict: review.review.conflict?.files.length ?? 0,
     branchNotes: review.review.branchNotes ?? [],
-    accepted: acceptedChanges(review.review),
     // Of a review made of edits the round brought edits: the differences and the files are inside them.
     slice: roundSlice(
       [...byId.values()].filter((i) => !edits || isItself(i, edits)),
@@ -426,10 +436,32 @@ export function listCounts(entries: Entry[], view: ReviewView | null): ListCount
   }
   return {
     all: by.open + by.remark + by.accepted,
-    unseen: by.open,
-    remarks: by.remark,
+    unseen: decideUnits(entries, view, held).length,
+    remarks: talkedOf(entries, view, held),
     accepted: by.accepted,
   };
+}
+
+/**
+ * The records «Comments» lists (`isRemarkMark`), a group once. A change the agent answered in words is there and in «Decide» too: the
+ * talk is on it, and the next word is the person's.
+ */
+function talkedOf(
+  entries: Entry[],
+  view: ReviewView | null,
+  held: ReadonlyMap<string, Standing>,
+): number {
+  if (!view) return 0;
+  const talked = [...held.keys()].filter((uid) =>
+    isRemarkMark(withObjected(view, uid, markOf(view.byId.get(uid)))),
+  );
+  if (!talked.length) return 0;
+  const groupOf = new Map<string, string>();
+  for (const g of groupsIn(entries, view)) {
+    const members = g.members.filter((uid) => held.has(uid));
+    if (members.length > 1) for (const uid of members) groupOf.set(uid, g.key);
+  }
+  return new Set(talked.map((uid) => groupOf.get(uid) ?? uid)).size;
 }
 
 /**
@@ -448,7 +480,7 @@ export function countedStandings(entries: Entry[], view: ReviewView | null): Map
   return held;
 }
 
-/** One decision «Decide» counts: a group of changes (its key, its members held) or one record (its uid alone). */
+/** One decision «Decide» counts: a group of changes, or «Nothing differs» (its key, its members held), or one record (its uid alone). */
 export interface DecideUnit {
   id: string;
   members: string[];
@@ -457,7 +489,8 @@ export interface DecideUnit {
 /**
  * What «Decide»'s chip counts, decision by decision (`listCounts(…).unseen` is its length): the open records, a group of
  * two held members or more folded into one unit — open while a member is open and none is a remark (`decisionsOf`).
- * The «Decide» journal's set (src/compare/decide-log.ts).
+ * Of the branch's edits as its head counts what is left (`Readiness.decisions`): a card each, «Nothing differs» as one, each row of
+ * «Cannot be shown» until it is read. The «Decide» journal's set (src/compare/decide-log.ts).
  */
 export function decideUnits(
   entries: Entry[],
@@ -473,8 +506,17 @@ export function decideUnits(
     const stands = members.map((uid) => held.get(uid));
     if (!stands.includes("remark") && stands.includes("open")) out.push({ id: g.key, members });
   }
-  for (const [uid, s] of held)
-    if (s === "open" && !folded.has(uid)) out.push({ id: uid, members: [uid] });
+  // Told as reasons, the blocks are of its changes: no record of this list is a row of them.
+  const same = new Set(view?.readiness.same.map((r) => r.id));
+  const reads = new Map(view?.readiness.reads.map((r) => [r.id, r.read]));
+  const inBlock: string[] = [];
+  for (const [uid, s] of held) {
+    const read = reads.get(uid);
+    if (folded.has(uid) || read || (s !== "open" && read === undefined)) continue;
+    if (same.has(uid)) inBlock.push(uid);
+    else out.push({ id: uid, members: [uid] });
+  }
+  if (inBlock.length) out.push({ id: "same", members: inBlock });
   return out;
 }
 
@@ -497,8 +539,21 @@ export function heldBy(view: ReviewView): Map<string, Standing> {
 export interface Count {
   accepted: number;
   total: number;
-  /** Not accepted: `total − accepted`. */
+  /** Not accepted: `total − accepted`; of the branch's changes (`piled`) — what is left to the person, the sum of the three below. */
   left: number;
+  /**
+   * What is decided are the changes of the branch — its edits, or the reasons it is told as: what is left is said by what the
+   * person does about it. False — a list of differences, with one «N left».
+   */
+  piled: boolean;
+  /** Cards to be shown, and shown but not decided. */
+  toShow: number;
+  /** «Nothing differs» waits for its one accept. */
+  toAccept: number;
+  /** What cannot be shown and is not read; no part of `total`. */
+  toRead: number;
+  /** Of the changes, those with a comment that waits for the agent. */
+  commented: number;
   /** Accepted in an earlier round, not checked in this one in `accepted`. */
   recheck: number;
   /** Open objections to Effects: each holds the branch. */
@@ -520,8 +575,6 @@ export interface Count {
   files: Readiness["files"];
   /** The files accepted by looking, where the comparison did not see the edit (review/by-eye.ts). */
   byEye: ByEye;
-  /** The files accepted without viewing — nothing compared them, nobody looked (review/by-eye.ts). */
-  blind: string[];
   /** Of `left`, the items under «Earlier states» nobody has said a word on (`Readiness.earlier`). */
   earlier: number;
   /** The «Round N» tab — its round and what it lists (gone ones are told, not counted); absent — round 1. */
@@ -563,6 +616,11 @@ export function countOf(
       accepted: 0,
       total,
       left: total,
+      piled: false,
+      toShow: 0,
+      toAccept: 0,
+      toRead: 0,
+      commented: 0,
       recheck: 0,
       objections: 0,
       standing: "undecided",
@@ -574,7 +632,6 @@ export function countOf(
       onChanges: 0,
       files: { total: 0, accepted: 0, byWait: noFileWaits(), partPages: 0, unshownLines: 0 },
       byEye: { paths: [], inPart: false },
-      blind: [],
       earlier: entries.filter(isEarlier).length,
       listed: total,
       held: [],
@@ -585,15 +642,23 @@ export function countOf(
   const standing = mergeStandingOf({ ...screen, readiness: view.readiness });
   // Decisions, not items: a group is one, a step under its element goes with it. The keeper counts them from the
   // review's own subjects, so the sidebar, the CLI and the merge say the same two numbers.
-  const { total, accepted, recheck, earlier } = view.readiness.decisions;
-  const { told } = view.readiness;
-  const byLook = acceptsOf([...view.byId.values()], view.round);
+  const { total, accepted, recheck, earlier, toShow, toAccept, toRead } = view.readiness.decisions;
+  const { told, reads } = view.readiness;
+  const piled = !!told || !!view.edits;
+  const left = piled ? toShow + toAccept + toRead : total - accepted;
+  const byEye = byEyeOf([...view.byId.values()], view.round);
   return {
     accepted,
     total,
-    // Of the changes, those the person still has to decide: one that waits for the agent is not theirs.
-    left: told ? told.open.length : total - accepted,
-    listed: told ? chips.all : total,
+    left,
+    piled,
+    toShow,
+    toAccept,
+    toRead,
+    commented: told
+      ? told.commented.length
+      : view.readiness.open.filter((id) => waitsForAgent(view.byId.get(id))).length,
+    listed: told ? chips.all : total + (view.edits ? reads.length : 0),
     held: heldNames(view.readiness, standing),
     openInList: told ? view.readiness.open.length : 0,
     ...(told ? { told } : {}),
@@ -602,19 +667,24 @@ export function countOf(
     standing,
     ready: standing === "ready",
     decided: isDecided(standing),
-    unseen: chips.unseen,
+    // One number with the head: the list of the edits is what it counts. Told as reasons, the list is a check under them.
+    unseen: view.edits && !told ? left : chips.unseen,
     // «Comments 0» at «To the whole branch 2»: what the agent owes on the branch and on its changes are comments too.
     // Told as changes, those stand by the changes: the chips are of the list under them.
     remarks: chips.remarks + (told ? 0 : notesOfBranch(view).owed.length),
     notes: view.readiness.notes,
     onChanges: view.readiness.onChanges,
     files: view.readiness.files,
-    // What of the list was accepted by a look, or without one, is said of the list: the changes say their own.
-    ...(told ? { byEye: { ...byLook.byEye, paths: [] }, blind: view.readiness.unviewed } : byLook),
+    // What of the list was accepted by a look is said of the list: the changes say their own.
+    byEye: told ? { ...byEye, paths: [] } : byEye,
     earlier,
     ...(view.slice ? { round: { n: view.slice.n, count: roundCount(view.slice) } } : {}),
   };
 }
+
+/** A comment of the person's on it is with the agent, or goes to it: nothing is theirs to do there. */
+export const waitsForAgent = (item: ReviewItem | undefined): boolean =>
+  !!item && !!owed(item).remark;
 
 /** What the «Round N» tab counts — every item the round brought but the gone ones (told, nothing to decide). */
 const roundCount = (slice: RoundSlice): number => [...slice.kinds.values()].filter(toDecide).length;
@@ -654,28 +724,19 @@ export function useCountBut(but: MergeBlock["kind"] | null): Count {
 export function useMergeBlock(): MergeBlock | null {
   const { state } = useCompare();
   const remembered = state.review?.review.conflict;
-  const { behind, snapshot } = state.pair ?? {};
+  const { behind, snapshot, start } = state.pair ?? {};
   return useMemo(
-    () => mergeBlockOf({ remembered, behind, snapshot }),
-    [remembered, behind, snapshot],
+    () => mergeBlockOf({ remembered, behind, snapshot, start }),
+    [remembered, behind, snapshot, start],
   );
 }
 
-/**
- * The item to go to once `from` is accepted: the next in the screen's order (`on` — the tasks and the app
- * on screen, src/compare/rows.ts) nobody has looked at yet, round to the top; null — every other item has a
- * verdict.
- */
-export function nextUnseen(
-  entries: Entry[],
-  review: CompareState["review"],
-  from: string,
-  on: Pick<CompareState, "tasks" | "app"> &
-    Partial<Pick<CompareState, "path" | "walk" | "alone" | "landed">> = {
-    tasks: [],
-    app: null,
-  },
-): string | null {
+/** What of the screen the order of the list stands on. */
+type OnScreen = Pick<CompareState, "tasks" | "app"> &
+  Partial<Pick<CompareState, "path" | "walk" | "alone" | "landed">>;
+
+/** The list's items in the screen's order (`on` — the tasks and the app on screen, src/compare/rows.ts). */
+function inOrder(entries: Entry[], review: CompareState["review"], on: OnScreen): string[] {
   const index = editsOf(review);
   const rows = screenRows(
     entries,
@@ -683,7 +744,26 @@ export function nextUnseen(
     on.app,
     index && { index, path: on.path ?? "", walk: on.walk?.on, alone: on.alone, landed: on.landed },
   );
-  const list = rows.flatMap((r) => ("task" in r ? [] : [rowUid(r)]));
+  return rows.flatMap((r) => ("task" in r ? [] : [rowUid(r)]));
+}
+
+/** Those of them still to decide. */
+export function openInOrder(s: Pick<CompareState, "entries" | "review"> & OnScreen): string[] {
+  const byId = new Map(s.review?.review.items.map((i) => [i.id, i]));
+  return inOrder(s.entries, s.review, s).filter((uid) => isOpenMark(markOf(byId.get(uid))));
+}
+
+/**
+ * The item to go to once `from` is accepted: the next in the screen's order nobody has decided on yet, round to the top; null —
+ * every other item has a verdict.
+ */
+export function nextUnseen(
+  entries: Entry[],
+  review: CompareState["review"],
+  from: string,
+  on: OnScreen = { tasks: [], app: null },
+): string | null {
+  const list = inOrder(entries, review, on);
   const byId = new Map(review?.review.items.map((i) => [i.id, i]));
   const at = list.indexOf(from);
   for (let k = 1; k <= list.length; k++) {

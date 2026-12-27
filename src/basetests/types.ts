@@ -24,6 +24,8 @@ export interface FileRun {
   cases: TestCase[];
   /** The end of what the command said, clipped (the item's «output»). */
   output: string;
+  /** The command was ended by a signal (our limit, the system's kill): not `ok`, yet the tests gave no result. */
+  cut?: boolean;
 }
 
 /**
@@ -205,6 +207,8 @@ export type TestsProof =
   | { kind: "same"; tests: string[] }
   /** A test that reaches it gives another result in the branch (A ≠ B), or a new one fails on base (D ✗): behaviour changed. */
   | { kind: "differs"; tests: string[] }
+  /** Red on base's code with no failed test named: a change of behaviour, or a command that did not start there — not known which. */
+  | { kind: "unclear"; tests: string[] }
   /** The run goes on: nothing is said yet, the item waits. */
   | { kind: "running" }
   /** No test reaches it, the run did not happen or failed, or what reaches it said nothing (skipped, not judged). */
@@ -219,8 +223,14 @@ export interface TestReach {
    * not counted; absent — the run has no report to count by.
    */
   passed?: number;
-  /** D — the branch's version on base's code — was green; absent — it was not run. */
+  /** A — base's version on base's code — was green in the same cases as B (`heldOnBase`); absent — not run, or no result. */
+  a?: boolean;
+  /** D — the branch's version on base's code — was green, in the same cases as C where C ran; absent — not run, or no result. */
   d?: boolean;
+  /** A or D was red and nothing names a test that failed: no word that it fails there, and none that it is the same. */
+  unclear?: true;
+  /** Of `code`: with the branch's version of these files alone, base's code gives the test what it gave before — it differs by others. */
+  apart?: string[];
 }
 
 /** What the keeper knows of the tests of base on one pair's branch code: the line of state, and the judgement once it is made. */

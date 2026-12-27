@@ -13,6 +13,7 @@ import { type Entry, explainOf } from "../../../compare/list.js";
 import { EXPLAIN } from "../../../text/explain-words.js";
 import { GROUP } from "../../../text/group-words.js";
 import { GROUP_LENS_WORDS, LENS_WORDS } from "../../../text/lens-words.js";
+import { LEFT } from "../../../text/pile-words.js";
 import { MARK_WORD } from "../../../text/review-words.js";
 import { LENS_MIN_BAND } from "../../../text/rules.js";
 import { ExplainLines } from "./ExplainLines";
@@ -128,7 +129,7 @@ export function PatternRows({ view, className }: { view: GroupLensView; classNam
   const { row } = useLensView();
   const group = groupByKey(state.entries, view.key);
   // «↶ Undo K» beside «Accept» — what the card's buttons take (`useGroupSay`).
-  const { open, taken, one, accept, undo, busy, can, accepts, held } = useGroupSay(
+  const { open, left, taken, one, accept, undo, busy, can, accepts, held } = useGroupSay(
     group?.members ?? NO_MEMBERS,
   );
   const box = useRef<HTMLUListElement>(null);
@@ -175,7 +176,7 @@ export function PatternRows({ view, className }: { view: GroupLensView; classNam
           );
         })}
       </ul>
-      {can && group && (open.length > 0 || taken.length > 0) && (
+      {can && group && (open.length > 0 || left > 0 || taken.length > 0) && (
         <div className="flex items-center gap-2 px-2 pt-1">
           {open.length > 0 && (
             <Button
@@ -190,6 +191,7 @@ export function PatternRows({ view, className }: { view: GroupLensView; classNam
               {one ? "✓ Accept" : GROUP.accept(open.length)}
             </Button>
           )}
+          {left > 0 && <span className="text-meta text-muted-foreground">{LEFT.toShow(left)}</span>}
           {taken.length > 0 && (
             <>
               <span className="text-meta text-muted-foreground tabular-nums">

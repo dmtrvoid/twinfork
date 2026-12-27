@@ -8,7 +8,13 @@ import { dropCopy, offerCopy, takeCopy } from "../db/cluster-copy.js";
 import { savePoint } from "../db/points.js";
 import { pg } from "../db/postgres.js";
 import type { PgInstance } from "../db/types.js";
-import { type DatabaseStep, otherDatabases, otherDatabaseWords } from "../detect/other-db.js";
+import {
+  type DatabaseStep,
+  OtherDatabaseError,
+  otherDatabases,
+  otherDatabaseWords,
+} from "../detect/other-db.js";
+import { SheetsServerError, sheetsServerRefusal } from "../detect/sheets-server.js";
 import { fsProject } from "../detect/types.js";
 import {
   buildEnv,
@@ -48,6 +54,7 @@ import {
   versionPorts,
 } from "../types.js";
 import { firstPage, pageMark, pageStatus, webMismatch } from "../web-service.js";
+import { installStamp } from "./installed.js";
 import { bringUserFiles, userStamp } from "./login-user.js";
 import { pnpmFolder, withPnpm } from "./pnpm.js";
 import { notePoint } from "./points.js";
@@ -82,6 +89,11 @@ export interface VersionContext {
   logDir: string;
   /** A human asked for this run (retry): the seed runs even on kept data. */
   explicit: boolean;
+  /**
+   * This version is started with no other beside it (`init --check`): no copy of its database is made for a branch, and a
+   * port somebody holds is not waited out till the other version is up.
+   */
+  alone?: boolean;
   /** Tests only: shorter waits of the `health` step. */
   healthWaits?: { timeoutMs: number; noteAfterMs: number; upAfterMs: number };
   /** Ports found taken before the run and replaced: said by the step that binds them. */
@@ -183,8 +195,37 @@ const stepOf = (pair: Pair, side: Side, id: StepId): Step | undefined =>
 /** The `health` wait of a service ends here: the service was started again (after the other version), its wait begins anew. */
 class StartedAgain extends Error {}
 
+/**
+ * What kept a service from getting ready, for a caller that says it in words of its own (`init --check`): `ended` — its
+ * process exited; `held` — a port the project fixes is another process's; `deaf` — it runs, nothing listens on its port;
+ * `mute` — something listens there and `path` got no usable answer.
+ */
+export type ServiceWhy =
+  | { kind: "ended"; cause: string }
+  | { kind: "held"; port: number }
+  /** `seconds` — how long it was waited for. */
+  | { kind: "deaf" | "mute"; cause: string; seconds: number };
+
+/** The `health` step's failure: the message is the step's error, `service` and `why` — what it is made of. */
+export class ServiceFault extends Error {
+  constructor(
+    message: string,
+    readonly service: string,
+    readonly why: ServiceWhy,
+  ) {
+    super(message);
+  }
+}
+
 /** `waitHttp` gave up: the `health` step adds to it what it knows of the service. */
-class NotReady extends Error {}
+class NotReady extends Error {
+  constructor(
+    message: string,
+    readonly seconds: number,
+  ) {
+    super(message);
+  }
+}
 
 /** Versions waiting for their turn to start again after a port of the project's own (`hash:side`). */
 const waiting = new Set<string>();
@@ -274,7 +315,13 @@ export function versionSteps(ctx: VersionContext): StepExecutor {
    */
   const refuseOtherDatabase = (step: DatabaseStep) => {
     const found = otherDatabases([fsProject(mainRoot), fsProject(st.dir)], config);
-    if (found.length) throw new Error(otherDatabaseWords(found, config, step));
+    if (found.length) throw new OtherDatabaseError(otherDatabaseWords(found, config, step));
+  };
+
+  /** A server that works with the person's Google Sheets would write there from both versions: nothing of the project's runs. */
+  const refuseSheetsServer = () => {
+    const why = sheetsServerRefusal([fsProject(mainRoot), fsProject(st.dir)], config);
+    if (why) throw new SheetsServerError(why);
   };
 
   /** Start one service of the version, its log new: the `start` step, and a start again after a port the other version held. */
@@ -448,7 +495,22 @@ export function versionSteps(ctx: VersionContext): StepExecutor {
       }
       case "deps":
         if (!config.install) return "skipped";
+        // A Retry of the person runs it whatever is there: they may be after a broken folder.
+        if (!ctx.explicit && st.installed) {
+          const now = await installStamp(st.dir, config.install).catch(() => undefined);
+          if (now === st.installed) {
+            io.command(config.install);
+            io.log(
+              "not run: the packages are the ones installed last time, their list did not change",
+            );
+            return "done";
+          }
+        }
+        // Cut short, an install leaves half a folder: known again only once it passed.
+        delete st.installed;
         await shell(config.install, step, io);
+        if (!io.signal.aborted)
+          st.installed = await installStamp(st.dir, config.install).catch(() => undefined);
         return "done";
       case "database": {
         if (!config.database) return "skipped";
@@ -479,6 +541,7 @@ export function versionSteps(ctx: VersionContext): StepExecutor {
       case "migrate":
         if (!config.migrate) return "skipped";
         refuseOtherDatabase("migrate");
+        refuseSheetsServer();
         try {
           await shell(config.migrate, step, io);
         } catch (e) {
@@ -495,6 +558,7 @@ export function versionSteps(ctx: VersionContext): StepExecutor {
         return "done";
       case "seed": {
         if (config.seed) refuseOtherDatabase("seed");
+        if (config.seed) refuseSheetsServer();
         const ran = !!config.seed && !copied && (!st.seeded || ctx.explicit);
         if (config.seed && ran) {
           await shell(config.seed, step, io);
@@ -514,12 +578,13 @@ export function versionSteps(ctx: VersionContext): StepExecutor {
           st.loginUser = userStamp(mainRoot, config);
         }
         await afterSeeds(io);
-        if (side === "base") await offerToBranch(config.database.url, io);
+        if (side === "base" && !ctx.alone) await offerToBranch(config.database.url, io);
         if (!io.signal.aborted) delete st.filling;
         return ran || copied || config.login?.create ? "done" : "skipped";
       }
       case "start": {
         await stopServices(pair, side);
+        refuseSheetsServer();
         await askPnpm(io);
         // What install, migrate and seed wrote must not reach the services' watchers as edits (src/fs-settled.ts).
         const settled = await fileEventsSettled(dirname(st.dir), { signal: io.signal });
@@ -596,7 +661,7 @@ export function versionSteps(ctx: VersionContext): StepExecutor {
                   const held = heldPortOf(tail, ourPorts(pair));
                   if (held !== undefined) {
                     const other = otherSide(side);
-                    if (!again) {
+                    if (!again && !ctx.alone) {
                       again = true;
                       io.note(HELD_PORT_WORDS.waiting(held, name, side, other));
                       await inTurn(pair, side, io.signal);
@@ -608,10 +673,12 @@ export function versionSteps(ctx: VersionContext): StepExecutor {
                       // the wait begins anew: the time spent on the other version is not this start's
                       throw new StartedAgain();
                     }
-                    throw new Error(
+                    throw new ServiceFault(
                       stepOf(pair, other, "health")?.state === "done"
                         ? HELD_PORT_WORDS.sideBySide(held, name, other)
                         : HELD_PORT_WORDS.stranger(held, name),
+                      name,
+                      { kind: "held", port: held },
                     );
                   }
                   const cause = errorCause(tail);
@@ -624,8 +691,10 @@ export function versionSteps(ctx: VersionContext): StepExecutor {
                     signal,
                   });
                   const left = st.pids[name] === undefined ? undefined : leaderExit(st.pids[name]);
-                  throw new Error(
+                  throw new ServiceFault(
                     `${name} exited${LIFE_WORDS.exitedHow(left?.code ?? null, left?.signal ?? null)} before answering${causeAndNext(cause || "no output", next)}`,
+                    name,
+                    { kind: "ended", cause },
                   );
                 },
                 io.signal,
@@ -651,21 +720,30 @@ export function versionSteps(ctx: VersionContext): StepExecutor {
                 },
               );
             /** What the step knows of a service that never got ready; its log's end goes to the journal. */
-            const timedOut = async () => {
+            const timedOut = async (gaveUp: NotReady) => {
               const tail = logTail();
               const port = st.ports[name] as number;
-              return LIFE_WORDS.healthTimedOut({
+              const alive = await serviceAlive(st, name);
+              const listening = !(await portFree(port));
+              const cause = errorCause(tail);
+              const words = LIFE_WORDS.healthTimedOut({
                 name,
                 port,
                 portEnv: svc.portEnv,
                 path: svc.health,
-                alive: await serviceAlive(st, name),
-                listening: !(await portFree(port)),
-                cause: errorCause(tail),
+                alive,
+                listening,
+                cause,
                 command: serviceCommand(svc),
                 cwd: join(st.dir, svc.cwd),
                 log: serviceLog(ctx.logDir, name),
               });
+              const kind = !alive ? "ended" : listening ? "mute" : "deaf";
+              return new ServiceFault(
+                `${gaveUp.message}. ${words}`,
+                name,
+                kind === "ended" ? { kind, cause } : { kind, cause, seconds: gaveUp.seconds },
+              );
             };
             let status: number | undefined;
             for (;;) {
@@ -673,7 +751,7 @@ export function versionSteps(ctx: VersionContext): StepExecutor {
                 status = await wait();
                 break;
               } catch (e) {
-                if (e instanceof NotReady) throw new Error(`${e.message}. ${await timedOut()}`);
+                if (e instanceof NotReady) throw await timedOut(e);
                 if (!(e instanceof StartedAgain)) throw e;
               }
             }
@@ -817,7 +895,9 @@ export async function waitHttp(
     if (signal.aborted) return undefined;
     await check();
     try {
-      const res = await fetch(url, { signal: AbortSignal.timeout(60_000), redirect: "manual" });
+      // A page held open for a minute must not hold the one who stops the start.
+      const within = AbortSignal.any([signal, AbortSignal.timeout(60_000)]);
+      const res = await fetch(url, { signal: within, redirect: "manual" });
       await res.body?.cancel();
       if (res.status < 500) {
         if (noted) waits.onRecovered?.(res.status, Date.now() - startedAt);
@@ -840,5 +920,6 @@ export async function waitHttp(
     await new Promise((r) => setTimeout(r, 500));
   }
   const status = answered === undefined ? "" : ` (HTTP ${answered})`;
-  throw new NotReady(`${url}: not ready after ${waits.timeoutMs / 1000}s${status}`);
+  const seconds = waits.timeoutMs / 1000;
+  throw new NotReady(`${url}: not ready after ${seconds}s${status}`, seconds);
 }

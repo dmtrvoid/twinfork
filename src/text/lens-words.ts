@@ -20,6 +20,11 @@ export const LENS_WORDS = {
    * click on it does.
    */
   picture: "A picture of the page · scroll to look around · click to go back to the site",
+  /** In the page's place while there is no picture of it: it is still being drawn, or its browser could not draw it. */
+  noPicture: {
+    late: "Drawing the page…",
+    failed: "This page could not be drawn here · click to go back to the site",
+  },
   /** The element's own sign, in its crop and on the picture of the version that has it. */
   own: { added: "+ added", removed: "− removed" },
   /**

@@ -6,7 +6,9 @@ Show the person the work of this branch in Twinfork, so they can review it. Work
 
 ## First: is the project set up?
 
-Run `npx --no-install twinfork init --questions`. It writes nothing and prints one JSON. `configExists: true` — the project is set up (its config is in the main checkout, not necessarily in this worktree): go to «Start the review». Otherwise set it up first.
+Run `npx --no-install twinfork init --questions`. It writes nothing and prints one JSON. `configExists: true` — the project is set up (its config is in the main checkout, not necessarily in this worktree). Otherwise set it up first.
+
+Then go to «Start the review» — or, when there is nothing to review yet, to «Nothing to review yet: prove the setup»: the main branch, or a branch with nothing over main, neither committed nor in its files (`git status --short`). No review starts there.
 
 ## Set the project up here, in the chat
 
@@ -24,7 +26,16 @@ The person asked for a review, not for a setup: do not ask how to set up. Ask on
    - the person can type their own command.
    The command runs from the repository root, and Twinfork gives the server its port in `PORT`. A command you found is a guess, so the person confirms it; links Twinfork found itself (in `found`) are not asked. Nothing of this kind in the JSON — no question at all.
 4. Write the config: `npx --no-install twinfork init --yes --answer='<id>=<value>' …` — one `--answer` per answered question and per server command, each in single quotes; questions not answered take their defaults.
-5. If it says the config is written but not finished, fill in what it lists — see «When the project does not start» — and go on. If it says the project's database is not Postgres, ask the person before you take the migrations or the seed out of the config. If it refuses, show its words as they are and stop.
+5. If it says the config is written but not finished, fill in what it lists — see «When the project does not start» — and go on. If it says the project's database is not Postgres, ask the person before you take the migrations or the seed out of the config. The same with `serverSheets: allow`, which lets the app's server write to the person's real Google Sheets from both versions: write it only after the person says yes to exactly that. If it refuses, show its words as they are and stop.
+
+## Nothing to review yet: prove the setup
+
+A config that never started the project is a guess, whoever wrote it. A review proves it by starting; with nothing to review, this does:
+
+1. Run `npx --no-install twinfork init --check`. It starts the project once from the config, on a copy of main with a database of its own, and takes everything away again. It answers when it is done: seconds, or minutes where a build is long — give the command the longest time your shell allows, and do not start a second one beside it.
+2. `Config does not work: …` — the reason is on that line and the key to change under it: see «When the project does not start», and run the check again (the key is `login.create` — the user's script: step 5 of the sign-in section). `Not known whether the config works: …` — the machine got in the way (a full disk): leave the config as it is and tell the person.
+3. `Config works`, and `login:` in `.twinfork/config.yml` is `null` — go on to «When the app is behind a sign-in»: a user made now is there for the first change. Come back here from it, whatever step it stops at.
+4. Say that Twinfork is ready only when the last check said `Config works`; say it in the first line, with the fact that the app started with it. Do not hand on what the check has answered, such as a «port not confirmed» note of `init`. Nothing is left running, so give no command, port or address of the app. If the check did not pass, do not say «ready» or «set up»: the first line says what is missing, the next one what you need from the person.
 
 ## Start the review
 
@@ -37,11 +48,11 @@ Do not start the review again if one is already running for this branch — `rev
 
 ## When the app is behind a sign-in
 
-Only after the review is up and its address is said, and only when `login:` in `.twinfork/config.yml` is `null`. Without a user both versions stop at the sign-in page, and the pages behind it are not compared.
+Only after the review is up and its address is said — or, with nothing to review yet, after `init --check` said `Config works` — and only when `login:` in `.twinfork/config.yml` is `null`. Without a user both versions stop at the sign-in page, and the pages behind it are not compared.
 
 The databases of a review are Twinfork's own: made for it, filled by the project's seed and thrown away with it. So do not look for an account and do not ask for one: make a user of the review's own there, and say so. Never take a user or a password from the README, the seeds, the person's `.env` or anywhere else.
 
-1. Find out in the code, not from the running app, whether the pages the branch changes need a sign-in: take the files of `git diff --name-only <main>...HEAD`, the pages they are shown on, and look for a guard before those pages (a `middleware`, a layout or a route that redirects, a check of the session) and for a sign-in page. No guard — say nothing and stop here.
+1. Find out in the code, not from the running app, whether the pages the branch changes need a sign-in: take the files of `git diff --name-only <main>...HEAD`, the pages they are shown on, and look for a guard before those pages (a `middleware`, a layout or a route that redirects, a check of the session) and for a sign-in page. No guard — say nothing and stop here. With nothing to review yet there is no such diff: take the pages a person comes to first.
 2. No user can be made when an outside service signs people in (Google, Clerk, Auth0), when the app signs in by a code sent by mail, or when the config has no `database:`. Say in one line that the pages behind the sign-in are not compared and why, leave `login: null` and stop here.
 3. Write `.twinfork/test-user.ts` (`.mjs`, `.py` — what the project runs) in the main checkout. Like `config.yml` it is the project's setup: do not commit it, and never with a change — on a branch it would be one more change to review. Twinfork brings it to the version's folder and runs it from its root after the seed, with the database's address in the environment:
    - the user is `twinfork@example.com` (`twinfork` where the app takes a name) with the password `twinfork-review`;
@@ -61,8 +72,8 @@ The databases of a review are Twinfork's own: made for it, filled by the project
    ```
 
    Run the script the way the project runs its own (its seed, its scripts in `package.json`), so that nothing is downloaded for it. The project has no runner for TypeScript — write a `.mjs` and run it with `node`.
-5. Run `npx --no-install twinfork review --recreate`: the databases are made anew, with the user in them. If it fails at the script, fix the script or this block and run it again, three tries at most; after the third put `login: null` back, run it once more and say what stopped you.
-6. Say in one line that both versions are signed in as a user made for the review, and tell the person to reload the review page.
+5. Run `npx --no-install twinfork review --recreate`: the databases are made anew, with the user in them. With nothing to review yet, run `npx --no-install twinfork init --check` instead: it makes the user too. If it fails at the script, fix the script or this block and run it again, three tries at most; after the third put `login: null` back, run it once more and say what stopped you.
+6. Say in one line that both versions are signed in as a user made for the review, and tell the person to reload the review page. With nothing to review yet, there is nothing to say of it.
 
 ## When the project does not start
 
@@ -72,6 +83,6 @@ The databases of a review are Twinfork's own: made for it, filled by the project
 2. Change only `.twinfork/config.yml` in the main checkout. Never change the project's own files or its `.env`, and never point the config at the person's own running server or database.
 3. Do not leave out migrations, a seed or a server only to get past a failure. If the project truly starts without one, say so in your last line.
 4. A server that answers is not enough: the review opens the app's own page. If the front end is a server of its own, it must be a service too, linked to its API (`env` may use `{{<service>.url}}`).
-5. Run `npx --no-install twinfork review` again. Three tries at most; after the third failure show its last message, what you tried and what you think is wrong, and stop.
+5. Run `npx --no-install twinfork review` again — with nothing to review yet, `npx --no-install twinfork init --check`. Three tries at most; after the third failure show its last message, what you tried and what you think is wrong, and stop.
 6. If only the person can give what is missing — a password, a key, a program to install on the machine — ask for exactly that. Never write a real password or key into the config: it is plain text.
 7. When it is up, say in one line what was wrong and what you changed in the config.

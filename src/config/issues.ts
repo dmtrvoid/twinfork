@@ -66,6 +66,10 @@ export const FIELDS: Record<string, Field> = {
     what: "`on` (the branch's agent tells the branch as reasons, the review shows them; the default) or `off` (the list as before)",
     example: "reasons: off",
   },
+  serverSheets: {
+    what: "`allow` — the app's server may work with the Google Sheets it names, in both versions; write it only when the table is a test one or the server only reads it",
+    example: "serverSheets: allow",
+  },
   services: {
     what: "a mapping of at least one service, each with a name and how it starts",
     example: "services: { web: { command: npm run dev, portEnv: PORT } }",

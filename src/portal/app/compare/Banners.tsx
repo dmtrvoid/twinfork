@@ -17,6 +17,7 @@ import {
   notDrawnTail,
   notDrawnTitle,
   notDrawnYet,
+  someUnserved,
 } from "../../../text/not-drawn-words.js";
 import { AGENT_FILE, DECISION, LOAD_ERROR, NOT_LOGGED_IN } from "../../../text/review-words.js";
 import { restoreCommand } from "../../../text/shell-words.js";
@@ -435,7 +436,8 @@ function PageBanner() {
 
   // A version did not draw the page: what stands there instead, in the dev server's or the page's words. No «Reload
   // both»: a reload does not mend a build error, and the reviewer cannot fix the branch (pressing it
-  // has no effect) — the dev server redraws by itself once it compiles.
+  // has no effect) — the dev server redraws by itself once it compiles. A file our own proxy did not get is what a
+  // reload does mend: there the button stands.
   if (diff.state === "not-drawn" && diff.notDrawn) {
     const d = diff.notDrawn;
     return (
@@ -455,6 +457,13 @@ function PageBanner() {
               })}
               <p className="mt-1">{notDrawnTail(d)}</p>
             </>
+          }
+          actions={
+            someUnserved(d) && (
+              <NoteButton onClick={() => actions.reloadFrames()}>
+                {UNAVAILABLE_BUTTON.reload}
+              </NoteButton>
+            )
           }
         />
       </div>
@@ -660,7 +669,8 @@ function UnavailableBanner() {
   const groups = new Map<string, { sides: Side[]; u: Unavailable }>();
   for (const side of SIDES) {
     const u = state.unavailable[side];
-    if (!u) continue;
+    // Down only while the data goes back for a change's way: the line over the sites says so (ShowGlass.tsx).
+    if (!u || (u.why === "starting" && state.preparing?.back)) continue;
     const key = reasonOf(state, side, u);
     const g = groups.get(key);
     if (g) g.sides.push(side);

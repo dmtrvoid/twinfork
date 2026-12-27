@@ -10,17 +10,10 @@
 import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { baseOf } from "../branch-start.js";
 import { loadConfig } from "../config/load.js";
 import { serviceOfUserUrl, userPortMap } from "../env.js";
-import {
-  baseOf,
-  branchExists,
-  localName,
-  mainRef,
-  repoInfo,
-  resolveSha,
-  worktrees,
-} from "../git/index.js";
+import { branchExists, localName, mainRef, repoInfo, resolveSha, worktrees } from "../git/index.js";
 import { readStdin } from "../proc.js";
 import { branchReviewNow } from "../review/branch-review.js";
 import { type Committed, commitToBranch } from "../review/commit.js";
@@ -167,7 +160,7 @@ export async function importIntoBranch(
     return { ...applied, committed: null, checkout };
   }
   const tip = await resolveSha(root, `refs/heads/${branch}`);
-  const base = await baseOf(root, tip);
+  const base = await baseOf(root, branch, tip);
   const review = applied.review;
   const files = {
     [STATE_PATH]: `${JSON.stringify(review, null, 2)}\n`,

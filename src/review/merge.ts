@@ -5,6 +5,7 @@
 // before anything is touched (`mergeRefusal`): such a merge leaves no trace.
 import { readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import { startOf } from "../branch-start.js";
 import { whereOpen } from "../git/branches.js";
 import { busyOn, operationIn } from "../git/busy.js";
 import {
@@ -128,6 +129,20 @@ const blocked = (files: string[]): string =>
 /** Where the merge goes: main's name and the folder it is checked out in (null — none) — or why there is nowhere. */
 type Target = { ok: true; main: string; dir: string | null; template: string[] } | MergeRefused;
 
+/** The branch began on another one's work main does not have (`startOf`): a merge would bring that too, looked at or not. */
+export async function earlierRefusal(
+  root: string,
+  branch: string,
+  rev: string,
+  main: string,
+  words = MERGE_REFUSAL,
+): Promise<MergeRefused | null> {
+  const start = await startOf(root, branch, await resolveSha(root, rev), main);
+  return start
+    ? refuse("earlier", words.earlier(branch, shellQuote(branch), start.from, localName(main)))
+    : null;
+}
+
 /**
  * Whether `rev` of `branch` can be merged into main now, every refusal of the state of git read before anything is
  * touched: main there, its checkout (if it has one) not in the middle of an operation (an interrupted merge) and
@@ -160,6 +175,8 @@ async function target(
     return refuse("main-dirty", words.mainDirty(dir, main, tracked.split("\n").length));
   }
   if (await isAncestor(root, rev, main)) return refuse("merged", words.merged(branch, main));
+  const first = await earlierRefusal(root, branch, rev, main, words);
+  if (first) return first;
   // A template that an older `init` left in main is not a file anyone wrote: it does not stop the merge, the merge takes
   // it away (`mergeBranch`) — the person is not asked to remove what Twinfork itself put there.
   const way = await inTheWay(dir, rev);
@@ -188,6 +205,8 @@ async function openNowhere(
   const busy = await busyOn(root, main);
   if (busy) return refuse("main-busy", words.mainBusy(shellQuote(busy.path), main, busy.operation));
   if (await isAncestor(root, rev, main)) return refuse("merged", words.merged(branch, main));
+  const first = await earlierRefusal(root, branch, rev, main, words);
+  if (first) return first;
   const conflict = await conflictRefusal(root, main, rev, drop, words);
   return conflict ?? { ok: true, main, dir: null, template: [] };
 }

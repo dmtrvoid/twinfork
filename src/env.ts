@@ -265,17 +265,32 @@ function portRedirects(
   for (const dotenvs of declared) {
     for (const [name, s] of Object.entries(config.services)) {
       const theirs = userPortOf(dotenvs, s);
-      const ours = rt.ports[name];
-      const proxy = rt.web?.includes(name) ? rt.proxyPorts?.[name] : undefined;
-      if (theirs && ours) {
-        redirect.set(theirs, {
-          upstream: ours,
-          proxy: proxy ? { port: proxy, service: name } : undefined,
-        });
-      }
+      const ours = targetOf(rt, name);
+      if (theirs && ours) redirect.set(theirs, ours);
     }
   }
   return redirect;
+}
+
+/** Where a service is in this version; undefined — it has no port here. */
+function targetOf(rt: SideRuntime, name: string): Target | undefined {
+  const upstream = rt.ports[name];
+  const proxy = rt.web?.includes(name) ? rt.proxyPorts?.[name] : undefined;
+  return upstream
+    ? { upstream, proxy: proxy ? { port: proxy, service: name } : undefined }
+    : undefined;
+}
+
+/** The service's own ports alone, the one the config was written with among them, whatever the .env files say now. */
+function ownRedirects(
+  rt: SideRuntime,
+  declared: Dotenvs[],
+  name: string,
+  s: ServiceConfig,
+): Map<number, Target> {
+  const to = targetOf(rt, name);
+  const ports = [s.userPort, ...declared.map((d) => userPortOf(d, s))];
+  return new Map(to ? ports.flatMap((p) => (p ? [[p, to] as const] : [])) : []);
 }
 
 /**
@@ -357,12 +372,12 @@ export function buildEnv(
   const declared = [userDotenvs(mainRoot), dotenvs];
   const userPorts = userDbPorts(config, declared);
   const redirect = portRedirects(config, rt, declared, userPorts);
-  for (const [k, v] of Object.entries(env)) {
-    if (!v || !redirect.size) continue;
-    const { value, proxied } = redirectPorts(v, redirect);
+  const put = (k: string, v: string, to: Map<number, Target>) => {
+    const { value, proxied } = redirectPorts(v, to);
     env[k] = value;
     if (proxied.length) note?.(`${k} → proxy of ${proxied.join(", ")}, as the browser sees it`);
-  }
+  };
+  for (const [k, v] of Object.entries(env)) if (v && redirect.size) put(k, v, redirect);
 
   // Computed values win.
   if (config.database && rt.dbUrl) env[config.database.env] = rt.dbUrl;
@@ -376,7 +391,9 @@ export function buildEnv(
   }
   if (svc && service) {
     env[svc.portEnv] = String(rt.ports[service]);
-    for (const [k, v] of Object.entries(svc.env)) env[k] = renderTemplate(v, config, rt);
+    // The config's values are the person's choice, but the service's own address (as `init` writes it): it is this version's.
+    const own = ownRedirects(rt, declared, service, svc);
+    for (const [k, v] of Object.entries(svc.env)) put(k, renderTemplate(v, config, rt), own);
   }
   // The database variable in the scheme of the project's own value: a driver's (`postgresql+asyncpg`,
   // `jdbc:`) is what the app's library parses, and the config keeps none.

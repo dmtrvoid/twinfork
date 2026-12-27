@@ -18,8 +18,15 @@ export interface Snap {
   ahead: number;
 }
 
-/** Per version: its picture; null — none yet; "failed" — the page could not draw one (the lens goes on without it). */
-export type Snaps = Record<Side, Snap | null | "failed">;
+/**
+ * Per version: its picture, or why there is none. null — asked for, the lens waits for it; "late" — still being drawn, the lens is
+ * shown without it and the picture takes its place when it comes; "failed" — the page could not be drawn.
+ */
+export type Snaps = Record<Side, Snap | null | "late" | "failed">;
+
+/** The picture itself; null — none, for whatever reason. */
+export const pictureOf = (s: Snaps[Side]): Snap | null =>
+  s === "late" || s === "failed" ? null : s;
 
 const NONE: Snaps = { base: null, branch: null };
 const store = createStore<Snaps>(NONE);
@@ -33,7 +40,10 @@ let flying: { dy: number; got: Set<Side>; timer: number } | null = null;
 /** The wheel since that ask: it goes with the next one, so a fast hand does not queue a picture for every notch. */
 let waiting: { dy: number; x: number; y: number } | null = null;
 
-/** The longest an opened lens keeps the pages where they are for their pictures, whatever its asks come to. */
+/**
+ * The longest an opened lens keeps the pages where they are for their pictures. The one limit on them: the agent draws for as
+ * long as it takes (snapshot.ts), and a picture that comes later is shown when it comes.
+ */
 export const SNAP_HOLD_MS = 2000;
 
 /** The longest a picture of the scrolled page is waited for before the next is asked. */
@@ -47,8 +57,8 @@ export function onSnapSend(fn: typeof send) {
 function slide() {
   const now = store.get();
   const of = (side: Side) => {
-    const s = now[side];
-    if (!s || s === "failed") return s;
+    const s = pictureOf(now[side]);
+    if (!s) return now[side];
     const ahead = (waiting?.dy ?? 0) + (flying && !flying.got.has(side) ? flying.dy : 0);
     return ahead === s.ahead ? s : { ...s, ahead };
   };
@@ -95,9 +105,13 @@ export const askedSnap = (): number => asked;
 /** A version's answer (`snapped`): kept only if it answers the latest ask. */
 export function snapped(
   side: Side,
-  a: { seq: number; url: string | null; w: number; h: number; look: PictureLook },
+  a: { seq: number; url: string | null; why?: string; w: number; h: number; look: PictureLook },
 ) {
   if (a.seq !== asked) return;
+  if (!a.url)
+    console.warn(
+      `Twinfork: the page of ${side} did not draw as a picture: ${a.why ?? "no reason"}`,
+    );
   flying?.got.add(side);
   const next = a.url ? { url: a.url, w: a.w, h: a.h, look: a.look, ahead: 0 } : "failed";
   store.set({ ...store.get(), [side]: next });
@@ -105,10 +119,10 @@ export function snapped(
   else slide();
 }
 
-/** The latest ask was not answered in time: a version with no picture yet goes on without one. */
+/** The lens has waited long enough: it is shown without the pictures that are not here yet. */
 export function lateSnaps() {
   const { base, branch } = store.get();
-  store.set({ base: base ?? "failed", branch: branch ?? "failed" });
+  store.set({ base: base ?? "late", branch: branch ?? "late" });
 }
 
 /**

@@ -14,6 +14,7 @@ import type { Command } from "./engine.js";
 import type { Reach } from "./hover-repeats.js";
 import { nodeLabel } from "./labels.js";
 import { type LensShift, lensShiftOf } from "./lens-shift.js";
+import { loneSide } from "./lone.js";
 import type { OwnCode } from "./own-code.js";
 import {
   type AgentMessage,
@@ -302,6 +303,14 @@ export class Screen {
     const { base, branch } = this.snaps;
     this.apart = base && branch ? addresses(base, branch) : null;
     this.compare();
+  }
+
+  /** The version whose page the other one has not, wherever that one stands now. */
+  get lone(): Side | null {
+    const { base, branch } = this.snaps;
+    return base && branch
+      ? loneSide(diffSnapshots(base, branch, this.home, this.own), false)
+      : null;
   }
 
   /** Something walks them anew (`Apart.forget`): the addresses given up on are to be waited out again. */

@@ -1,24 +1,27 @@
-// What the panel's head shows of a branch told as changes (`Readiness.told`): the count — «7 of 9 accepted · 1 commented · 1 left»,
-// the last of them a button that opens a change still to decide —, a segment a change, and under them the two ways on: «Send
-// 1 comment to agent» and «Merge into main…». One of the two is the main button at a time: the sending once nothing is left to
-// decide, the merge once nothing holds it. Every change accepted, the merge leaves the head for the end of the list (ListEnd.tsx;
-// told-ways.ts says when). Of a branch nobody told the head is panel/PanelHead.tsx, the buttons DecisionBar.tsx.
+// What the panel's head shows of a branch told as changes (`Readiness.told`): the count — «7 of 9 accepted · 1 commented · 1 to
+// show · 2 to read», each number of what is left a button to the first of its own (LeftCount.tsx) —, a segment a decision, and under
+// them the two ways on: «Send 1 comment to agent» and «Merge into main…». One of the two is the main button at a time: the sending
+// once nothing is left to the person, the merge once nothing holds it. Every change accepted and read, the merge leaves the head for
+// the end of the list (ListEnd.tsx; told-ways.ts says when). Of a branch nobody told the head is panel/PanelHead.tsx, the buttons DecisionBar.tsx.
 import type { ComponentProps, ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import { HOLD_WORDS, withoutSeeing } from "../../../../text/hold-words.js";
+import { HOLD_WORDS } from "../../../../text/hold-words.js";
 import { READ_ONLY_HINT } from "../../../../text/older-words.js";
 import {
   BRANCH_NOTES,
   DECISION,
   NOT_TAKEN,
   OWN_LIST,
+  QUIET,
+  STANDS_ON,
   TOLD_COUNT,
 } from "../../../../text/review-words.js";
 import { decides } from "../fresh-press";
 import { canDecide, useCompare } from "../model";
-import { openLeftNow, useLeftOpens, useReasonsOn } from "../panel/reason-mode";
+import { useLeftOpens, useReasonsOn } from "../panel/reason-mode";
 import { isOver } from "./end-state";
+import { LeftCount } from "./LeftCount";
 import { isHeld } from "./merge-standing";
 import {
   commentsToSend,
@@ -35,9 +38,10 @@ import { type ToldWays, toldWaysOf } from "./told-ways";
 function afterCount(count: ToldCount): string | false {
   const { standing, told, held, notes, onChanges, openInList } = count;
   if (standing === "conflict") return DECISION.conflictWithMain;
+  if (standing === "earlier") return STANDS_ON.hold;
   if (standing === "ready") return DECISION.readyToMerge;
-  // Accepted without seeing is said with the count itself.
-  if (standing === "unviewed") return false;
+  // What is not read is a number of the count itself.
+  if (standing === "unread") return false;
   if (isHeld(standing)) return HOLD_WORDS[standing].head(held.length);
   if (standing !== "undecided" || told.open.length || told.commented.length) return false;
   const elsewhere = notes - onChanges + told.strays;
@@ -50,7 +54,7 @@ function afterCount(count: ToldCount): string | false {
     .join(" · ");
 }
 
-/** «7 of 9 accepted · 1 commented · 1 left»; `short` — «7 / 9 1 left», the collapsed bar's. */
+/** «7 of 9 accepted · 1 commented · 1 to show · 2 to read»; `short` — «7 / 9 · 1 to show · 2 to read», the collapsed bar's. */
 export function ToldProgress({
   count,
   short,
@@ -69,11 +73,8 @@ export function ToldProgress({
   const view = useReviewView();
   const opens = useLeftOpens();
   const notTaken = useNotTaken();
-  const { accepted, total, told } = count;
-  const { open, commented } = told;
-  const unseen = told.accepted.filter((r) => r.unseen).length;
+  const { accepted, total, commented } = count;
   const after = afterCount(count);
-  const left = TOLD_COUNT.left(open.length);
   const link =
     "cursor-pointer font-medium text-foreground underline decoration-dotted underline-offset-2";
   return (
@@ -86,35 +87,14 @@ export function ToldProgress({
       {...data}
     >
       <span data-reasons-count>
-        {short ? `${accepted} / ${total}` : `${accepted} of ${total} accepted`}
+        {total === 0
+          ? QUIET.nothing
+          : short
+            ? `${accepted} / ${total}`
+            : `${accepted} of ${total} accepted`}
       </span>
-      {unseen > 0 && (
-        <>
-          {" · "}
-          <b className="font-medium text-kind-changed-ink" data-testid="unseen-count">
-            {withoutSeeing(unseen)}
-          </b>
-        </>
-      )}
-      {commented.length > 0 && !short && ` · ${TOLD_COUNT.commented(commented.length)}`}
-      {open.length > 0 && (
-        <>
-          {" · "}
-          {opens ? (
-            <button
-              type="button"
-              className={link}
-              title={TOLD_COUNT.leftHint}
-              data-testid="open-left"
-              onClick={openLeftNow}
-            >
-              {left}
-            </button>
-          ) : (
-            left
-          )}
-        </>
-      )}
+      {commented > 0 && !short && ` · ${TOLD_COUNT.commented(commented)}`}
+      <LeftCount count={count} opens={opens} />
       {after && ` · ${after}`}
       {view && notTaken && (
         <>
@@ -135,15 +115,23 @@ export function ToldProgress({
   );
 }
 
-/** A segment a change, in the order of the list: accepted, commented (waits for the agent), still to decide. */
-export const toldSegments = (told: ToldCount["told"]): Array<"done" | "commented" | "open"> =>
-  [
-    ...told.accepted.map((r) => ({ n: r.n, is: "done" as const })),
-    ...told.commented.map((r) => ({ n: r.n, is: "commented" as const })),
-    ...told.open.map((r) => ({ n: r.n, is: "open" as const })),
-  ]
-    .sort((a, b) => a.n - b.n)
-    .map((x) => x.is);
+type Segment = "done" | "commented" | "open";
+
+/**
+ * A segment a decision, as `total` counts them: the cards in the order of the list — accepted, commented (waits for the agent), still
+ * to decide —, then «Nothing differs» as one. What is only read is no part of them.
+ */
+export function toldSegments(told: ToldCount["told"]): Segment[] {
+  const rows = [
+    ...told.accepted.map((r) => ({ r, is: "done" as Segment })),
+    ...told.commented.map((r) => ({ r, is: "commented" as Segment })),
+    ...told.open.map((r) => ({ r, is: "open" as Segment })),
+  ].sort((a, b) => a.r.n - b.r.n);
+  const block = rows.flatMap((x) => (x.r.pile === "same" ? [x.is] : []));
+  const whole = (["open", "commented", "done"] as const).find((is) => block.includes(is));
+  const cards = rows.flatMap((x) => (x.r.pile === "to-show" ? [x.is] : []));
+  return [...cards, ...(whole ? [whole] : [])];
+}
 
 /** The ways on of the branch on screen; null — nobody told it, its review has not come, or the review is over. */
 export function useToldWays(): ToldWays | null {

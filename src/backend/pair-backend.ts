@@ -7,6 +7,8 @@ import { type CounterReader, createCounterReader } from "../db/counters.js";
 import { diffSchema, readSchema } from "../db/schema.js";
 import { runtime } from "../pairs/steps.js";
 import { dbLife, type Pair, type Side } from "../types.js";
+import { DataLedger } from "./data-ledger.js";
+import { readLedger, writeLedger } from "./ledger-file.js";
 import { PairObserver } from "./observer.js";
 import { PartedTables } from "./tables.js";
 import type { AskAgain, SchemaChange, Trace } from "./types.js";
@@ -41,11 +43,14 @@ export interface TrafficHooks {
 export class PairBackend {
   private observers = new Map<string, { obs: PairObserver; readers: CounterReader[] }>();
   /**
-   * Per pair, the tables its databases differ on by the person's steps — kept
+   * Per pair, the tables its databases differ on by the person's steps, and whose writes they hold (data-ledger.ts) — kept
    * past its observers (a restart keeps the databases), forgotten once the databases get their data anew (`dbFilled`)
    * and with the pair (`follow`).
    */
-  private parted = new Map<string, PartedTables>();
+  private kept = new Map<string, { parted: PartedTables; ledger: DataLedger }>();
+
+  /** `since` — when the keeper began: of databases older than it only the record of the keeper before says who wrote (ledger-file.ts). */
+  constructor(private readonly since = Date.now()) {}
 
   /**
    * Follows the keeper's pairs: a pair that changed may have got its data anew (a seed, a reset to a point) — the
@@ -54,12 +59,14 @@ export class PairBackend {
    */
   follow(pairs: PairEvents): void {
     pairs.on("change", (pair) => this.dbFilled(pair));
-    pairs.on("removed", (hash) => this.parted.delete(hash));
+    pairs.on("removed", (hash) => this.kept.delete(hash));
   }
 
   /** The pair's databases are of the life `dbLife` says now: another life than before forgets what parted them. */
   dbFilled(pair: Pair): void {
-    this.parted.get(pair.hash)?.living(dbLife(pair));
+    const kept = this.kept.get(pair.hash);
+    kept?.parted.living(dbLife(pair));
+    kept?.ledger.living(dbLife(pair));
   }
 
   /** The traffic hooks of the pair; its observer (and database readers) start on first use. */
@@ -77,10 +84,19 @@ export class PairBackend {
   }
 
   private observerFor(pair: Pair, config: Config): PairObserver {
-    let parted = this.parted.get(pair.hash);
-    if (!parted) {
-      parted = new PartedTables(dbLife(pair));
-      this.parted.set(pair.hash, parted);
+    let kept = this.kept.get(pair.hash);
+    if (!kept) {
+      const life = dbLife(pair);
+      kept = {
+        parted: new PartedTables(life),
+        ledger: new DataLedger(
+          life,
+          life !== undefined && life >= this.since,
+          readLedger(pair.dir),
+          (record) => writeLedger(pair.dir, record),
+        ),
+      };
+      this.kept.set(pair.hash, kept);
     }
     const have = this.observers.get(pair.hash);
     if (have) return have.obs;
@@ -97,7 +113,7 @@ export class PairBackend {
     const obs = new PairObserver({
       readCounters,
       readTables: base ? () => base.reads() : null,
-      parted,
+      ...kept,
     });
     this.observers.set(pair.hash, { obs, readers: Object.values(readers) });
     return obs;
@@ -126,7 +142,7 @@ export class PairBackend {
    * «removed» (`follow`).
    */
   async closePair(hash: string, removed = false) {
-    if (removed) this.parted.delete(hash);
+    if (removed) this.kept.delete(hash);
     const o = this.observers.get(hash);
     if (!o) return;
     this.observers.delete(hash);

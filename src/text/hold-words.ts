@@ -1,33 +1,22 @@
 // What is said in place of «ready to merge» while everything is accepted and the merge is held — one row per hold: the
 // head's word (also `twinfork status` and the status line), the card over the list, the merge dialog before the press.
-// A leaf: plain strings, no imports.
+// Plain strings.
+import { LEFT, MERGE } from "./pile-words.js";
 
 /** What holds the merge once everything is accepted (portal/app/compare/review/merge-standing.ts). */
-export type Held = "paused" | "comparing" | "not-compared" | "untold" | "unviewed";
+export type Held = "paused" | "comparing" | "not-compared" | "untold" | "unread";
 
 const them = (n: number): string => (n === 1 ? "it" : "them");
 
 const NOT_ON_SCREEN = "This round's page has not been compared on screen.";
 const MAY_BRING = "This page is not compared yet — it may bring new items.";
 
-/**
- * Of what is accepted, how many nothing of was ever on screen: after «3 of 4 accepted» in the head, the dialog, `twinfork
- * status`, `feedback.md` and the subjects of the commits — one number, one set of words.
- */
-export const withoutSeeing = (n: number): string => `${n} without seeing ${them(n)}`;
-
-/** The same where no count of the accepted stands before it: under the list of the changes, all of them accepted. */
-export const acceptedUnseen = (n: number): string => `${n} accepted without seeing ${them(n)}`;
-
-/** Over the names of what was accepted without seeing it: the card's block, the dialog's, the command line's refusal. */
-export const unviewedList = (n: number): string => `${acceptedUnseen(n)}:`;
-
 /** Of a branch told as changes: how much of its diff no change names. */
 export const untoldPieces = (n: number): string =>
   `${n} ${n === 1 ? "piece" : "pieces"} of the code in no change`;
 
 interface HoldWords {
-  /** After «9 of 9 accepted · »; `n` — of `untold` the pieces in no change, else what was accepted without seeing it. */
+  /** After «9 of 9 accepted · »; `n` — of `untold` the pieces in no change, of `unread` what cannot be shown and is not read. */
   head: (n: number) => string;
   card: { title: string; text: (accepted: number, total: number, n: number) => string };
   /** The merge dialog; `box` — why, over the files if there are any. `paused` says its own reason (unavailable-words.ts). */
@@ -74,16 +63,17 @@ export const HOLD_WORDS: Record<Held, HoldWords> = {
       box: (n) => `The agent named no change for ${n === 1 ? "this piece" : "these pieces"}:`,
     },
   },
-  unviewed: {
-    head: withoutSeeing,
+  unread: {
+    head: LEFT.toRead,
     card: {
-      title: "Accepted, not all of it seen",
+      title: "Accepted, not all of it read",
       text: (accepted, total, n) =>
-        `${accepted} of ${total} accepted. ${n} of them ${n === 1 ? "was" : "were"} never on screen.`,
+        `${accepted} of ${total} accepted. ${n === 1 ? "1 change cannot be shown and is" : `${n} changes cannot be shown and are`} not read.`,
     },
     dialog: {
-      title: (n) => `Merge with ${n} accepted without seeing ${them(n)}?`,
-      box: unviewedList,
+      title: (n) => MERGE.title({ notRead: n }),
+      box: (n) =>
+        `${n === 1 ? "This change" : "These changes"} cannot be shown, and nobody read ${them(n)}:`,
     },
   },
 };

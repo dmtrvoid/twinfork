@@ -27,6 +27,8 @@ export const ALIKE = "several identical";
 export const NO_OPTION = "no such option to choose";
 /** A typing step on what is no field: an editable block (CodeMirror, ProseMirror) takes a `keys` step, not `input`. */
 export const NOT_A_FIELD = "the target is not an input — an editor takes a «keys» step";
+/** A request step (`request`) whose version's server did not answer it in the step's time. */
+export const NO_ANSWER = "the server gave no answer in time";
 
 export const ONE_VERSION = {
   /** The chip beside the item's name: the item has no verdict of where it broke. */

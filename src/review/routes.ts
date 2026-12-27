@@ -6,13 +6,18 @@
 //   POST review/seen     {upsert?, files?, gone?, drop?, moved?, seenOn?, opened?} → { review, readiness }; `opened` —
 //                        the branch commit whose page the tab compared (the round is opened)
 //   POST review/say      {item, type, text?, question?, note?, part?, batch?} → { message }; `batch` — an accept sent
-//                        with others: 409 on a critical test item
+//                        with others: 409 on a critical test item; an accept of an edit nothing of which was shown: 409
 //                        comment on a change of a branch told as reasons: {item: <the branch>, type: "remark", text, reason:
 //                        <its key>, change?: {name, part?}, lines? | decision?}; the accept of the change goes with it
 //                        objection to an Effect: {item: <root>, type: "objection", effect, text?};
 //                        its withdrawal: {item, type: "withdraw", re: <objection id>}
 //   POST reasons/accept  {keys, on, unseen?} the person accepts changes of a branch told as reasons, or takes that back: by the keys
-//                        of the changes and of their parts → { review, readiness }
+//                        of the changes and of their parts → { review, readiness }; 409 on one of a block below,
+//                        and on an older commit
+//   POST review/same     {ids, on} the one accept of «Nothing differs», or that taken back: the rows the screen drew, by the uids of
+//                        edits or the keys of changes; of them only what stands there now is accepted → { review, readiness };
+//                        409 on an older commit
+//   POST review/read     {ids, on} what cannot be shown is marked read, or not read; the rest as above
 //   POST review/start-over   {} every accept and remark of the person is taken back, the items are counted as new
 //                        → { review, readiness }; 409 on an older commit
 //   POST review/return   {updateFromMain?, commit?} the branch goes back to the agent → whatever `returnWork`
@@ -44,6 +49,7 @@ import { REASON_KEY } from "../reasons/key.js";
 import { type PairCtx, type Route, readJson, send } from "../router.js";
 import { ensureTwinforkDir } from "../state.js";
 import { olderRefusal } from "../text/older-words.js";
+import { GATE } from "../text/pile-words.js";
 import type { AgentStopped, AgentTurn, Pair, Returned, WakeState } from "../types.js";
 import { changesOf, followed, type Told } from "./changes.js";
 import { codeOf } from "./code.js";
@@ -52,7 +58,14 @@ import { readiness } from "./readiness.js";
 import { RemarkGroupSchema, SubjectSchema } from "./schema.js";
 import type { ReturnAsk } from "./service.js";
 import type { ReviewStore, SayInput, SeenUpdate } from "./store.js";
-import type { KeptFolder, MergeAsk, Subject, Switched, UncommittedWork } from "./types.js";
+import type {
+  KeptFolder,
+  MergeAsk,
+  MergeResult,
+  Subject,
+  Switched,
+  UncommittedWork,
+} from "./types.js";
 
 export interface ReviewRoutesDeps {
   /** Main checkout of the reviewed repo. */
@@ -96,7 +109,9 @@ export interface ReviewRoutesDeps {
   /** Open it in the agent's app; false — none, or the opener could not start. */
   openChat(pair: Pair): Promise<boolean>;
   /** `req` — the request it came in: where the review's compare screen opens is said by its socket (a refusal names it). */
-  merge(pair: Pair, force: boolean, req: IncomingMessage, how: MergeAsk): Promise<unknown>;
+  merge(pair: Pair, force: boolean, req: IncomingMessage, how: MergeAsk): Promise<MergeResult>;
+  /** The merge went and its answer is sent: both versions stop. */
+  merged(pair: Pair): void;
   /** The project's folder a merge would leave on its branch, main being open nowhere; null — main is open in a folder. */
   folderKept(): Promise<KeptFolder | null>;
   /** That folder goes to main: the person's press after the merge. */
@@ -137,8 +152,19 @@ const AcceptBody = z.object({
     .min(1)
     .max(64),
   on: z.boolean({ error: "on — true or false" }),
-  /** Accepted without seeing it: its way did not lead to it, or it has none. */
+  /** A page of an earlier Twinfork accepts without seeing it, and says so: refused. */
   unseen: z.boolean().optional(),
+});
+
+/** The rows of a block of the panel, as it was drawn (`Readiness.same`, `Readiness.reads`). */
+const RowsBody = z.object({
+  ids: z
+    .array(z.string().max(4096), {
+      error: "ids — the rows, by the uids of edits or the keys of changes",
+    })
+    .min(1)
+    .max(1000),
+  on: z.boolean({ error: "on — true or false" }),
 });
 
 const SayBody = z.discriminatedUnion(
@@ -151,6 +177,7 @@ const SayBody = z.discriminatedUnion(
       question: z.boolean().optional(),
       fix: z.boolean().optional(),
       re: z.string().optional(),
+      ask: z.literal("proof").optional(),
       group: RemarkGroupSchema.optional(),
       reason: z.string().regex(REASON_KEY, { error: "reason — a reason's key" }).optional(),
       change: z.object({ name: z.string(), part: z.string().optional() }).optional(),
@@ -307,9 +334,33 @@ export function reviewRoutes(deps: ReviewRoutesDeps): Route<PairCtx>[] {
       method: "POST",
       path: "/api/pairs/:hash/reasons/accept",
       handler: async (ctx) => {
+        latest(ctx.pair);
         const { keys, on, unseen } = await body(ctx, AcceptBody);
+        if (on && unseen) throw new HttpError(409, GATE.notShown);
         const store = await storeOf(ctx.pair);
-        store.acceptChanges(keys, on, deps.told(ctx.pair), unseen);
+        store.acceptChanges(keys, on, deps.told(ctx.pair));
+        send(ctx.res, 200, snapshot(store, ctx.pair));
+      },
+    },
+    {
+      method: "POST",
+      path: `${review}/same`,
+      handler: async (ctx) => {
+        latest(ctx.pair);
+        const { ids, on } = await body(ctx, RowsBody);
+        const store = await storeOf(ctx.pair);
+        store.acceptSame(ids, on, deps.told(ctx.pair));
+        send(ctx.res, 200, snapshot(store, ctx.pair));
+      },
+    },
+    {
+      method: "POST",
+      path: `${review}/read`,
+      handler: async (ctx) => {
+        latest(ctx.pair);
+        const { ids, on } = await body(ctx, RowsBody);
+        const store = await storeOf(ctx.pair);
+        store.markRead(ids, on, deps.told(ctx.pair));
         send(ctx.res, 200, snapshot(store, ctx.pair));
       },
     },
@@ -397,7 +448,10 @@ export function reviewRoutes(deps: ReviewRoutesDeps): Route<PairCtx>[] {
         latest(ctx.pair);
         const { force, seen, checked, without } = await body(ctx, MergeBody);
         const how = { seen, checked, without };
-        send(ctx.res, 200, await deps.merge(ctx.pair, force === true, ctx.req, how));
+        const done = await deps.merge(ctx.pair, force === true, ctx.req, how);
+        send(ctx.res, 200, done);
+        // The page has its answer first: its window says that the versions stop, not that they went.
+        if (done.ok) deps.merged(ctx.pair);
       },
     },
     {

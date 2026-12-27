@@ -38,6 +38,20 @@ export const PREPARE = {
     untold: (n: number) =>
       n === 1 ? "1 piece of the code is in no change" : `${n} pieces of the code are in no change`,
   },
+  opens: {
+    name: "Every change opens by itself",
+    now: "Twinfork tries the way to each of them",
+    all: (n: number) => (n === 1 ? "it reached its place" : `${n} of ${n} reached their place`),
+    /** Not all of them: the row is no word of success then. */
+    some: (n: number, of: number) => `${n} of ${of} open by themselves`,
+    missed: (n: number) =>
+      n === 1 ? "1 did not reach its place" : `${n} did not reach their place`,
+    /** The agent named no steps to them. */
+    unwayed: (n: number) => (n === 1 ? "1 has no steps to it" : `${n} have no steps to them`),
+    unchecked: (n: number) => `${n} not checked`,
+    /** For a screen reader, in place of the state's own word: some were checked, and none of them is wrong. */
+    partly: "Partly checked:",
+  },
   /** Beside the words of a step that goes on: how long it has. */
   soFar: (time: string) => `${time} so far`,
   /** The state of a step, for a screen reader: the mark beside it is a drawing. */

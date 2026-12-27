@@ -44,6 +44,7 @@ import type { RoundKind } from "../../../round/slice.js";
 import type { BranchCommits, DbPoint, Pair, Returned, Side } from "../../../types.js";
 import type { AgentHere, ReviewState, StartResult } from "../../keeper";
 import { createStore } from "../store";
+import type { OldData, Preparing } from "./fresh-play";
 import { clearRefusal, endsRefusal, itemLeft } from "./review/refusal";
 
 /** The open change whose code stands under the site. */
@@ -162,6 +163,10 @@ export type CompareState = SessionState & {
   places: PlacesReply | null;
   /** Can an agent take a remark of this branch, and how to connect one; null — not asked yet. */
   agent: AgentHere | null;
+  /** A way is about to be played (fresh-play.ts); `back` — both databases go back for it first. */
+  preparing: Preparing | null;
+  /** The ways last played on other data than the review began with, by their names. */
+  oldData: Readonly<Record<string, OldData>>;
 };
 
 const openedKey = (s: Pick<CompareState, "review">, path: string): string =>
@@ -332,6 +337,11 @@ export interface CompareActions {
   /** Scenarios one after another; verdicts and the summary come in state.scenarios. */
   /** `auto` — the screen starts them by itself (the agent's scenarios on opening), not the person. */
   playScenarios(items: PlayItem[], mode: "all" | "step", auto?: boolean): void;
+  /**
+   * A way played from the data the review began with: if only plays wrote since, both databases are put back first. `putBack` —
+   * whoever wrote: the person said so. Resolves with whether it was played — another play, or «Stop», may have taken its place.
+   */
+  playAfresh(items: PlayItem[], mode: "all" | "step", putBack?: boolean): Promise<boolean>;
   /** The window goes out round the place a show brought to, in each version that has it, and comes back (compare/showing.ts). */
   showPlace(place: Anchor): void;
   /** What is inside the open change of a branch told as reasons, to be found on the site (compare/parts-here.ts); null — none. */
@@ -355,11 +365,15 @@ export interface CompareActions {
   stopRecording(): RecordedScenario | null;
   /** A verdict or a remark on a review item. */
   say(item: string, input: SayInput): Promise<void>;
-  /** A change of a branch told as reasons accepted by its keys and its parts', or that taken back; `unseen` — accepted without seeing it. */
-  acceptChanges(keys: readonly string[], on: boolean, unseen?: boolean): Promise<void>;
+  /** A change of a branch told as reasons accepted by its keys and its parts', or that taken back. */
+  acceptChanges(keys: readonly string[], on: boolean): Promise<void>;
+  /** The one accept of «Nothing differs», or that taken back: the rows as they were drawn (`Readiness.same`). */
+  acceptSame(ids: readonly string[], on: boolean): Promise<void>;
+  /** What cannot be shown marked read, or not read, by its rows (`Readiness.reads`): it is never accepted. */
+  markRead(ids: readonly string[], on: boolean): Promise<void>;
   /** «Start over»: every accept and comment of the person is taken back (the keeper clears them, the screen follows its event). */
   startOver(): Promise<void>;
-  /** «Accept»: accept the item, then select the next one nobody has looked at (nextUnseen). */
+  /** «Accept»: accept the item, then select the next one nobody has decided on (main-act.ts `nextToDecide`). */
   accept(item: string): Promise<void>;
   /**
    * «Send back to agent»: commits feedback.md and the rest into the branch; `updateFromMain` — it
@@ -447,12 +461,10 @@ export interface CompareActions {
    */
   restart(): Promise<StartResult>;
   /**
-   * «Review the new tip» / «Start on the new tip» / «Try now»: both versions restart on
+   * «Show latest» / «Start on the new tip» / «Try now»: both versions restart on
    * the branch tip (the start of `twinfork review`); «limit» — as `restart`.
    */
   reviewTip(opts?: { committed?: boolean }): Promise<StartResult>;
-  /** «Always show latest» on or off (`Pair.followEdits`); the pair's events say the rest. */
-  followEdits(on: boolean): Promise<void>;
   /** The branch's commits, newest first, for the commit pill (`CommitPicker.tsx`). */
   commits(): Promise<BranchCommits>;
   /**
@@ -554,6 +566,8 @@ export function initialState(): CompareState {
     openedFiles: [],
     places: null,
     agent: null,
+    preparing: null,
+    oldData: {},
   };
 }
 
@@ -660,7 +674,7 @@ export function simpleStore(
 }
 
 /**
- * The three ways a decision is written — by a button, a key, a row of the lens, «Earlier» or the composer: one the
+ * The ways a decision is written — by a button, a key, a row of the lens, «Earlier» or the composer: one the
  * review takes ends the line of an earlier refusal, whatever entry made either (review/refusal.ts).
  */
 const endingRefusals = (actions: CompareActions): CompareActions => ({
@@ -668,6 +682,8 @@ const endingRefusals = (actions: CompareActions): CompareActions => ({
   say: endsRefusal(actions.say),
   accept: endsRefusal(actions.accept),
   acceptChanges: endsRefusal(actions.acceptChanges),
+  acceptSame: endsRefusal(actions.acceptSame),
+  markRead: endsRefusal(actions.markRead),
 });
 
 /**

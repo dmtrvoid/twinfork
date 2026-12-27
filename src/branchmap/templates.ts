@@ -10,6 +10,12 @@ export function matches(template: string, address: string): boolean {
   return paramsOf(template, address) !== null;
 }
 
+/** Every address a page answers at: its own, and the others its server gives it out by (`RouteDef.also`). */
+export const addressesOf = (page: { template: string; also?: readonly string[] }): string[] => [
+  page.template,
+  ...(page.also ?? []),
+];
+
 /** A parameter as code writes it: `[id]`, `[...rest]`, `{id}`, `<id>` — `:id`, `:rest*`. */
 const step = (seg: string) =>
   !/^[[{<]/.test(seg)

@@ -68,13 +68,25 @@ export interface RunnerHost {
   /** The target in `side`: as recorded for it, or translated through the matching. */
   anchorFor(side: Side, s: TrailStep): Anchor | null;
   nextAct(): number;
-  /** Both versions did a step; `navTo` — the address it led to, if it changed. */
-  walked(step: TrailStep, navTo: string | null): void;
+  /** A step goes out in both versions: what the one before it set off is over. */
+  goes(): void;
+  /**
+   * Both versions did a step; `navTo` — the address it led to, if it changed. `began` — when each began it, by its agent's
+   * clock; null — not told, or done in one only. `rested` — both pages came to rest after it.
+   */
+  walked(
+    step: TrailStep,
+    navTo: string | null,
+    began: Record<Side, number> | null,
+    rested: boolean,
+  ): void;
   /**
    * both versions performed a step, beginning at these moments — each by
    * its own act, one action of the run: it borders the data windows like a mirrored action.
    */
   acted(at: Record<Side, number>): void;
+  /** A request step goes out in both versions, each by its own act: its answers are to be compared. */
+  asks(step: TrailStep, acts: Record<Side, number>): void;
 }
 
 export type RunOutcome =
@@ -131,6 +143,13 @@ export class Runner {
   }
   get goal(): RunGoal | null {
     return this.run?.goal ?? null;
+  }
+
+  /** The address the run is opening in the versions; null — it opens none now. */
+  get opening(): string | null {
+    const r = this.run;
+    const s = r?.steps[r.at]?.step;
+    return s?.type === "goto" ? s.path.split("#")[0] || "/" : null;
   }
 
   /**
@@ -296,8 +315,10 @@ export class Runner {
       this.run = null;
       return [];
     }
+    this.host.goes();
     for (const side of SIDES) r.from[side] = this.host.snap(side)?.path ?? null;
     const out: Command[] = [];
+    const acts: Partial<Record<Side, number>> = {};
     if (s.step.type === "goto") {
       // The address goes to the versions whole, as it was typed; the route it names has no fragment (a snapshot's `path`
       // has none) — that is what the wait matches. An address with a fragment is loaded for real, wherever the page stands.
@@ -327,10 +348,14 @@ export class Runner {
         continue;
       }
       const act = this.host.nextAct();
+      acts[side] = act;
       r.wait[side] = { kind: "perform", act };
       const looks = lacking.includes(side) ? SHOW_LACKING_MS : STEP_TIMEOUT_MS;
       out.push(performIn(side, act, s.step, this.host.anchorFor(side, s), looks));
     }
+    const { base, branch } = acts;
+    if (s.step.type === "request" && base !== undefined && branch !== undefined)
+      this.host.asks(s, { base, branch });
     r.deadline = now + STEP_TIMEOUT_MS + REPLY_GRACE_MS;
     return out;
   }
@@ -349,14 +374,21 @@ export class Runner {
     return side ? r.went[side] : null;
   }
 
+  /** When each version began the step both have done; null — one did not do it, or did not say when (a goto). */
+  private began(): Record<Side, number> | null {
+    const { base, branch } = this.run?.wait ?? {};
+    return base?.kind === "ok" && branch?.kind === "ok" && base.t0 !== null && branch.t0 !== null
+      ? { base: base.t0, branch: branch.t0 }
+      : null;
+  }
+
   /** Both versions did the current step: once their pages are at rest, the next one, or a pause in step mode. */
   private advance(now: number): Command[] {
     const r = this.run;
     if (!r || SIDES.some((s) => r.wait[s]?.kind !== "ok")) return [];
+    const began = this.began();
     if (!r.resting) {
-      const { base, branch } = r.wait;
-      if (base?.kind === "ok" && branch?.kind === "ok" && base.t0 !== null && branch.t0 !== null)
-        this.host.acted({ base: base.t0, branch: branch.t0 });
+      if (began) this.host.acted(began);
       r.resting = true;
       r.deadline = now + STEP_REST_MAX_MS;
     }
@@ -366,7 +398,7 @@ export class Runner {
     }
     r.resting = false;
     const done = r.steps[r.at];
-    if (done) this.host.walked(done, this.led());
+    if (done) this.host.walked(done, this.led(), began, !r.restless);
     r.at += 1;
     r.wait = { base: null, branch: null };
     r.went = { base: null, branch: null };

@@ -1,6 +1,7 @@
 // The agents Twinfork has an adapter for. The core (the CLI, the environment of a pair) asks this
 // list and the AgentAdapter interface, and names no agent: a new agent is a new adapter file next
 // to claude-code.ts and a line here.
+import { adapterStateDir } from "../state.js";
 import { claudeCodeAdapter } from "./claude-code.js";
 import type { AgentAdapter } from "./types.js";
 
@@ -17,6 +18,23 @@ export function shellSession(env: NodeJS.ProcessEnv = process.env): string | nul
     if (id) return id;
   }
   return null;
+}
+
+/**
+ * The command that runs now is the agent's answer to a person who asked for the review of `branch` in its chat
+ * (`AgentAdapter.asked`): that chat's hooks may follow it. A command of a person's own terminal belongs to no chat.
+ */
+export async function askedInChat(
+  mainRoot: string,
+  branch: string,
+  root: string,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<void> {
+  for (const a of ADAPTERS) {
+    const id = a.shellSession?.(env);
+    if (!id) continue;
+    return await a.asked?.(adapterStateDir(mainRoot, a.name), id, branch, root);
+  }
 }
 
 /** The variable belongs to some agent's own session (see AgentAdapter.sessionEnv). */

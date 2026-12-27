@@ -3,7 +3,7 @@
 // document, whatever other tab shows the same version. The portal maps
 // the URLs to source files of the branch (src/branchmap/modules.ts).
 
-import type { DrawnComponent, DrawnElement } from "../compare/protocol.js";
+import { ALL_NAMED, type DrawnComponent, type DrawnElement } from "../compare/protocol.js";
 import type { FrontFacts } from "../data/types.js";
 
 /** Resource Timing keeps 250 entries by default; a dev server's module graph is larger. */
@@ -86,40 +86,45 @@ export class LoadedModules {
 /**
  * The React components this document drew on each page (`FrontFacts.comps`: the name, the file as served —
  * «/src/components/X.tsx» — and the line), told once each per page — the branch map tells «loaded, not drawn» from «drawn,
- * nothing differs» by them, component by component: a file with a page and its closed dialog drew the page alone. Facts of
+ * nothing differs» by them, component by component: a file with a page and its closed dialog drew the page alone. One whose file
+ * the page does not know is told by its name alone (`FrontFacts.unplaced`), and that all are named — by `ALL_NAMED`. Facts of
  * a passing snapshot (`PassingStates`) tell their new components as passing; one told so is told again once a kept
  * snapshot draws it.
  */
 export class DrawnModules {
   /** Page → component → told only as passing so far. */
   private told = new Map<string, Map<string, boolean>>();
+  /** The pages told to be read in part. */
+  private cut = new Set<string>();
   /** The same of the elements. */
   private toldElements = new Map<string, Map<string, boolean>>();
 
   /**
    * What to report on `page` after these facts: the components not told there yet (`passing` — the facts are of a passing
    * snapshot; else also the files told there only as passing); on a page not reported yet, even none (it drew no
-   * component of the app). Null — nothing to report, or no sources to tell (a production build, no React).
+   * component of the app), nor on one `cut` — larger than is read — for the first time. Null — nothing to report, or no sources to tell (a production build, no React).
    */
   take(
     page: string,
-    facts: Pick<FrontFacts, "react" | "comps">,
+    facts: Pick<FrontFacts, "react" | "comps" | "unplaced">,
     passing = false,
+    cut = false,
   ): DrawnComponent[] | null {
     if (facts.react !== "dev") return null;
     const had = this.told.get(page);
-    const fresh = untold(
-      this.told,
-      page,
-      facts.comps.flatMap(({ name, src }) =>
-        src?.file.startsWith("/")
-          ? // A line of the served file says nothing of the source: the name alone is told then.
-            [{ file: src.file, name, ...(src.unmapped ? {} : { line: src.line }) }]
-          : [],
-      ),
-      passing,
+    const placed = facts.comps.flatMap(({ name, src }): DrawnComponent[] =>
+      src?.file.startsWith("/")
+        ? // A line of the served file says nothing of the source: the name alone is told then.
+          [{ file: src.file, name, ...(src.unmapped ? {} : { line: src.line }) }]
+        : [],
     );
-    return had && !fresh.length ? null : fresh;
+    const { names = [], all } = facts.unplaced ?? {};
+    const named = names.map((c) => ({ file: "", ...c }));
+    const drew = [...placed, ...named, ...(all ? [ALL_NAMED] : [])];
+    const fresh = untold(this.told, page, drew, passing);
+    const news = cut && !this.cut.has(page);
+    if (news) this.cut.add(page);
+    return had && !fresh.length && !news ? null : fresh;
   }
 
   /** Of the elements drawn on `page` (`ReactFacts.written`), those not told there yet; `passing` — as in `take`. */

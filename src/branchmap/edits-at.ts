@@ -11,7 +11,7 @@ const SERVICE_DIRS = [".twinfork/", ".claude/", ".idea/"];
 
 /**
  * The branch's edits against base, and the files they were read from; null — git could not say. `roots` — the folders of the
- * project's services and packages, as `readDiff` gives them. `unread` — the files whose text git did not hand over: they are
+ * project's services and packages, `loaded` — the texts the app loads, as `readDiff` gives them. `unread` — the files whose text git did not hand over: they are
  * items till it does, worth asking again.
  */
 export async function editsAt(
@@ -19,6 +19,7 @@ export async function editsAt(
   base: string,
   branch: string,
   roots: readonly string[],
+  loaded?: ReadonlySet<string>,
 ): Promise<{ edits: BranchEdit[]; files: EditedFile[]; unread: string[] } | null> {
   let changes: ReturnType<typeof changed>;
   try {
@@ -50,7 +51,7 @@ export async function editsAt(
     };
   });
   return {
-    edits: editsOf(files, roots),
+    edits: editsOf(files, roots, loaded),
     files,
     unread: files.filter((f) => f.untold === "unread").map((f) => f.path),
   };

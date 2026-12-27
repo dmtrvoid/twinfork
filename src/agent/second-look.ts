@@ -29,15 +29,16 @@ function unmark() {
 /**
  * `refused` hears of a request that would have written. Under the step engine's wrappers: they see what the page does.
  * `mark` — own-origin requests carry `LOOK_HEADER` (base's second open; the probe's port needs none, its origin is its own).
+ * `asks` — whether a request that only asks may go; it hears of each.
  */
-export function keepApart(refused: () => void, mark = true) {
+export function keepApart(refused: () => void, mark = true, asks = (_url: string) => true) {
   const fetchOf = window.fetch;
   window.fetch = function (input: RequestInfo | URL, init?: RequestInit) {
     const method = (
       init?.method ?? (input instanceof Request ? input.method : "GET")
     ).toUpperCase();
     const url = input instanceof Request ? input.url : String(input);
-    if (!isSafeMethod(method)) {
+    if (!isSafeMethod(method) || !asks(url)) {
       refused();
       return Promise.reject(new TypeError("Failed to fetch"));
     }
@@ -58,7 +59,7 @@ export function keepApart(refused: () => void, mark = true) {
     body?: Document | XMLHttpRequestBodyInit | null,
   ) {
     const m = asked.get(this);
-    if (m && !isSafeMethod(m.method)) {
+    if (m && (!isSafeMethod(m.method) || !asks(m.url))) {
       refused();
       // As a request the network failed: no answer, the page's own error path.
       queueMicrotask(() => {

@@ -1,7 +1,8 @@
 // The walk by buttons, in the portal's page: it opens the app out of sight in both versions (frames.ts), presses what
 // src/places/press.ts says next, compares, and asks the keeper whose change the state shows. Several states at once, none while
 // the person is busy. What base cannot follow is pressed in the branch alone. It ends when every edit looked for has a way,
-// when nothing is left to press, or after its share of presses and time.
+// when nothing is left to press, or after its share of presses and time. «done» says it left nothing unlooked: one whose share
+// ran out, that could not look at a state or had no app to walk is «stopped» — more may be behind (sought.ts).
 import type { BranchMap } from "../../branchmap/types.js";
 import { diffSnapshots } from "../../compare/diff.js";
 import { howDrawn } from "../../compare/drawn-how.js";
@@ -53,6 +54,9 @@ export class Presser {
     const mine = ++this.going;
     this.frames.close();
     const { client, pair } = this.deps;
+    // The walk this one takes over from tells nothing more: it did not end.
+    if (this.now?.state === "looking")
+      void client.pressed(pair, { ...this.now, state: "stopped" }).catch(() => {});
     const walk: PressSearch = { sha, app, path, state: "looking", tried: 0 };
     this.now = walk;
     const tell = (look?: PressLook) => client.pressed(pair, { ...walk }, look);
@@ -66,9 +70,11 @@ export class Presser {
           ? apps[0]
           : undefined;
       const map = await this.deps.map();
-      if (at && open())
-        await this.press(new Walk(this.frames, at, path, map, open), walk, tell, open);
-      walk.state = "done";
+      const whole =
+        !!at &&
+        open() &&
+        (await this.press(new Walk(this.frames, at, path, map, open), walk, tell, open));
+      walk.state = whole ? "done" : "stopped";
     } catch {
       // The versions or the keeper went away: what was found stays, and nothing is said of the rest.
       walk.state = "stopped";
@@ -84,14 +90,19 @@ export class Presser {
     walk: PressSearch,
     tell: (look: PressLook) => Promise<{ shows: string[] }>,
     open: () => boolean,
-  ): Promise<void> {
+  ): Promise<boolean> {
     const found = new Set<string>();
     const left = () => [...this.deps.wanted()].some((uid) => !found.has(uid));
     let spent = 0;
+    let over = false;
     const hand = async () => {
       for (;;) {
         await this.frames.quiet();
-        if (!open() || !left() || spent > WALK_MS || walk.tried >= PRESSES_MAX) return;
+        if (!open() || !left()) return;
+        if (spent > WALK_MS || walk.tried >= PRESSES_MAX) {
+          over = true;
+          return;
+        }
         const job = states.next();
         if (!job) {
           if (!states.going) return;
@@ -110,6 +121,7 @@ export class Presser {
       }
     };
     await Promise.all(Array.from({ length: AT_ONCE }, hand));
+    return !over && !states.missed;
   }
 
   /** The person begins to act: the pages open now wait for them. */
@@ -148,6 +160,8 @@ class Walk {
   private readonly compared = new Set<string>();
   /** Looks taken and not over: what they come to may have buttons of its own. */
   going = 0;
+  /** A state it came to was not looked at: a version did not answer, or what differs there could not be told. */
+  missed = false;
 
   private readonly code: Code;
   private readonly changed: (served: string) => boolean;
@@ -175,7 +189,9 @@ class Walk {
   async take(job: Job): Promise<PressLook | null> {
     this.going++;
     try {
-      return await this.look(job);
+      const look = await this.look(job);
+      if (!look) this.missed = true;
+      return look;
     } finally {
       this.going--;
     }
@@ -200,6 +216,8 @@ class Walk {
     });
     const { stopped } = branch;
     // What the button would have done nobody saw: the page is as it was, or shows its own failure.
+    // With no button pressed it is the page itself that was not seen.
+    if (stopped && !steps.length) this.missed = true;
     if (stopped)
       return {
         steps,
@@ -220,6 +238,7 @@ class Walk {
       paired: beyond ? null : new Set(diff.pairs.map(([, b]) => b)),
       fileOf: (i) => written.get(i),
       changed: this.changed,
+      clicked: new Set(branch.clicked),
     });
     const drew = facts
       ? howDrawn(
@@ -283,7 +302,7 @@ class Walk {
     beyond: boolean,
   ): Promise<Entry[]> {
     const judged = judge(base, branch, this.code);
-    if ("unread" in judged) return [];
+    if ("unread" in judged) return this.unjudged();
     const keyed = (e: Entry) => `${e.uid}␟${e.kind}␟${e.detail}`;
     const before = new Set(this.told);
     const untold = (e: Entry) => !before.has(keyed(e)) && !!this.told.add(keyed(e));
@@ -296,11 +315,18 @@ class Walk {
       ),
     );
     const [again, own] = rested;
-    if (!again || typeof again === "string" || again.failed !== undefined) return [];
-    if (!own || typeof own === "string" || own.failed !== undefined) return [];
+    if (!again || typeof again === "string" || again.failed !== undefined) return this.unjudged();
+    if (!own || typeof own === "string" || own.failed !== undefined) return this.unjudged();
     const still = judge(again, own, this.code);
-    if ("unread" in still) return [];
-    return notItself(still.entries.filter(untold), again.snapshot, base.snapshot) ?? [];
+    if ("unread" in still) return this.unjudged();
+    return (
+      notItself(still.entries.filter(untold), again.snapshot, base.snapshot) ?? this.unjudged()
+    );
+  }
+
+  private unjudged(): Entry[] {
+    this.missed = true;
+    return [];
   }
 }
 

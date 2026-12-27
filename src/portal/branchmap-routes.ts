@@ -4,8 +4,9 @@
 //                    (the pair up, a frame's report under the token, a change of the review); the map the keeper is
 //                    writing now is waited for, so no reader sees files the review does not have yet (map-writes.ts)
 //   POST loaded      {side, path, urls, app?}: files a document of a version loaded on a page
-//   POST drawn       {side, path, components: [{file, name, line?}], elements?: [{file, line, column?}], app?, how?}: the React components it drew
-//                    there, and where the elements it drew are written; `how` — not on a page that was compared (`HowDrawn`)
+//   POST drawn       {side, path, components: [{file, name, line?, byLibrary?}], elements?: [{file, line, column?}], app?, how?, cut?}: the React components it drew
+//                    there, and where the elements it drew are written; `how` — not on a page that was compared (`HowDrawn`); `cut` — it drew more than is read;
+//                    a component with no `file` is told by its name alone, one with neither says that all are named (`ALL_NAMED`)
 //   POST parted      {on}: the versions diverged on the screen, or no longer are: while they are, no
 //                    page becomes seen
 // A portal without branch maps (status only) answers 503.
@@ -30,7 +31,7 @@ const report =
       const elements = elementsOf(body.elements);
       if (!components || !elements) return bad();
       const how = body.how === "alone" || body.how === "passing" ? body.how : "kept";
-      await live.drawn(pair, side, path, components, app, how, elements);
+      await live.drawn(pair, side, path, components, app, how, elements, body.cut === true);
     } else {
       if (!Array.isArray(urls)) return bad();
       await live.loaded(pair, side, path, urls.map(String), app);

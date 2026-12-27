@@ -1,13 +1,12 @@
 // What an edit's open card says of where it shows and of the ladder of a change nobody has seen yet (ladder.ts): the row «Where» — a place a line, its records
-// and the search for the one it shows on —, and under it the rung's words: the tests' proof, the ask to the agent, how to
-// connect one. The main button of the rung is the card's (`RungButton`, beside «Accept»); the rest is here.
+// and the search for the one it shows on —, and under it the rung's words: what was asked of the agent, how to connect one. The
+// main button of the rung is the card's (review/MainButton.tsx); the rest is here.
 import { Loader2 } from "lucide-react";
 import { type ReactNode, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import type { PressedWay, PressSearch } from "../../../../places/types.js";
-import type { EditSubject } from "../../../../review/types.js";
-import { EDIT_WORDS } from "../../../../text/edit-words.js";
+import type { EditSubject, ReadRow } from "../../../../review/types.js";
 import { LADDER_WORDS, PLACE_WORDS } from "../../../../text/place-words.js";
 import { nothingSeen, type Rung } from "../ladder";
 import { useCompare } from "../model";
@@ -19,7 +18,7 @@ import {
   pressFrom,
   stateWords,
 } from "../places-view";
-import { useSay } from "../review/ItemActions";
+import { askedLine } from "./pile-lines";
 import { Line } from "./RowParts";
 
 /**
@@ -204,55 +203,27 @@ export function EditWhere({
   );
 }
 
-/** Under «Where»: what the rung says — the tests' proof, nothing visible and who can show it, the agent's own word. */
-export function RungNote({ rung, edit }: { rung: Rung; edit: EditSubject }) {
-  if (rung.kind === "nowhere") {
-    const how = rung.nowhere?.how ?? "code";
-    return (
-      <div
-        className="mt-1.75 border-l border-border pl-2 text-meta text-muted-foreground"
-        data-testid="edit-nowhere"
-        data-how={how}
-      >
-        {/* The warm ink of «what the code says» (as «Where it shows, the code does not say» had): five seconds, f1/f2 — without it the
-            eye sat in the card 8 times of 10 instead of 10. */}
-        <p className="m-0 text-kind-changed-ink">
-          <b className="font-medium">{EDIT_WORDS.nothing}.</b>{" "}
-          {LADDER_WORDS.nowhere(how, rung.nowhere?.files)}
-        </p>
-        <p className="m-0 mt-0.5">{LADDER_WORDS.nowhereCaution(how)}</p>
-        {rung.asked && <p className="m-0 mt-0.5">{LADDER_WORDS.askedNowhere}</p>}
-      </div>
-    );
-  }
+/** Under «Where»: what the rung says — nothing visible and who can show it, the agent's own word. `asked` — what became of the ask. */
+export function RungNote({
+  rung,
+  edit,
+  asked,
+}: {
+  rung: Rung;
+  edit: EditSubject;
+  asked: ReadRow["asked"];
+}) {
   if (rung.n === 0) return null;
-  if (rung.kind === "tested")
-    return (
-      <div
-        className="mt-1.75 border-l border-border pl-2 text-meta text-muted-foreground"
-        data-testid="edit-tested"
-      >
-        <p className="m-0">
-          <b className="font-medium text-foreground">{LADDER_WORDS.tested}.</b>{" "}
-          {LADDER_WORDS.testedWhy(rung.tests)}
-        </p>
-      </div>
-    );
-  const missed = "missed" in rung ? rung.missed : undefined;
   return (
     <div className="mt-1.75 border-t border-border pt-1" data-testid="edit-rung" data-rung={rung.n}>
       <p className="m-0 text-meta font-medium">{LADDER_WORDS.nothingVisible}</p>
       {edit.testsDiffer?.length ? <Line>{LADDER_WORDS.testsDiffer(edit.testsDiffer)}</Line> : null}
       {edit.testsRunning && <Line>{LADDER_WORDS.testsRunning}</Line>}
-      {missed && <Line className="text-kind-changed-ink">{LADDER_WORDS.missed(missed)}</Line>}
-      {rung.kind === "ask" && !missed && (
-        <Line>{rung.asked ? LADDER_WORDS.asked : LADDER_WORDS.askWhy}</Line>
-      )}
+      {asked && <Line>{askedLine(asked, Date.now())}</Line>}
       {rung.kind === "connect" && <ConnectAgent />}
       {edit.refactoring && (
         <Line className="italic">
-          {LADDER_WORDS.agentSays(edit.refactoring)}
-          {!edit.tested?.length && ` ${LADDER_WORDS.noTest}`}
+          {LADDER_WORDS.agentSays(edit.refactoring)} {LADDER_WORDS.noTest}
         </Line>
       )}
     </div>
@@ -287,37 +258,5 @@ export function ConnectAgent() {
         </pre>
       )}
     </>
-  );
-}
-
-/** Rung 2's main button: a ready remark to the agent — what is not visible and what to send; it goes back with «Send back». */
-export function AskAgent({
-  edit,
-  missed,
-  nowhere,
-}: {
-  edit: EditSubject;
-  missed?: string;
-  /** It changes nothing: the agent is asked to use it or remove it, not for a scenario. */
-  nowhere?: boolean;
-}) {
-  const { say, busy, can } = useSay();
-  if (!can) return null;
-  const text = nowhere
-    ? LADDER_WORDS.nowhereNote(edit.label, edit.nowhere?.how ?? "code")
-    : missed
-      ? LADDER_WORDS.askFixNote(edit.label, missed)
-      : LADDER_WORDS.askNote(edit.label);
-  return (
-    <Button
-      size="22"
-      variant="pri"
-      disabled={busy}
-      data-testid="ask-agent"
-      data-decision="remark"
-      onClick={() => void say(edit.uid, { type: "remark", text, fix: true })}
-    >
-      {nowhere ? LADDER_WORDS.askNowhere : missed ? LADDER_WORDS.askFix : LADDER_WORDS.ask}
-    </Button>
   );
 }

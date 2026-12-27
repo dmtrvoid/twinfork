@@ -1,17 +1,27 @@
 // The subjects of the commits Twinfork makes in a branch: the feedback it sends back, the final review it commits before a merge,
 // and the merge itself. Each says how much of the review is accepted — in decisions, the unit of the head of the panel
 // (review/decisions.ts).
-import { withoutSeeing } from "../text/hold-words.js";
 import { clip } from "../text/labels.js";
+import { LEFT } from "../text/pile-words.js";
 import type { Told } from "./changes.js";
 import type { DecisionCount } from "./types.js";
 
+/** What is left to the person, by what they do about it: missing — none, or it is not known (news of an earlier Twinfork). */
+export type Left = Partial<Pick<DecisionCount, "toShow" | "toAccept" | "toRead">>;
+
+/** `1 to show`, `1 to accept`, `2 not read`: those there are. Every place outside the portal says them from here. */
+export const leftWords = ({ toShow, toAccept, toRead }: Left): string[] => [
+  ...(toShow ? [LEFT.toShow(toShow)] : []),
+  ...(toAccept ? [LEFT.toAccept(toAccept)] : []),
+  ...(toRead ? [LEFT.notRead(toRead)] : []),
+];
+
 /**
- * `3 of 9 accepted`, `3 of 9 accepted, 1 without seeing it`: also the panel's merge dialog (merge-words.ts), `feedback.md` and
- * `twinfork status` (adapters/status-text.ts).
+ * `3 of 9 accepted`, `3 of 9 accepted, 6 to show, 1 not read`: also the panel's merge dialog (merge-words.ts), `feedback.md`,
+ * the news of a merge and `twinfork status` (adapters/status-text.ts).
  */
-export const acceptedWords = (d: Pick<DecisionCount, "accepted" | "total" | "unseen">): string =>
-  `${d.accepted} of ${d.total} accepted${d.unseen ? `, ${withoutSeeing(d.unseen)}` : ""}`;
+export const acceptedWords = (d: Pick<DecisionCount, "accepted" | "total"> & Left): string =>
+  [`${d.accepted} of ${d.total} accepted`, ...leftWords(d)].join(", ");
 
 /** What the subjects of Twinfork's own commits in a branch begin with. */
 const OWN = "twinfork: ";

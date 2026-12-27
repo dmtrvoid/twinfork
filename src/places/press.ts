@@ -1,11 +1,12 @@
 // The walk through an app by its buttons, for the edits no address leads to: which button of which state to press next. A state
 // is told by what it offers, not by its address — the app may have one for all of itself. First what the branch added, then what
-// its code draws, then the rest, the nearest states first; of buttons alike (the cells of a grid) a few. Pure: what a state
-// shows comes from the page that presses (page/presser.ts).
+// its code draws, then the rest, the nearest states first; of buttons alike (the cells of a grid) a few. After all of them, the
+// blocks that take a click and do not say so. Pure: what a state shows comes from the page that presses (page/presser.ts).
 import { AnchorIndex, anchorName } from "../compare/anchor.js";
 import type { Pressed, SnapNode, Snapshot } from "../compare/protocol.js";
 import type { Step } from "../compare/steps.js";
 import { clip } from "../text/labels.js";
+import { SIGNS_OUT } from "../text/sign-out.js";
 
 export interface PressStep {
   step: Extract<Step, { type: "click" }>;
@@ -35,12 +36,16 @@ export interface PressState {
   fileOf(node: number): string | undefined;
   /** The branch changed the file. */
   changed(served: string): boolean;
+  /** Nodes that take a click by the app's own code, whatever they say they are (`Pressed.clicked`). */
+  clicked: ReadonlySet<number>;
 }
 
 /** Presses in a row at most: what stands deeper is found by nobody in a review either. */
 const DEPTH = 4;
 /** Of buttons alike in one state, those pressed. */
 const ALIKE = 3;
+/** What a block's score has over a button's: more than any button's own (`arrived`). */
+const AFTER_BUTTONS = 2 * 3 + DEPTH;
 
 const PRESSED = new Set(["button", "tab", "menuitem", "link"]);
 
@@ -57,16 +62,18 @@ export class PressWalk {
     const { nodes } = s.branch;
     const index = new AnchorIndex(nodes);
     const buttons = nodes.filter((n) => isButton(n, nodes));
+    const blocks = blocksOf(s);
     const looks = [
       s.branch.path,
       ...nodes.filter((n) => n.visible && n.role === "heading").map((n) => masked(n.text)),
       ...new Set(buttons.map((n) => `${n.sig}␟${masked(n.text)}`)),
+      ...new Set(blocks.map((n) => `${n.sig}␟${masked(wordsIn(nodes, n.i)[0] ?? "")}`)),
     ].join("␞");
     if (this.states.has(looks)) return;
     this.states.add(looks);
     if (s.steps.length >= DEPTH) return;
     const alike = new Map<string, number>();
-    for (const b of buttons) {
+    for (const b of [...buttons, ...blocks]) {
       const file = s.fileOf(b.i);
       const added = s.paired === null || !s.paired.has(b.i);
       const group = `${b.sig}␟${nodes[b.parent]?.sig ?? ""}`;
@@ -74,8 +81,10 @@ export class PressWalk {
       // What came into a list both versions have is pressed whatever its place in it.
       if (had >= ALIKE && !(added && s.paired)) continue;
       alike.set(group, had + 1);
-      const name = nameOf(nodes, b.i, index);
-      if (SIGNS_OUT.test(name)) continue;
+      const block = !isPressed(b);
+      const words = block ? wordsIn(nodes, b.i) : [];
+      const name = words[0] ? clip(words[0]) : nameOf(nodes, b.i, index);
+      if ([name, ...words].some((w) => SIGNS_OUT.test(w))) continue;
       const task: PressTask = {
         steps: [
           ...s.steps,
@@ -88,7 +97,8 @@ export class PressWalk {
         ...(file ? { file } : {}),
       };
       const own = added && s.paired ? 0 : file && s.changed(file) ? 1 : 2;
-      this.waiting.push({ ...task, score: own * 2 + task.steps.length });
+      const score = own * 2 + task.steps.length + (block ? AFTER_BUTTONS : 0);
+      this.waiting.push({ ...task, score });
     }
     this.waiting.sort((a, b) => a.score - b.score);
   }
@@ -101,24 +111,28 @@ export class PressWalk {
   }
 }
 
+/** It says itself that it is pressed. */
+const isPressed = (n: SnapNode): boolean => PRESSED.has(n.role ?? "") || n.tag === "summary";
+
+const isOff = (n: SnapNode): boolean =>
+  "disabled" in n.attrs || n.state?.disabled === "true" || n.state?.selected === "true";
+
 function isButton(n: SnapNode, nodes: readonly SnapNode[]): boolean {
-  if (!n.visible || (!PRESSED.has(n.role ?? "") && n.tag !== "summary")) return false;
-  if ("disabled" in n.attrs || n.state?.disabled === "true" || n.state?.selected === "true")
-    return false;
+  if (!n.visible || !isPressed(n) || isOff(n)) return false;
   // Another page is a place of its own, opened by its address.
   const { href } = n.attrs;
   if (href !== undefined && !href.startsWith("#")) return false;
-  // What is written inside a button is pressed with it.
+  return !inButton(n, nodes);
+}
+
+/** What is written inside a button is pressed with it. */
+function inButton(n: SnapNode, nodes: readonly SnapNode[]): boolean {
   for (let p = n.parent; p >= 0; p = nodes[p]?.parent ?? -1)
-    if (PRESSED.has(nodes[p]?.role ?? "")) return false;
-  return true;
+    if (PRESSED.has(nodes[p]?.role ?? "")) return true;
+  return false;
 }
 
 const masked = (text: string): string => text.replace(/\d+/g, "#");
-
-/** A server may end the session at any request: the cookies are the person's versions' too. The Russian words: `vyiti`, `vykhod`. */
-const SIGNS_OUT =
-  /\b(?:log|sign)[\s-]?(?:out|off)\b|^(?:\u0432\u044b\u0439\u0442\u0438|\u0432\u044b\u0445\u043e\u0434)(?:\s|$)/iu;
 
 /** A row's first words, not all it says: «Any hand» of «Any hand A hand and a spot: what to do». */
 function nameOf(nodes: readonly SnapNode[], i: number, index: AnchorIndex): string {
@@ -136,4 +150,33 @@ function inside(nodes: readonly SnapNode[], k: number, i: number): boolean {
   let p = nodes[k]?.parent ?? -1;
   while (p > i) p = nodes[p]?.parent ?? -1;
   return p === i;
+}
+
+/**
+ * What takes a click and does not say so (`<div onClick>`), the innermost only: a click there reaches what is around it too, and
+ * what holds a button or a link is their wrapper. One over the whole window is a backdrop: a click there closes, it opens nothing.
+ */
+function blocksOf({ branch: { nodes, viewport }, clicked }: PressState): SnapNode[] {
+  if (!clicked.size) return [];
+  const backdrop = ({ rect }: SnapNode) =>
+    !!viewport && rect.w >= viewport.w && rect.h >= viewport.h;
+  const blocks = nodes.filter(
+    (n) => n.visible && clicked.has(n.i) && !isPressed(n) && !backdrop(n),
+  );
+  const wrappers = new Set<number>();
+  for (const n of [...blocks, ...nodes.filter((n) => n.visible && isPressed(n))])
+    for (let p = n.parent; p >= 0 && !wrappers.has(p); p = nodes[p]?.parent ?? -1) wrappers.add(p);
+  return blocks.filter((n) => !isOff(n) && !wrappers.has(n.i) && !inButton(n, nodes));
+}
+
+/** The words a person sees in a block, each element's own; a picture's are its `alt`. */
+function wordsIn(nodes: readonly SnapNode[], i: number): string[] {
+  const out: string[] = [];
+  for (let k = i; k < nodes.length && (k === i || inside(nodes, k, i)); k++) {
+    const { visible, text, attrs } = nodes[k] as SnapNode;
+    if (!visible) continue;
+    for (const said of [text, attrs["aria-label"], attrs.alt, attrs.title])
+      if (said) out.push(said);
+  }
+  return out;
 }

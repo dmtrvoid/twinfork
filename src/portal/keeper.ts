@@ -7,6 +7,8 @@
 import type { AgentSession, TurnState, WakeState } from "../adapters/types.js";
 import type {
   ActionFindings,
+  DataFacts,
+  DataWriter,
   ObservedAction,
   RequestWindows,
   SchemaChange,
@@ -61,6 +63,7 @@ import type {
 } from "../types.js";
 import type { TellingBy } from "./awaited.js";
 import { metaOf, ROOT_META, TOKEN_HEADER, TOKEN_META } from "./token.js";
+import type { TriedWays } from "./ways-routes.js";
 
 /** The pair's view for the compare screen; «not-ready» while the pair is still starting. */
 export type ViewResult = { state: "ready"; view: PairView } | { state: "not-ready" };
@@ -70,7 +73,8 @@ export type ViewResult = { state: "ready"; view: PairView } | { state: "not-read
  * the person decides whether to stop `oldest` (then start again with `stop: oldest.hash`).
  */
 export type StartResult =
-  | { state: "started"; pair: Pair }
+  /** `waiting` — the newer code the versions were not moved to: the person moves them (`create`: `keep`, `session`). */
+  | { state: "started"; pair: Pair; waiting?: string }
   | { state: "limit"; error: string; oldest: OldestPair; live: number };
 
 /** Server-sent events of the keeper, by name. */
@@ -176,6 +180,11 @@ export interface KeeperClient {
   /** What each version wrote over a span of time (writing requests, rows grown; a part not known — null). */
   wrote(hash: string, span: { t0: number; t1: number }): Promise<WroteFact>;
   /**
+   * The time since the last such word was `whose` → what wrote to the databases so far; null — the versions have none. `settle` —
+   * the requests under way end first.
+   */
+  dataWas(hash: string, whose: DataWriter, settle: boolean): Promise<DataFacts | null>;
+  /**
    * Each version's data requests in its window (what was asked and answered); past a cursor
    * (`after`), only those that came after it.
    */
@@ -221,6 +230,10 @@ export interface KeeperClient {
       stop?: string;
       /** «Back to the commit»: the tip as committed, the folder's uncommitted work left out. */
       committed?: boolean;
+      /** Nobody asked to see newer code (an agent's stop): versions on screen stay on theirs. */
+      keep?: boolean;
+      /** The session of the agent that says its code is done: its word moves the versions once a turn. */
+      session?: string;
     }): Promise<StartResult>;
     /** Start a stopped pair again; `stop` — as in `create`. */
     start(hash: string, stop?: string): Promise<StartResult>;
@@ -231,8 +244,6 @@ export interface KeeperClient {
     retry(hash: string, side: Side, step: StepId): Promise<{ ok: true }>;
     /** «Follow the branch»: a stopped review starts itself on the branch's new code (`Pair.autoFollow`). */
     autoFollow(hash: string, on: boolean): Promise<Pair>;
-    /** «Always show latest»: the keeper takes the folder's quiet edits as a snapshot (`Pair.followEdits`). */
-    followEdits(hash: string, on: boolean): Promise<Pair>;
     /** Both databases saved as a new point; answers once both versions are up again. */
     savePoint(hash: string, name?: string): Promise<{ point: DbPoint }>;
     /** Both databases reset to point `id`; answers once both versions are up again. */
@@ -259,7 +270,7 @@ export interface KeeperClient {
   };
   replay: {
     /** A run from the CLI that no screen has taken yet. */
-    pending(hash: string): Promise<{ pending: { id: string } | null }>;
+    pending(hash: string): Promise<{ pending: { id: string; ways?: true } | null }>;
     /** «Run all»: the CLI starts a run, the open screens are told by SSE. */
     start(hash: string, items?: PlayItem[]): Promise<ReplayView>;
     /** The screen takes the run; only the first one is accepted, and gets what the CLI brought to play (`items`). */
@@ -269,6 +280,11 @@ export interface KeeperClient {
     wait(hash: string, id: string, maxMs: number): Promise<ReplayView | null>;
     /** The command gives the run up while no screen has taken it. */
     cancel(hash: string, id: string): Promise<{ cancelled: boolean }>;
+  };
+  /** Where the ways to the agent's changes led (ways-routes.ts); null — not tried yet. */
+  ways: {
+    tried(hash: string): Promise<{ tried: TriedWays | null }>;
+    say(hash: string, tried: TriedWays): Promise<void>;
   };
   sessions: {
     put(s: {
@@ -296,6 +312,10 @@ export interface KeeperClient {
     /** What the list saw; the keeper merges it into the review. */
     seen(hash: string, update: SeenUpdate): Promise<ReviewState>;
     say(hash: string, item: string, input: SayInput): Promise<{ message: Message }>;
+    /** The one accept of «Nothing differs», or that taken back: the rows as they were drawn (`Readiness.same`). */
+    acceptSame(hash: string, ids: readonly string[], on: boolean): Promise<ReviewState>;
+    /** What cannot be shown is marked read, or not read, by its rows (`Readiness.reads`). */
+    markRead(hash: string, ids: readonly string[], on: boolean): Promise<ReviewState>;
     /** «Start over»: every accept and remark of the person is taken back; the review as it stands after. */
     startOver(hash: string): Promise<ReviewState>;
     /** One line of the «Decide» journal (src/compare/decide-log.ts), appended next to the review's draft. */
@@ -335,12 +355,7 @@ export interface KeeperClient {
     /** The branch told as reasons, or `{reasons: null}` when nobody explained it (src/reasons/); `off` — the project's mode is off. */
     reasons(hash: string): Promise<ReasonsFile | NoTelling>;
     /** Accept a change of the branch by its keys and its parts', or take that back: the review as it stands after. */
-    acceptReason(
-      hash: string,
-      keys: readonly string[],
-      on: boolean,
-      unseen?: boolean,
-    ): Promise<ReviewState>;
+    acceptReason(hash: string, keys: readonly string[], on: boolean): Promise<ReviewState>;
   };
   /** Where each edit shows and the search for its records (src/places/client.ts). */
   places: PlacesClient;
@@ -356,7 +371,8 @@ export interface KeeperClient {
     ): Promise<{ ok: true }>;
     /**
      * The React components a document of `side` drew while on `path`;
-     * `how` — absent: on a page that was compared (`HowDrawn`); `elements` — where those it drew are written.
+     * `how` — absent: on a page that was compared (`HowDrawn`); `elements` — where those it drew are written;
+     * `cut` — the page is larger than is read: it drew more.
      */
     drawn(
       hash: string,
@@ -366,6 +382,7 @@ export interface KeeperClient {
       app?: string,
       how?: Exclude<HowDrawn, "kept">,
       elements?: DrawnElement[],
+      cut?: true,
     ): Promise<{ ok: true }>;
     /** The versions diverged on the screen (`on`), or no longer are. */
     parted(hash: string, on: boolean): Promise<{ ok: true }>;
@@ -578,6 +595,8 @@ export function createKeeperClient(opts: KeeperClientOptions = {}): KeeperClient
         ...(noElement ? { noElement } : {}),
       }),
     wrote: (hash, span) => call<WroteFact>("POST", `${pair(hash)}/wrote`, span),
+    dataWas: (hash, whose, settle) =>
+      call<DataFacts | null>("POST", `${pair(hash)}/data-was`, { whose, settle }),
     requests: (hash, windows) =>
       call<Record<Side, RequestFact[]>>("POST", `${pair(hash)}/requests`, { windows }),
     schema: (hash) => call<SchemaChange[]>("GET", `${pair(hash)}/schema`),
@@ -615,7 +634,6 @@ export function createKeeperClient(opts: KeeperClientOptions = {}): KeeperClient
       remove: (hash) => call("POST", `${pair(hash)}/delete`, {}),
       retry: (hash, side, step) => call("POST", `${pair(hash)}/retry`, { side, step }),
       autoFollow: (hash, on) => call("POST", `${pair(hash)}/auto-follow`, { on }),
-      followEdits: (hash, on) => call("POST", `${pair(hash)}/follow-edits`, { on }),
       savePoint: (hash, name) => call("POST", `${pair(hash)}/points`, { name }),
       resetTo: (hash, id) => call("POST", `${pair(hash)}/points/reset`, { point: id }),
       commits: (hash) => call("GET", `${pair(hash)}/commits`),
@@ -657,6 +675,12 @@ export function createKeeperClient(opts: KeeperClientOptions = {}): KeeperClient
         }
       },
     },
+    ways: {
+      tried: (hash) => call("GET", `${pair(hash)}/ways`),
+      say: async (hash, tried) => {
+        await call("POST", `${pair(hash)}/ways`, tried);
+      },
+    },
     sessions: {
       put: ({ id, ...rest }) => call("PUT", `/api/sessions/${encodeURIComponent(id)}`, rest),
       get: (id) => call("GET", `/api/sessions/${encodeURIComponent(id)}`),
@@ -673,6 +697,8 @@ export function createKeeperClient(opts: KeeperClientOptions = {}): KeeperClient
       get: (hash) => call("GET", `${pair(hash)}/review`),
       seen: (hash, update) => call("POST", `${pair(hash)}/review/seen`, update),
       say: (hash, item, input) => call("POST", `${pair(hash)}/review/say`, { item, ...input }),
+      acceptSame: (hash, ids, on) => call("POST", `${pair(hash)}/review/same`, { ids, on }),
+      markRead: (hash, ids, on) => call("POST", `${pair(hash)}/review/read`, { ids, on }),
       startOver: (hash) => call("POST", `${pair(hash)}/review/start-over`, {}),
       decideLog: (hash, line) => call("POST", `${pair(hash)}/review/decide-log`, line),
       wakeState: (hash) => call("GET", `${pair(hash)}/review/wake`),
@@ -700,15 +726,14 @@ export function createKeeperClient(opts: KeeperClientOptions = {}): KeeperClient
       summary: (hash, shown) => call("POST", `${pair(hash)}/summary`, { hash: shown }),
       summaryInput: (hash) => call("GET", `${pair(hash)}/summary/input`),
       reasons: (hash) => call("GET", `${pair(hash)}/reasons`),
-      acceptReason: (hash, keys, on, unseen) =>
-        call("POST", `${pair(hash)}/reasons/accept`, { keys, on, ...(unseen ? { unseen } : {}) }),
+      acceptReason: (hash, keys, on) => call("POST", `${pair(hash)}/reasons/accept`, { keys, on }),
     },
     places: placesClient(call),
     branchmap: {
       get: (hash) => call("GET", `${pair(hash)}/branchmap`),
       loaded: (hash, side, path, urls, app) => report(hash, "loaded", { side, path, urls, app }),
-      drawn: (hash, side, path, components, app, how, elements) =>
-        report(hash, "drawn", { side, path, components, elements, app, how }),
+      drawn: (hash, side, path, components, app, how, elements, cut) =>
+        report(hash, "drawn", { side, path, components, elements, app, how, cut }),
       parted: (hash, on) => call("POST", `${pair(hash)}/parted`, { on }),
     },
     events: sharedEvents(

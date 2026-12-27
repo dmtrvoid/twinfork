@@ -4,11 +4,12 @@
 // compare screens (`ProxyRegistry.follow`, proxy/registry.ts) are its adapters: they observe, ask git
 // what a commit changed, and carry the commands out.
 //
-// The keeper's side follows the branch: a new tip is announced; new code (outside `.twinfork/`), or a
-// new merge-base with main (the branch took main in), moves a running pair to it — the next round,
-// its base rebuilt on that merge-base; a commit of only `.twinfork/` (the agent's answers,
-// its scenarios, our own feedback) moves nothing. A tip is taken care of only once it is: a pair
-// that is starting or stopped, or a move that failed, gets another look next time.
+// The keeper's side follows the branch: a new tip is announced; a commit of only `.twinfork/` (the agent's
+// answers, its scenarios, our own feedback) moves nothing. New code (outside `.twinfork/`), or a new merge-base
+// with main (the branch took main in), moves only a pair with nothing on screen — a stopped one that follows the
+// branch, one that failed to come up: a version the person may be looking at stays, the line over it offers the
+// newer one and they move to it. A tip is taken care of only once it is: a pair that is starting or stopped, or a
+// move that failed, gets another look next time.
 // The portal's side is the review: a pair on a new commit starts a round, a pair up on its commit
 // stamps it «up» (checked it is only once compared and opened — review/checked.ts), and up again on another commit — the second round — the branch map starts
 // over, the agent's answers are read and every scenario plays; a tip with only scenarios plays them
@@ -24,6 +25,8 @@ export interface RoundMemory {
   seen?: string;
   /** Keeper: the tip last taken care of — followed, or nothing to follow. */
   followed?: string;
+  /** Keeper: the tip with newer code left to the person, as a version was on screen (`FollowedPair.held`). */
+  waits?: string;
   /** Portal: the branch commit the pair was last seen on; another one starts a round. */
   at?: string;
   /** Portal: the branch commit the pair was last up on; up on another is the next round. */
@@ -45,6 +48,8 @@ export interface FollowedPair {
   running: boolean;
   /** On its way up: a move now would cut the start short. */
   starting: boolean;
+  /** Its versions are on screen, or on their way there: newer code waits for the person. */
+  held?: boolean;
   /** The note of a move that failed (`Pair.follow`). */
   note?: { tip: string; error: string };
   /**
@@ -66,6 +71,8 @@ export type KeeperEvent =
   | { type: "classified"; tip: string; code: boolean; baseMoved: boolean; pair: FollowedPair }
   /** The pair was brought to the commits of `tip`. */
   | { type: "moved"; tip: string; pair: FollowedPair }
+  /** The versions on screen stayed on their code (`CreateRequest.follow`): the newer one is left to the person. */
+  | { type: "kept"; tip: string; pair: FollowedPair }
   /** Finding out what changed, or the move itself, failed. */
   | { type: "failed"; tip: string; error: string; pair: FollowedPair };
 
@@ -74,7 +81,7 @@ export type KeeperCommand =
   | { type: "announce"; from: string; to: string }
   /** Ask git what changed between the two commits (answered with `classified` or `failed`). */
   | { type: "classify"; from: string; to: string }
-  /** Bring the pair to the branch's commits — the next round (answered with `moved` or `failed`). */
+  /** Bring the pair to the branch's commits — the next round (answered with `moved`, `kept` or `failed`). */
   | { type: "move"; tip: string }
   /** The pair says why `tip` was not taken up. */
   | { type: "note"; tip: string; error: string }
@@ -142,6 +149,7 @@ export function decide(
     case "look":
     case "classified":
     case "moved":
+    case "kept":
     case "failed":
       return follow(memory, event);
     case "tip":
@@ -176,6 +184,7 @@ function follow(memory: RoundMemory, event: KeeperEvent): Decision<KeeperCommand
         const done = takenUp(m, tip, pair);
         return { memory: done.memory, commands: [...commands, ...done.commands] };
       }
+      if (pair.held && m.waits === tip) return { memory: m, commands };
       // No room (`full`): git is still asked what the tip changed — the limit is told only where a move would have been.
       if ((!pair.running && !pair.full) || pair.starting || pair.older)
         return { memory: m, commands };
@@ -193,6 +202,12 @@ function follow(memory: RoundMemory, event: KeeperEvent): Decision<KeeperCommand
       return { memory, commands: [{ type: "move", tip }] };
     case "moved":
       return takenUp(memory, tip, pair);
+    case "kept":
+      // Not taken care of: off the screen, the pair goes to it.
+      return {
+        memory: { ...memory, waits: tip },
+        commands: pair.note ? [{ type: "clear-note" }] : [],
+      };
     case "failed": {
       const said = pair.note?.tip === tip && pair.note.error === event.error;
       return { memory, commands: said ? [] : [{ type: "note", tip, error: event.error }] };

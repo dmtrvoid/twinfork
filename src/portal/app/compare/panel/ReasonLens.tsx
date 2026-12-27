@@ -1,11 +1,11 @@
 // Where the lens stands for the open change of a branch told as reasons: the branch alone with «NEW» (a place base has none
-// of), and a reason's parts as rows — each accepted, commented or shown apart.
+// of), and a reason's parts as rows — each commented, shown and, once it was, accepted apart.
 import { useEffect, useState } from "react";
-import { PAUSED_ACCEPT_HINT } from "../../../../text/unavailable-words.js";
 import { decides } from "../fresh-press";
-import { useCanAccept, useCanDecide } from "../model";
+import { useCanDecide } from "../model";
 import { type About, CommentBox } from "./CommentBox";
 import { Decided } from "./Decided";
+import { useAcceptWaits } from "./ReasonMainButton";
 import { partHandsNow, useNewPlace } from "./reason-mode";
 
 /** A quiet mark: nothing in base to set beside it. */
@@ -26,7 +26,7 @@ export const newWords = (isNew: boolean, parts: number): string =>
 export function NewInBranch() {
   const place = useNewPlace();
   const can = useCanDecide();
-  const paused = !useCanAccept();
+  const waits = useAcceptWaits();
   const [writing, setWriting] = useState<number | null>(null);
   const [about, setAbout] = useState<About | null>(null);
   const write = (part: number | null, on: About | null = null) => {
@@ -90,12 +90,12 @@ export function NewInBranch() {
                     <span data-part-accepted className="text-foreground">
                       ✓ Accepted
                     </span>
-                  ) : can ? (
+                  ) : can && p.shown !== "no" ? (
                     <button
                       type="button"
                       data-part-accept
-                      disabled={paused}
-                      title={paused ? PAUSED_ACCEPT_HINT : undefined}
+                      disabled={!!waits(p.shown)}
+                      title={waits(p.shown)}
                       {...decides(`accept ${place.name} ${p.name}`)}
                       onClick={() => partHandsNow()?.accept(j)}
                       className="text-foreground hover:underline disabled:pointer-events-none disabled:opacity-50"
@@ -105,7 +105,9 @@ export function NewInBranch() {
                   ) : null}
                   {can && (
                     <>
-                      <span className="text-muted-foreground">·</span>
+                      {(p.accepted || p.shown !== "no") && (
+                        <span className="text-muted-foreground">·</span>
+                      )}
                       <button
                         type="button"
                         data-part-comment

@@ -113,7 +113,9 @@ export function VersionSwitch({ short = false }: { short?: boolean }) {
                   : "@max-[979px]:group-data-crowded/toolbar:sr-only",
               )}
             >
-              {side === "branch" ? branchWord(state.pair?.older) : SIDE_WORD[side][1]}
+              {side === "branch"
+                ? branchWord(state.pair?.older)
+                : (state.pair?.start?.from ?? SIDE_WORD[side][1])}
             </span>
           )}
         </ToggleGroupItem>
@@ -181,12 +183,15 @@ function portOf(origin: string): string {
 
 /** The body of «About environments»: the branch, the commits, the databases and the ports of both versions. */
 export function EnvironmentsInfo({ view }: { view: PairView }) {
+  const start = useCompare().state.pair?.start;
   return (
     <>
       <h2 className="mb-1.5 text-meta font-medium text-muted-foreground">About environments</h2>
       <dl className="m-0 flex flex-col gap-1.5">
         <InfoRow k="branch">{view.branch}</InfoRow>
-        <InfoRow k="base">{sha7(view.sides.base.sha)} · merge-base</InfoRow>
+        <InfoRow k="base">
+          {sha7(view.sides.base.sha)} · {start?.from ?? "merge-base"}
+        </InfoRow>
         <InfoRow k="branch commit">{sha7(view.sides.branch.sha)}</InfoRow>
         {view.sides.base.db && (
           <InfoRow k="base DB">

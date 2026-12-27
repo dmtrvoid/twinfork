@@ -3,10 +3,12 @@
 // never in two and never in none. Pure; its table — told-ways.test.ts.
 import type { ToldCount } from "./state";
 
-/** What stands under the list once every change is accepted: how many, and of them those nobody saw. */
+/** What stands under the list once every change is accepted, and what cannot be shown is read. */
 export interface ListEnd {
   accepted: number;
-  unseen: number;
+  total: number;
+  /** The accepted are all there is: nothing was only read, and no two were taken as one. */
+  whole: boolean;
 }
 
 export interface ToldWays {
@@ -17,7 +19,7 @@ export interface ToldWays {
 }
 
 export function toldWaysOf(k: {
-  count: Pick<ToldCount, "told" | "standing">;
+  count: Pick<ToldCount, "told" | "standing" | "accepted" | "total" | "left">;
   /** Something goes back to the agent (`decisionOf`), and has gone already. */
   sends: boolean;
   sent: boolean;
@@ -32,13 +34,14 @@ export function toldWaysOf(k: {
 }): ToldWays | null {
   if (k.over) return null;
   const { told, standing } = k.count;
-  const sendMain = k.sends && !k.sent && (told.open.length === 0 || k.conflict > 0);
-  // `unviewed` says that nothing else holds the merge (merge-standing.ts): the block names it, the dialog asks about it.
-  const merges = standing === "ready" || standing === "unviewed";
-  const accepted = told.accepted.length;
+  const sendMain = k.sends && !k.sent && (k.count.left === 0 || k.conflict > 0);
+  const { accepted, total } = k.count;
+  const done = told.accepted.length;
+  const read = told.read?.length ?? 0;
+  // What is not read holds it in the head: reading is what is left to press.
   const end =
-    merges && !sendMain && k.can && k.listed && accepted > 0
-      ? { accepted, unseen: told.accepted.filter((r) => r.unseen).length }
+    standing === "ready" && !sendMain && k.can && k.listed && done + read > 0
+      ? { accepted, total, whole: done === total && read === 0 }
       : null;
   return { sendMain, end };
 }

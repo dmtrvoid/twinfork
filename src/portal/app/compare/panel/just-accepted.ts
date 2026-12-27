@@ -14,10 +14,14 @@ import type { ReviewView } from "../review/state";
 /** Rows the block shows. */
 export const TAKEN_SHOWN = 3;
 
-/** An accept on offer: one item, or a group its members' accepts took out of «Decide» (one row, one undo for all). */
+/**
+ * An accept on offer: one item, or a group its members' accepts took out of «Decide» (one row, one undo for all) — as «Nothing
+ * differs» is accepted, and taken back, whole.
+ */
 export type Taken = { key: string; ids: string[]; at: string } & (
   | { kind: "item"; entry: Entry }
   | { kind: "edit"; edit: EditSubject }
+  | { kind: "same" }
   | { kind: "group"; group: Group }
 );
 
@@ -36,6 +40,11 @@ export function lastTaken(
 ): Taken[] {
   if (!view) return [];
   const rows = new Map<string, Taken>();
+  const block = new Set(view.readiness.same.map((r) => r.id));
+  const take = (key: string, uid: string, at: string, of: () => Taken) => {
+    const row = rows.get(key) ?? of();
+    rows.set(key, { ...row, ids: [...row.ids, uid], at: at > row.at ? at : row.at });
+  };
   for (const [uid, item] of view.byId) {
     const at = verdictOf(item) === "accepted" ? acceptOf(item)?.at : undefined;
     if (!at) continue;
@@ -43,7 +52,8 @@ export function lastTaken(
       const s = item.subject;
       const key = `item:${uid}`;
       const entry = byUid.get(uid);
-      if (isEdit(s)) {
+      if (block.has(uid)) take("same", uid, at, () => ({ key: "same", kind: "same", ids: [], at }));
+      else if (isEdit(s)) {
         if (item.gone === undefined && s.tier !== "basket")
           rows.set(key, { key, kind: "edit", edit: s, ids: [uid], at });
       } else if (entry && !index.of.has(uid))
@@ -53,11 +63,7 @@ export function lastTaken(
     const group = groupOf.get(uid);
     const entry = byUid.get(uid);
     const key = group ? `group:${group.key}` : `item:${uid}`;
-    const row = rows.get(key);
-    if (row) {
-      row.ids.push(uid);
-      if (at > row.at) row.at = at;
-    } else if (group) rows.set(key, { key, kind: "group", group, ids: [uid], at });
+    if (group) take(key, uid, at, () => ({ key, kind: "group", group, ids: [], at }));
     else if (entry) rows.set(key, { key, kind: "item", entry, ids: [uid], at });
   }
   return [...rows.values()].sort((a, b) => b.at.localeCompare(a.at)).slice(0, n);
@@ -68,9 +74,15 @@ export async function takeBack(
   row: Taken,
   actions: { say: (...a: Parameters<CompareActions["say"]>) => Promise<unknown> } & Pick<
     CompareActions,
-    "select"
+    "select" | "acceptSame"
   >,
 ): Promise<void> {
+  if (row.kind === "same") {
+    await actions.acceptSame(row.ids, false);
+    const [first] = row.ids;
+    if (first) actions.select(first);
+    return;
+  }
   // A `say` that answers false (a refusal the button shows) stops the rest.
   for (const c of unacceptCalls(row.ids)) if ((await actions.say(c.uid, c.input)) === false) return;
   if (row.kind === "item") actions.select(row.entry.uid);

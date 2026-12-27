@@ -18,7 +18,7 @@ const posix = (p: string) => p.split(sep).join("/");
 export interface ModuleMapperOptions {
   /** Worktree of the version. */
   worktree: string;
-  /** Folder of the web service in it (config `cwd`). */
+  /** Folder of the web service in it (`pagesFolder`). */
   webDir: string;
   /**
    * Text at a path of the version's dev server (for chunks and their maps); null if it has none.

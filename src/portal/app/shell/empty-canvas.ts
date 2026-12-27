@@ -8,6 +8,8 @@ export type EmptyCanvasSays =
   | "no-branches"
   /** A review is starting: the canvas opens it once it is up. */
   | "starting"
+  /** Reviews there were, and no branch is left: everything is merged or gone. */
+  | "all-merged"
   /** Branches, no review: «Start review» on any of them. */
   | "no-reviews";
 
@@ -26,5 +28,6 @@ export interface EmptyCanvasInput {
 export function emptyCanvasSays(i: EmptyCanvasInput): EmptyCanvasSays {
   if (i.opening || !i.loaded) return "nothing";
   if (!i.branchesError && i.branches === 0 && i.reviews.length === 0) return "no-branches";
-  return i.reviews.includes("starting") ? "starting" : "no-reviews";
+  if (i.reviews.includes("starting")) return "starting";
+  return !i.branchesError && i.branches === 0 ? "all-merged" : "no-reviews";
 }

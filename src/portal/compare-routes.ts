@@ -16,6 +16,9 @@
 //                   a timed-out page load answers once a version's slow page came (backend/observer.ts)
 //   POST wrote      {t0, t1}: what each version wrote over that span — writing requests, rows grown (WroteFact; a part
 //                   not known is null): the «Decide» journal's «the step wrote nothing» (src/compare/decide-log.ts)
+//   POST data-was   {whose, settle?}: the time since the last such word was a play's, nobody's, a sign-in's out of sight or the person's (DataWriter)
+//                   → what wrote to the databases so far (DataFacts); null — the versions have none.
+//                   `settle` — the requests under way end first (src/backend/data-ledger.ts)
 //   POST requests   each version's data requests in its window, what was asked and answered, the
 //                   noise of each next to it (the project's marked fields too, noise-routes.ts)
 //   GET  schema     schema of base against branch, one change per item
@@ -24,7 +27,13 @@
 import type { IncomingMessage } from "node:http";
 import { NOTHING_FOUND } from "../backend/observer.js";
 import type { PairBackend } from "../backend/pair-backend.js";
-import type { ObservedAction, RequestWindows, WroteFact } from "../backend/types.js";
+import {
+  DATA_WRITERS,
+  type ObservedAction,
+  type RequestWindows,
+  UNKNOWN_DATA,
+  type WroteFact,
+} from "../backend/types.js";
 import type { BaseTestsReply } from "../basetests/types.js";
 import { changedFiles, serviceDirs } from "../branchmap/diff.js";
 import { detectMobile } from "../compare/mobile-hint.js";
@@ -175,6 +184,13 @@ export function compareRoutes(
         return send(res, 400, { error: "t0 and t1 — numbers, t0 ≤ t1" });
       const observer = live.backend.observer(pair.hash);
       send(res, 200, observer ? await observer.wrote({ t0, t1 }) : UNKNOWN_WROTE);
+    }),
+    liveRow(compare, "POST", "data-was", async ({ req, res, pair }, live) => {
+      const { whose, settle } = (await readJson(req)) as { whose?: unknown; settle?: unknown };
+      const is = DATA_WRITERS.find((w) => w === whose);
+      if (!is) return send(res, 400, { error: `whose — ${DATA_WRITERS.join(", ")}` });
+      const observer = live.backend.observer(pair.hash);
+      send(res, 200, observer ? await observer.dataWas(is, settle === true) : UNKNOWN_DATA);
     }),
     liveRow(compare, "POST", "requests", async ({ req, res, pair }, live) => {
       const { windows } = (await readJson(req)) as { windows?: unknown };

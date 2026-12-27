@@ -15,6 +15,7 @@ import { isOffPage } from "../../../../compare/list.js";
 import { isPicked, type Row, rowUid } from "../../../../compare/rows.js";
 import { CHANGE_WORDS } from "../../../../text/change-words.js";
 import { FOLD_HINT, KEY_HINT } from "../../../../text/key-words.js";
+import { READ } from "../../../../text/pile-words.js";
 import { DECISION, TASK_WORD } from "../../../../text/review-words.js";
 import { useWorkspace } from "../../shell/layout";
 import { headline } from "../headline";
@@ -250,14 +251,16 @@ function Strip({ filter, onFilter }: { filter: ItemFilter; onFilter: (f: ItemFil
     const mark = markIn(view, f.uid);
     // The site's A or C while the column is folded — its rail points at the item's cell (no button).
     const pointed = state.decisionPoint?.item === f.uid;
+    // What cannot be shown is read, not accepted: its cell says which.
+    const toRead = view?.readiness.reads.find((r) => r.id === f.uid);
     return (
       <RailCell
         key={f.uid}
-        label={`${f.cellName} · ${markSaid(mark)}`}
+        label={toRead ? READ.mark(f.cellName, toRead.read) : `${f.cellName} · ${markSaid(mark)}`}
         current={isPicked(f.row, state.selection)}
         version={state.top}
         // ✓ — accepted and done; accepted in an earlier round and not checked in this one — the dashed ✓ (as its mark).
-        ticked={shapeOf(mark) === "accepted"}
+        ticked={shapeOf(mark) === "accepted" || !!toRead?.read}
         recheck={shapeOf(mark) === "recheck"}
         data-pointed={pointed || undefined}
         // Under «R2» a group's tray shows whole — the members the round brought nothing to pale.

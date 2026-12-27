@@ -42,6 +42,9 @@ export class Network {
   /** Requests started so far (fetch, XHR, beacons): a step's window saw one if it grew (Performer). */
   starts = 0;
 
+  /** The page's `fetch` as it was before the app: what the app wraps it in later is not in a request of `ask`. */
+  private readonly fetch = window.fetch.bind(window);
+
   constructor(private sink: NetworkSink) {
     this.watch();
   }
@@ -76,6 +79,14 @@ export class Network {
       if (was > 0 && this.inflight === 0) this.sink.answered?.();
     };
     return { heard: hear, over: end };
+  }
+
+  /** A request a step makes itself, to the page's own origin: heard as any request of the page. */
+  ask(path: string, init: RequestInit & { method: string }): Promise<Response> {
+    // Joined, not resolved: whatever the path, the origin is this page's.
+    const url = location.origin + path;
+    const { over } = this.started(init.method, url);
+    return this.fetch(url, init).finally(over);
   }
 
   private watch() {

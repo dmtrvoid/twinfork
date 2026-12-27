@@ -8,7 +8,8 @@
 //   run       per test file the branch changed or deleted: base's version laid over the copy, the command, the report;
 //             where base's version is red and the branch has one, the branch's version too (rule: src/basetests/rule.ts)
 //   control   the would-be findings once more on base's own code (the copy checked out at base, installed again): red
-//             there too — red before the branch, not judged
+//             there too — red before the branch, not judged; and the green files that reach changed code: only a test green
+//             on both codes says the change is a refactoring (src/basetests/proof.ts)
 //
 // The working worktrees of the pair, the project's folder and every `node_modules` but the copy's are not touched.
 import { EventEmitter } from "node:events";
@@ -24,7 +25,7 @@ import { join } from "node:path";
 import { pickTests } from "../basetests/affected.js";
 import { commandFor } from "../basetests/command.js";
 import { parseJunit } from "../basetests/junit.js";
-import { passedOf } from "../basetests/proof.js";
+import { apartAsked, heldOnBase, passedOf, sameResult } from "../basetests/proof.js";
 import {
   basePassNeeded,
   controlAsked,
@@ -485,7 +486,7 @@ export class BaseTestsRunner extends EventEmitter<{ change: [string] }> {
           : r.signal
             ? [...r.out, `(ended by ${r.signal})`]
             : r.out;
-        return { ok, cases, output: tail(lines) };
+        return { ok, cases, output: tail(lines), ...(r.code === null ? { cut: true } : {}) };
       };
       const mark = (path: string, p: Partial<FileProgress>) => {
         const s = this.states.get(pair.hash);
@@ -496,6 +497,9 @@ export class BaseTestsRunner extends EventEmitter<{ change: [string] }> {
       };
       const baseRuns = new Map<string, FileRun>();
       const branchRuns = new Map<string, FileRun>();
+      /** The run a file's verdict stands on: C for a file only the branch has, B for base's version. */
+      const onBranch = (f: ChangedTestFile) =>
+        (f.change === "added" ? branchRuns : baseRuns).get(f.path);
       for (const f of files) {
         const t0 = Date.now();
         mark(f.path, { state: "running" });
@@ -513,25 +517,18 @@ export class BaseTestsRunner extends EventEmitter<{ change: [string] }> {
           if (f.change === "modified" && !baseRuns.get(f.path)?.ok)
             branchRuns.set(f.path, await runOne(f, "c"));
         }
-        const ok = (f.change === "added" ? branchRuns : baseRuns).get(f.path)?.ok;
+        const ok = onBranch(f)?.ok;
         mark(f.path, { state: "done", ms: Date.now() - t0, ...(ok !== undefined ? { ok } : {}) });
       }
-      // 6. the pass on base's own code, in the same copy with base's own dependencies: A — the control (red there too, red before the branch) for the files whose kind turns on it; D — the cross run:
-      // the branch's version of a changed or new file on base's code. A of a file is the same for
-      //    every pair and round on this base commit: a result this keeper already has is taken again. The pass happens when
-      //    a kind still needs it (`basePassNeeded`); once it happens, D is taken of every changed and new green file.
+      // 6. the pass on base's own code, in the same copy with base's own dependencies: A — base's version, for the files whose
+      //    kind turns on it (the control: red there too, red before the branch) and for the green ones that reach code the branch
+      //    changed (proof.ts); D — the cross run: the branch's version of a changed or new file on base's code. A of a file is
+      //    the same for every pair and round on this base commit: a result this keeper already has is taken again. The pass
+      //    happens when a kind (`basePassNeeded`) or a proof still needs it; once it happens, D is taken of every changed and
+      //    new green file.
       const control = new Map<string, FileRun>();
       const controlKey = (path: string) => `${base} ${test.command} ${path}`;
       let judgement = judge(files, { base: baseRuns, branch: branchRuns, control });
-      for (const path of controlAsked(judgement)) {
-        const had = this.controls.get(controlKey(path));
-        if (had) control.set(path, had);
-      }
-      if (control.size) {
-        say(`control on base ${base.slice(0, 7)} known: ${[...control.keys()].join(", ")}`);
-        judgement = judge(files, { base: baseRuns, branch: branchRuns, control });
-      }
-      const cross = new Map<string, FileRun>();
       // The code the branch changed (not tests): what a test reaches says what it proves (7, 8).
       const changedCode = new Set(
         names.filter((n) => n.status !== "D" && !isTestFile(n.path)).map((n) => n.path),
@@ -545,21 +542,37 @@ export class BaseTestsRunner extends EventEmitter<{ change: [string] }> {
         }
         return r;
       };
-      // A new test of the branch that reaches changed code says the old behaviour holds only if it passes on base too (C = D,
-      // proof.ts): the pass happens for it as well.
-      const newProof = files.some(
-        (f) =>
-          f.change === "added" && branchRuns.get(f.path)?.ok === true && reaches(f.path).length > 0,
+      // Green on the branch's code and reaching what changed: the old behaviour holds only if it is green on base's too.
+      const proving = files.filter(
+        (f) => f.change !== "deleted" && onBranch(f)?.ok && reaches(f.path).length > 0,
       );
-      if (
-        newProof ||
-        basePassNeeded(files, { base: baseRuns, branch: branchRuns, control }, judgement)
-      ) {
-        const asked = controlAsked(judgement);
-        say(`$ pass on base ${base.slice(0, 7)}: control ${asked.join(", ") || "none"}`);
+      const wanted = new Set([
+        ...controlAsked(judgement),
+        ...proving.filter((f) => f.change !== "added").map((f) => f.path),
+      ]);
+      for (const path of wanted) {
+        const had = this.controls.get(controlKey(path));
+        if (had) control.set(path, had);
+      }
+      if (control.size) {
+        say(`control on base ${base.slice(0, 7)} known: ${[...control.keys()].join(", ")}`);
+        judgement = judge(files, { base: baseRuns, branch: branchRuns, control });
+      }
+      const cross = new Map<string, FileRun>();
+      /** The copy holds base's own code with base's own dependencies. */
+      let atBase = false;
+      const layBase = async () => {
         await resetTo(base);
         await install();
-        for (const f of files.filter((x) => asked.includes(x.path))) {
+        atBase = true;
+      };
+      const asked = files.filter((f) => wanted.has(f.path) && !control.has(f.path));
+      const passOnBase = async () => {
+        say(
+          `$ pass on base ${base.slice(0, 7)}: control ${asked.map((f) => f.path).join(", ") || "none"}`,
+        );
+        await layBase();
+        for (const f of asked) {
           const r = await runOne(f, "a");
           control.set(f.path, r);
           this.controls.set(controlKey(f.path), r);
@@ -573,7 +586,16 @@ export class BaseTestsRunner extends EventEmitter<{ change: [string] }> {
           else await git(dir, ["checkout", base, "--", path], { signal, env: LITERAL });
         }
         judgement = judge(files, { base: baseRuns, branch: branchRuns, control, cross });
-      }
+      };
+      if (basePassNeeded(files, { base: baseRuns, branch: branchRuns, control }, judgement))
+        await passOnBase();
+      else if (asked.length || proving.some((f) => f.change !== "untouched"))
+        // Only a proof waits for it: every kind is settled, so a base that does not install takes no judgement away — the
+        // files it left without a result on base's code say nothing (proof.ts).
+        await passOnBase().catch((e: Error) => {
+          signal.throwIfAborted();
+          say(`pass on base stopped (${e.message}): no proof from the tests`);
+        });
       // 7. the code the branch changed that an item's test reaches (shown under «locked», «loosened», «changed»)
       const codeDiffs: Record<string, CodeDiff[]> = {};
       const shows = judgement.findings.filter((f) => SHOW_CODE_KINDS.has(f.kind));
@@ -605,14 +627,43 @@ export class BaseTestsRunner extends EventEmitter<{ change: [string] }> {
         if (f.change === "deleted") continue;
         const code = reaches(f.path);
         if (!code.length) continue;
-        const run = (f.change === "added" ? branchRuns : baseRuns).get(f.path);
-        const d = cross.get(f.path)?.ok;
+        const run = onBranch(f);
+        const a = heldOnBase(control.get(f.path), run);
+        const d = heldOnBase(cross.get(f.path), branchRuns.get(f.path));
         reach[f.path] = {
           code,
           ...(run?.cases.length ? { passed: passedOf(run) } : {}),
-          ...(d === undefined ? {} : { d }),
+          ...(typeof a === "boolean" ? { a } : {}),
+          ...(typeof d === "boolean" ? { d } : {}),
+          ...(a === "unclear" || d === "unclear" ? { unclear: true as const } : {}),
         };
       }
+      // A test that differs reaches several changed files, and another test calls some of them the same: those files alone are laid
+      // over base's code, and it runs once more — what gives base's own result differs by the rest. One run a test, whatever the
+      // number of files.
+      const soFar = this.states.get(pair.hash);
+      const apart = soFar?.key === key ? apartAsked({ ...soFar, judgement, reach }) : null;
+      if (apart)
+        try {
+          say(`$ apart on base ${base.slice(0, 7)} with ${apart.code.join(", ")} of the branch`);
+          if (!atBase) await layBase();
+          await git(dir, ["checkout", st.sha, "--", ...apart.code], { signal, env: LITERAL });
+          for (const path of apart.tests) {
+            const f = files.find((x) => x.path === path) as ChangedTestFile;
+            const r = reach[path] as TestReach;
+            // The run on base's code that made it differ: the branch's version of the file, else base's own.
+            const letter = r.d === false ? "d" : "a";
+            const onBase = (letter === "d" ? cross : control).get(path);
+            if (letter === "d")
+              await git(dir, ["checkout", st.sha, "--", path], { signal, env: LITERAL });
+            if (onBase && sameResult(onBase, await runOne(f, letter)))
+              r.apart = r.code.filter((c) => apart.code.includes(c));
+          }
+          await resetTo(base);
+        } catch (e) {
+          signal.throwIfAborted();
+          say(`apart stopped (${(e as Error).message}): which file it differs by is not told`);
+        }
       const count = [...baseRuns.values()].reduce((n, r) => n + r.cases.length, 0);
       const endedAt = Date.now();
       const took = endedAt - (this.states.get(pair.hash)?.startedAt ?? endedAt);

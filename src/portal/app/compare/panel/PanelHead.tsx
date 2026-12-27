@@ -2,18 +2,19 @@
 // («⋯» and «Merge into main…», review/DecisionBar.tsx), the quiet «Panel to bottom (Shift+L)» and the chevron «» L»;
 // the branch's title — its first commit's subject (13 / 600), under it «N commits»; a segment per item — hatched: accepted, not checked in this round, solid
 // past 40; «N of M accepted · K to recheck · L left · 1 objection — not ready» (no
-// comments word; the objection in the text's ink, not red); the lines of pages compared in part
+// comments word; the objection in the text's ink, not red), of the branch's changes what is left by what to do about it —
+// «2 to show · 1 to accept · 2 to read» (review/LeftCount.tsx); the lines of pages compared in part
 // (Notes.tsx `PartLines`); the chips «Decide · Comments · All». P2
 // draws the same parts on one line (`Bottom`, Panel.tsx).
 
 import { Loader2 } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { StateIcon } from "@/components/work";
 import { cn } from "@/lib/utils";
 import { notCheckedOf } from "../../../../review/counting.js";
 import { AGENT_WAY } from "../../../../text/agent-way-words.js";
-import { HOLD_WORDS, withoutSeeing } from "../../../../text/hold-words.js";
+import { HOLD_WORDS } from "../../../../text/hold-words.js";
 import { plural } from "../../../../text/labels.js";
 import {
   BRANCH_NOTES,
@@ -24,11 +25,15 @@ import {
   QUIET,
   RECHECK,
   REFACTORING,
+  STANDS_ON,
+  TOLD_COUNT,
 } from "../../../../text/review-words.js";
 import { UNSHOWN } from "../../../../text/unshown-words.js";
 import { usePairs } from "../../pairs/store";
 import { useCompare } from "../model";
 import { useBranchCommits } from "../older";
+import { LeftCount, leftSaid } from "../review/LeftCount";
+import { setDecideTab } from "../review/left";
 import { isHeld } from "../review/merge-standing";
 import {
   type Count,
@@ -143,11 +148,13 @@ export const countData = (r: { accepted: number; total: number } | undefined) =>
 /** What the head says in place of «ready to merge» once everything is accepted; undefined — nothing holds it. */
 function standingWord({ standing, held }: Pick<Count, "standing" | "held">): string | undefined {
   if (standing === "conflict") return DECISION.conflictWithMain;
+  if (standing === "earlier") return STANDS_ON.hold;
   return isHeld(standing) ? HOLD_WORDS[standing].head(held.length) : undefined;
 }
 
 /**
- * «1 of 3 accepted · 2 left» (long), «1 / 3 2 left» (`short`: the collapsed bar). `cut` — the long one gives way on a
+ * «1 of 3 accepted · 2 left» (long), «1 / 3 2 left» (`short`: the collapsed bar); of the branch's edits «0 of 3 accepted · 2 to show
+ * · 1 to accept · 2 to read», with those that wait for the agent said apart. `cut` — the long one gives way on a
  * tight line (the P2 head): cut with «…», the whole count on hover.
  */
 export function Progress({
@@ -166,7 +173,7 @@ export function Progress({
   // The comments went out and the agent has not taken them — the row opens the ways to bring it.
   const notTaken = useNotTaken();
   // Pages of the config's `routes` nobody opened: pages to look at, as a page compared in part is — they hold no
-  // merge, and are said in place of «ready to merge», as files accepted unseen are.
+  // merge, and are said in place of «ready to merge».
   const unviewed = useUnviewedRoutes().length;
   if (!view) {
     const n = count.total;
@@ -188,27 +195,18 @@ export function Progress({
       </ToldProgress>
     );
   // «4 of 5 accepted · 2 to recheck · 1 left».
-  const { accepted, total, left, objections, recheck, earlier, notes, onChanges } = count;
+  const { accepted, total, left, objections, recheck, earlier, notes, onChanges, piled } = count;
   // Everything is accepted: what is said after the count — «ready to merge» only as the count says it (`Count.standing`),
   // else the one thing that holds the merge.
-  const done = count.decided || count.standing === "conflict";
+  const done = count.decided || count.standing === "conflict" || count.standing === "earlier";
   // What of the green nothing but a person's look stands behind.
   const eyes = done && count.byEye.paths.length > 0 && QUIET.byEye(count.byEye.paths.length);
-  const blind = count.standing === "unviewed";
   const unviewedWord =
     unviewed > 0 && (short ? QUIET.toLookShort(unviewed) : QUIET.pagesToLook(unviewed));
-  // What was accepted without seeing it is said with the count, decided or not; alone it is also what holds the merge.
-  const unseenWord = count.blind.length > 0 && withoutSeeing(count.blind.length);
+  // What is not read is a number of the count itself, decided or not; alone it is also what holds the merge.
   const readyWord =
-    unseenWord && blind ? false : (standingWord(count) ?? (unviewedWord || DECISION.readyToMerge));
-  const unseenNode = unseenWord && (
-    <>
-      {" · "}
-      <b className="font-medium text-kind-changed-ink" data-testid="unseen-count">
-        {unseenWord}
-      </b>
-    </>
-  );
+    count.standing !== "unread" && (standingWord(count) ?? (unviewedWord || DECISION.readyToMerge));
+  const commented = piled && count.commented > 0 && TOLD_COUNT.commented(count.commented);
   const byEye = eyes && (
     <>
       {" · "}
@@ -222,7 +220,7 @@ export function Progress({
   // What holds the merge from under the list.
   // A file with lines no item shows is said by its lines — «2 lines to look
   // at» — in place of one of the «left».
-  const others = Math.max(0, left - earlier - unshown.files);
+  const others = piled ? 0 : Math.max(0, left - earlier - unshown.files);
   // Lines the screen cannot prove are said as that instead: looking does not settle them —
   // of a file its items showed, and of a file that waits by its place (not checked, may not have run).
   const lookLines =
@@ -237,7 +235,7 @@ export function Progress({
     ) : (
       lookLines
     );
-  const leftBehind = earlier > 0 && EARLIER.count(earlier);
+  const leftBehind = !piled && earlier > 0 && EARLIER.count(earlier);
   const rechecks = recheck > 0 && <span>{` · ${RECHECK.count(recheck)}`}</span>;
   // An open objection holds the branch; in the text's ink, not red.
   const objected = objections > 0 && (
@@ -252,7 +250,8 @@ export function Progress({
   const filesLeft = files.total - files.accepted;
   // The files seen by their route whose edit may not have run — «1 code change to look at», said first.
   const code = files.byWait["may-not-run"];
-  if (total - earlier === files.total && objections === 0 && recheck === 0) {
+  const nothing = piled ? total === 0 : total - earlier === files.total;
+  if (nothing && objections === 0 && recheck === 0) {
     // The files to look at are not «not checked»: nothing would check them.
     const toLook = files.byWait["cannot-see"];
     const notChecked = notCheckedOf(files.byWait);
@@ -284,16 +283,10 @@ export function Progress({
         {...data}
       >
         <span className={short ? "font-medium" : undefined}>
-          {leftBehind ||
-            (code
-              ? REFACTORING.head(code)
-              : lookLines
-                ? lookNode
-                : blind
-                  ? `${accepted} of ${total} accepted`
-                  : QUIET.nothing)}
+          {leftBehind || (code ? REFACTORING.head(code) : lookLines ? lookNode : QUIET.nothing)}
         </span>
-        {blind && unseenNode}
+        {commented && ` · ${commented}`}
+        <LeftCount count={count} />
         {rest && <span className="text-muted-foreground">{` · ${rest}`}</span>}
         {byEye}
         {!short && <TestsNote />}
@@ -302,8 +295,8 @@ export function Progress({
   }
   if (short) {
     const whole = [
-      `${accepted} / ${total} ${left} left`,
-      unseenWord,
+      `${accepted} / ${total}${piled ? "" : ` ${left} left`}`,
+      ...leftSaid(count),
       recheck > 0 && RECHECK.count(recheck),
       held,
       objections > 0 && `${OBJECTION.count(objections)} — ${OBJECTION.notReady}`,
@@ -320,13 +313,12 @@ export function Progress({
       >
         <span className="font-medium">
           {accepted} / {total}
-        </span>{" "}
+        </span>
         <span className="text-muted-foreground">
-          {left} left
+          {piled ? <LeftCount count={count} /> : ` ${left} left`}
           {rechecks}
           {held && ` · ${held}`}
         </span>
-        {unseenNode}
         {objected}
       </span>
     );
@@ -334,7 +326,8 @@ export function Progress({
   const whole = cut
     ? [
         `${accepted} of ${total} accepted`,
-        unseenWord,
+        commented,
+        ...leftSaid(count),
         ...(done
           ? [readyWord, eyes]
           : [
@@ -362,7 +355,8 @@ export function Progress({
       {...data}
     >
       {accepted} of {total} accepted
-      {unseenNode}
+      {commented && ` · ${commented}`}
+      <LeftCount count={count} />
       {done ? (
         <>
           {readyWord && ` · ${readyWord}`}
@@ -422,6 +416,11 @@ export function Filter({
   // The agent's scenario walked on opening: items are still being found — the count beside «Decide» is not final yet
   // (decided 2026-12-14: the number found so far and a spinner, no «+»).
   const finding = useWalking();
+  // A number of the head, or «Read the next one» of the merge, goes to what «Decide» lists.
+  useEffect(() => {
+    setDecideTab(() => onChange("unseen"));
+    return () => setDecideTab(null);
+  }, [onChange]);
   return (
     <ToggleGroup
       type="single"

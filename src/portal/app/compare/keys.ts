@@ -8,7 +8,7 @@
 // (`pointDecision`).
 
 import { isCriticalTest } from "../../../basetests/types.js";
-import { alikeIn, editIndex, editRows } from "../../../compare/edit-rows.js";
+import { alikeIn, editIndex } from "../../../compare/edit-rows.js";
 import { type Group, groupByKey, groupIndex, groupsOf, tally } from "../../../compare/groups.js";
 import type { KeyId } from "../../../compare/keytable.js";
 import { hasLens } from "../../../compare/list.js";
@@ -22,18 +22,19 @@ import { groupHasLens } from "./auto-lens";
 import { stepCode } from "./code-step";
 import { groupMembersStep, insideMember, lensEntry, lensRows, patternRowIds } from "./lens-rows";
 import { openGroupLens, openLens, stepRow } from "./lens-view";
+import { mainActOf, nextToDecide, rowOfEdit, takeAct } from "./main-act";
 import { type CompareActions, type CompareState, canAccept, canDecide } from "./model";
 import { askCritical } from "./panel/critical-ask";
-import { acceptChosen, acceptInRound, acceptOpen, decide, stepDecision } from "./panel/decide";
+import { acceptChosen, acceptInRound, acceptShown, decide, stepDecision } from "./panel/decide";
 import { lastTaken, takeBack } from "./panel/just-accepted";
 import { movePanel } from "./panel/layout";
 import { stepFile } from "./panel/off-page-files";
 import { type ChangeKey, isTold, openReasonLens, pressChangeKey } from "./panel/reason-mode";
 import { askStepWrong } from "./panel/step-wrong";
 import { attempt, lineOf } from "./review/refusal";
-import { isOpenMark, markIn, nextUnseen, viewOf } from "./review/state";
-import { unseenOf } from "./review/unseen";
+import { isOpenMark, markIn, viewOf } from "./review/state";
 import { stepRows } from "./row-step";
+import { layer } from "./scenarios/runs";
 
 /** The review panel as F folds it: the compare store's `panelOpen` (L), not a fold of its own. */
 export const panelLink = (state: CompareState, actions: CompareActions): PanelLink => ({
@@ -73,18 +74,8 @@ function toggleLens(state: CompareState, actions: CompareActions) {
 /** The elements the chosen edit changed alike on the page in front: its card's «Lens» is over all of them. */
 function alikeAt(state: CompareState): Group | undefined {
   const uid = pickedEdit(state.selection);
-  const review = state.review?.review;
-  const index = review && editIndex(review.items, review.rounds.at(-1)?.n ?? 0);
-  if (!uid || !index) return undefined;
-  const row = editRows(
-    state.entries,
-    index,
-    state.path,
-    undefined,
-    state.alone,
-    state.landed,
-  ).here.find((r) => r.uid === uid);
-  return row && alikeIn(row);
+  const row = uid ? rowOfEdit(state, uid) : undefined;
+  return row?.here ? alikeIn(row) : undefined;
 }
 
 /**
@@ -209,7 +200,7 @@ export function pressKey(key: KeyId, state: CompareState, actions: CompareAction
       const whole = shown ? groupByKey(state.entries, shown.key) : undefined;
       if (whole) {
         // the open members, as the card's and the band's «✓ Accept N» take them (`tally`)
-        void acceptOpen(actions, tally(whole, (uid) => markIn(view, uid).verdict).open);
+        void acceptShown(state, actions, tally(whole, (uid) => markIn(view, uid).verdict).open);
         return true;
       }
       if (!item) return true;
@@ -222,12 +213,17 @@ export function pressKey(key: KeyId, state: CompareState, actions: CompareAction
         askCritical(item);
         return true;
       }
+      // What was not shown is not accepted by itself: A does what the main button of its card does.
+      const act = mainActOf(state, item, layer.get().list ?? []);
+      if (act.kind === "read" || (!accepted && act.kind !== "accept")) {
+        void takeAct(act, item, state, actions);
+        return true;
+      }
       // Under «Round N» A goes on to the tab's next open item.
       if (acceptInRound(item, (uid) => isOpenMark(markIn(view, uid)), actions)) return true;
-      // Already accepted: A only goes on to the next item nobody has looked at — one accepted without seeing it and on screen
-      // since is accepted again, as its button does.
-      if (accepted && unseenOf(state, item) !== "seen-since") {
-        const next = nextUnseen(state.entries, state.review, item, state);
+      // Already accepted: A only goes on to the next item still to decide.
+      if (accepted) {
+        const next = nextToDecide(state, item);
         if (next) actions.select(next);
       } else void attempt(lineOf("item", item), () => actions.accept(item));
       return true;

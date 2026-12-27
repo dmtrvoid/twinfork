@@ -17,6 +17,10 @@ const HIDDEN_WORDS =
 const LOOK_HINT =
   "Fix each `look` marked ■: name the element as it stands on that screen — its `testid`, its whole text, or `tag` and `nth` `within` an ancestor — or give the part steps of its own.";
 
+/** What is marked `?`: no fault of the steps, and nothing to run again for. */
+const UNCHECKED_HINT =
+  "Not checked (?) is not a failure: there is nothing to fix in it, and it plays in the review when the person opens that change.";
+
 /** Not found by its words, and the review shows it all the same: by what its own lines made. The words are still to be mended. */
 const byCodeWords = ({ entry: _, label, ...anchor }: ByCode, hidden: boolean) =>
   `its words are not on the page where the steps end; ${
@@ -34,6 +38,7 @@ export function resultLines(results: ReplayResult["results"]): string[] {
   );
   const steps = (r: ReplayResult["results"][number]): string[] => {
     const name = r.name.padEnd(width);
+    if (r.unchecked) return [`? ${name}  not checked: ${r.unchecked}`];
     if (r.ok && r.reached)
       return [
         `✓ ${name}  ${ONE_VERSION.reachedTitle(r.reached.at, r.steps).toLowerCase()}  ${seconds(r.ms)}`,
@@ -53,19 +58,26 @@ export function resultLines(results: ReplayResult["results"]): string[] {
     (r.looks ?? []).map((x) =>
       x.found
         ? `    ✓ ${x.name}`
-        : `    ■ ${x.name}: ${x.byCode ? byCodeWords(x.byCode, !!x.hidden) : x.hidden ? HIDDEN_WORDS : "not found where the steps end"}`,
+        : `    ■ ${x.name}: ${x.apart ?? (x.byCode ? byCodeWords(x.byCode, !!x.hidden) : x.hidden ? HIDDEN_WORDS : "not found where the steps end")}`,
     );
-  const missed = results.some((r) => r.looks?.some((x) => !x.found));
-  return [...results.flatMap((r) => [...steps(r), ...looks(r)]), ...(missed ? [LOOK_HINT] : [])];
+  const missed = results.some((r) => r.looks?.some((x) => !x.found && !x.apart));
+  return [
+    ...results.flatMap((r) => [...steps(r), ...looks(r)]),
+    ...(missed ? [LOOK_HINT] : []),
+    ...(results.some((r) => r.unchecked) ? [UNCHECKED_HINT] : []),
+  ];
 }
 
-export function entriesLine(e: ReplayResult["entries"]): string {
+export function entriesLine(e: NonNullable<ReplayResult["entries"]>): string {
   return `List recomputed: ${entriesWord(e.total)}, ${e.added} new`;
 }
 
-/** 0 — every scenario went through and each element it names is there; 2 — at least one stopped or is missing. */
+/**
+ * 0 — every scenario went through and each element it names is there; 2 — at least one stopped or is missing. One that was not
+ * checked is neither: there is nothing in it to mend.
+ */
 export const exitCodeOf = (results: ReplayResult["results"]): number =>
-  results.every((r) => r.ok && !r.looks?.some((x) => !x.found)) ? 0 : 2;
+  results.every((r) => r.unchecked || (r.ok && !r.looks?.some((x) => !x.found))) ? 0 : 2;
 
 export interface FollowDeps {
   /** One long poll of the run; null — nothing changed within `maxMs`. */

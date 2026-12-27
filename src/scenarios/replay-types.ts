@@ -18,6 +18,11 @@ export interface ResultLine {
   /** The person pressed «Stop» or took over. */
   cancelled?: true;
   /**
+   * It was not checked, and why: played where nothing may be written (the panel that gets the review ready), the way came to what
+   * only the person's screen does. Neither a success nor a failure: `ok` is false, and nothing is wrong with the scenario.
+   */
+  unchecked?: string;
+  /**
    * The scenario reached the branch's change at step `at` (1-based): the branch did it, base has no such element or
    * option — `ok` is true, the scenario did what it was written for.
    */
@@ -27,15 +32,17 @@ export interface ResultLine {
   /**
    * The elements the run asked to look for where the steps end (`PlayItem.looks`), and whether the person sees each; `hidden` —
    * it is in the page, under something of the page or in a closed box. `byCode` — not found by its words, and there is what its own
-   * code made there: the element as the page names it; the person sees it, unless `hidden`.
+   * code made there: the element as the page names it; the person sees it, unless `hidden`. `apart` — not looked for: base is on
+   * another page than the branch, and where each stands.
    */
-  looks?: { name: string; found: boolean; hidden?: true; byCode?: ByCode }[];
+  looks?: { name: string; found: boolean; hidden?: true; byCode?: ByCode; apart?: string }[];
 }
 
 /** What the compare screen reports when it has played every scenario. */
 export interface ReplayResult {
   results: ResultLine[];
-  entries: { total: number; added: number };
+  /** The list recounted; absent — played where there is no list. */
+  entries?: { total: number; added: number };
 }
 
 /** The daemon's answer for a replay run. */

@@ -9,8 +9,10 @@ import { acceptCalls } from "../../../../compare/groups.js";
 import type { PointedGroup } from "../../../../compare/highlight.js";
 import { pickedEdit } from "../../../../compare/rows.js";
 import { nextRow } from "../../../../compare/walk.js";
+import { GATE } from "../../../../text/pile-words.js";
 import type { CompareActions, CompareState } from "../model";
 import { attempt, clearRefusal, lineOf } from "../review/refusal";
+import { unseenOf } from "../review/unseen";
 
 /**
  * One decision of «Decide» or of the folded panel's rail: a group (its members, in the order J / K walk them, and the open
@@ -333,6 +335,22 @@ export async function acceptOpen(
   return true;
 }
 
+/** The same of those that were shown: the rest stay, and that is said under the group. false — it stopped, or some stay. */
+export async function acceptShown(
+  state: CompareState,
+  actions: Pick<CompareActions, "say">,
+  open: readonly string[],
+): Promise<boolean> {
+  const left = open.filter((uid) => unseenOf(state, uid) !== null);
+  const taken = await acceptOpen(
+    actions,
+    open.filter((uid) => !left.includes(uid)),
+  );
+  const [first] = left;
+  if (!taken || first === undefined) return taken;
+  return attempt(lineOf("item", first), () => Promise.reject(new Error(GATE.notShown)));
+}
+
 /**
  * A with a group chosen: accept its open members, one after another, then go to the next decision — a refusal leaves the
  * group chosen. false — no group is chosen, A is the item's.
@@ -342,7 +360,7 @@ export function acceptChosen(state: CompareState, actions: CompareActions): bool
   const d = now.order[k];
   if (!now.chosen || d?.kind !== "group") return false;
   const next = now.order[(k + 1) % now.order.length];
-  void acceptOpen(actions, d.open).then((taken) => {
+  void acceptShown(state, actions, d.open).then((taken) => {
     // The person moved on meanwhile: their place is theirs.
     if (taken && next && next !== d && now.chosen === d.key) goTo(next, state, actions);
   });

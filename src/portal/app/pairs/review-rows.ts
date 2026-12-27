@@ -5,6 +5,7 @@
 
 import { saysReadyToMerge } from "../../../review/list-ready.js";
 import type { Readiness } from "../../../review/types.js";
+import { LEFT } from "../../../text/pile-words.js";
 import { REVIEW_WORD } from "../../../text/shell-words.js";
 import {
   type BranchInfo,
@@ -57,7 +58,7 @@ export interface ReviewRows {
 }
 
 function wordOf(p: Pair, readiness: Readiness | undefined, gone: boolean) {
-  const { total, accepted } = readiness?.decisions ?? { total: 0, accepted: 0 };
+  const { total, accepted, toRead } = readiness?.decisions ?? { total: 0, accepted: 0, toRead: 0 };
   const share = total > 0 ? accepted / total : 0;
   const goneWord = gone
     ? (REVIEW_WORD.gone as Partial<Record<Liveness, string>>)[p.liveness]
@@ -76,6 +77,9 @@ function wordOf(p: Pair, readiness: Readiness | undefined, gone: boolean) {
     case "stopped":
       return { word: REVIEW_WORD.stopped, tone: "quiet" as const, accepted: share };
     default:
+      // Nothing is left to accept, and «4/4» would pass for all done.
+      if (toRead > 0 && accepted === total)
+        return { word: LEFT.toRead(toRead), tone: "normal" as const, accepted: share };
       if (!readiness || total === 0)
         return { word: REVIEW_WORD.ready, tone: "normal" as const, accepted: 0 };
       return {

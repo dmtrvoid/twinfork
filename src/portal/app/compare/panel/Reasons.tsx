@@ -1,20 +1,22 @@
 // The branch accepted reason by reason: one list of its changes, one of them open (ReasonCard.tsx). Which one is open and what is
 // done on it — open-change.tsx. A closed row says whether it is decided and has no buttons: only what the site shows is
-// accepted. Twinfork's own list is a check under it.
+// accepted. What cannot be shown, or is the same in both versions, is no card: its row stands in a block under them
+// (PileBlocks.tsx). Twinfork's own list is a check under it.
 import { FOCUS_OUTLINE } from "@/components/ui/work";
 import { StepMark } from "@/components/work";
 import { cn } from "@/lib/utils";
 import { untoldOf } from "../../../../review/told.js";
 import { COMMENT_WORDS } from "../../../../text/comment-words.js";
 import { untoldPieces } from "../../../../text/hold-words.js";
-import { TOLD_COUNT } from "../../../../text/review-words.js";
 import { ListEnd } from "../review/ListEnd";
 import { useToldWays } from "../review/ToldDecision";
 import { useOpenChange } from "./open-change";
+import { ReadBlock, SameBlock } from "./PileBlocks";
 import { base, byLine, ReasonCard, span } from "./ReasonCard";
 
 export function Reasons() {
-  const { file, broken, rows, card, cardAt, allDecided, saving, open } = useOpenChange();
+  const { file, broken, rows, card, same, reads, cardAt, blocksAt, allDecided, saving, open } =
+    useOpenChange();
   const atEnd = !!useToldWays()?.end;
   if (!file)
     return broken ? (
@@ -24,6 +26,7 @@ export function Reasons() {
     ) : null;
 
   const untold = untoldOf(file);
+  const cards = rows.filter((r) => r.pile === "card");
   return (
     <section data-section="reasons" className="pb-2">
       <div className="px-1 pt-2 text-ui text-foreground">{byLine(file)}</div>
@@ -44,13 +47,13 @@ export function Reasons() {
       ))}
       {/* How many are accepted is the head's to say (review/ToldDecision.tsx). */}
       {/* All of them accepted is said under the list, by the merge — as soon as the review has the last press. */}
-      {!card && allDecided && !atEnd && !saving && (
+      {allDecided && !rows.some((r) => r.open) && !atEnd && !saving && (
         <div className="px-1 pt-2 pb-0.5 text-meta text-muted-foreground" data-reasons-done>
           All changes decided
         </div>
       )}
       <ul className="m-0 mt-1.5 list-none p-0">
-        {rows.map((r) => (
+        {cards.map((r) => (
           <li key={r.key}>
             <div
               ref={r.open ? cardAt : undefined}
@@ -81,7 +84,6 @@ export function Reasons() {
                 ) : (
                   <Mark
                     done={r.accepted}
-                    unseen={r.unseen}
                     open={r.open}
                     said={r.said?.turn === "agent"}
                     miss={r.missed && !r.said}
@@ -129,42 +131,38 @@ export function Reasons() {
           </li>
         ))}
       </ul>
+      {(same || reads) && (
+        <div ref={blocksAt} className="mt-1.5 flex flex-col gap-1.5">
+          {same && <SameBlock {...same} />}
+          {reads && <ReadBlock {...reads} />}
+        </div>
+      )}
       <ListEnd />
     </section>
   );
 }
 
-/**
- * What a row says before its words: accepted — without being seen it is a ring, not a filled mark —, open, commented, not
- * reached, or still to decide.
- */
-function Mark(p: { done: boolean; unseen: boolean; open: boolean; said: boolean; miss: boolean }) {
-  const blind = p.done && p.unseen;
-  const [glyph, look] = blind
-    ? ["✓", "border border-current text-kind-changed-ink"]
-    : p.done
-      ? ["✓", "bg-kind-added text-kind-glyph"]
-      : p.open
-        ? ["●", "text-foreground"]
-        : p.said
-          ? ["✎", "bg-muted text-foreground"]
-          : p.miss
-            ? ["!", "bg-amber-900 text-amber-300"]
-            : ["", "border border-dashed border-muted-foreground"];
+/** What a row says before its words: accepted, open, commented, not reached, or still to decide. */
+function Mark(p: { done: boolean; open: boolean; said: boolean; miss: boolean }) {
+  const [glyph, look] = p.done
+    ? ["✓", "bg-kind-added text-kind-glyph"]
+    : p.open
+      ? ["●", "text-foreground"]
+      : p.said
+        ? ["✎", "bg-muted text-foreground"]
+        : p.miss
+          ? ["!", "bg-amber-900 text-amber-300"]
+          : ["", "border border-dashed border-muted-foreground"];
   return (
-    <>
-      <span
-        aria-hidden
-        data-mark={blind ? "unseen" : p.done ? "accepted" : undefined}
-        title={blind ? TOLD_COUNT.unseenMark : undefined}
-        className={cn(
-          "inline-grid size-3.5 shrink-0 place-items-center rounded-full text-[9px] font-bold",
-          look,
-        )}
-      >
-        {glyph}
-      </span>
-      {blind && <span className="sr-only">{TOLD_COUNT.unseenMark}</span>}
-    </>
+    <span
+      aria-hidden
+      data-mark={p.done ? "accepted" : undefined}
+      className={cn(
+        "inline-grid size-3.5 shrink-0 place-items-center rounded-full text-[9px] font-bold",
+        look,
+      )}
+    >
+      {glyph}
+    </span>
   );
 }

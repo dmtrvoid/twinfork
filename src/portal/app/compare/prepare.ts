@@ -2,6 +2,7 @@
 // whether an agent is on the branch — in; the steps and «ready» — out. The one mapping, pure, tested in prepare.test.ts.
 import type { WakeState } from "../../../adapters/types.js";
 import type { ReasonsFile } from "../../../reasons/types.js";
+import type { Led } from "../../../reasons/way.js";
 import { untoldOf } from "../../../review/told.js";
 import { failingTitle } from "../../../text/failing-words.js";
 import { PREPARE } from "../../../text/prepare-words.js";
@@ -55,7 +56,7 @@ export const agentConnected = ({ state, agent }: { state: WakeState; agent?: Age
 
 export type StepState = "done" | "now" | "wait" | "warn" | "none";
 export interface PrepareStep {
-  id: "up" | "told" | "checked";
+  id: "up" | "told" | "checked" | "opens";
   state: StepState;
   name: string;
   note?: string;
@@ -63,6 +64,8 @@ export interface PrepareStep {
   time?: string;
   /** It goes on since then (ms): its row counts. */
   since?: number;
+  /** Its state for a screen reader, where the state's own word would not be true. */
+  said?: string;
 }
 
 export type Prepare =
@@ -76,11 +79,22 @@ export type Prepare =
    */
   | { view: "panel"; ready: boolean; stopped?: true; steps: PrepareStep[]; until?: number };
 
+/** The ways to the agent's changes tried out of sight (way-check.ts): since when, and — once each is told — what came of them. */
+export interface Opening {
+  /** Absent — there was nothing to try, or it was tried before this window. */
+  since?: number;
+  led?: readonly Led[];
+  /** When the last of them was told. */
+  till?: number;
+}
+
 export interface PrepareFacts {
   pair: Pick<Pair, "status" | "sides">;
   /** null — the keeper has not answered yet; so is `agent`. */
   telling: Telling | null;
   agent: boolean | null;
+  /** null — not begun; "asked" — the keeper has not said yet whether they were tried before, and no panel is drawn. */
+  opening: Opening | "asked" | null;
   now: number;
 }
 
@@ -96,7 +110,7 @@ function waitedSince(pair: PrepareFacts["pair"], telling: Telling | null): numbe
   return up === null && asked === null ? null : Math.max(up ?? 0, asked ?? 0);
 }
 
-export function prepareOf({ pair, telling, agent, now }: PrepareFacts): Prepare {
+export function prepareOf({ pair, telling, agent, opening, now }: PrepareFacts): Prepare {
   if (isDown(pair)) return { view: "status" };
   const up = pair.status === "ready";
   const told = telling?.told ?? null;
@@ -110,7 +124,7 @@ export function prepareOf({ pair, telling, agent, now }: PrepareFacts): Prepare 
         : telling && agent !== null
           ? agent
           : null;
-  if (up && expected === null) return { view: "loading" };
+  if (up && (expected === null || opening === "asked")) return { view: "loading" };
   // Not every agent is seen to stop, and one that works may never explain: the wait has an end, counted once the versions
   // are up.
   const since = waitedSince(pair, telling);
@@ -126,7 +140,11 @@ export function prepareOf({ pair, telling, agent, now }: PrepareFacts): Prepare 
   const next = [...(late ? [] : [until]), ...(stopped ? [] : [said])].filter((at) => at !== null);
   return {
     view: "panel",
-    ready: up && settled === true,
+    // An agent's changes are tried before the word «ready»; of a telling with no ways to try there is nothing to wait for.
+    ready:
+      up &&
+      settled === true &&
+      (told?.by !== "agent" || (opening !== null && opening !== "asked" && !!opening.led)),
     ...(up && stopped ? { stopped } : {}),
     steps: [
       upStep(pair),
@@ -136,6 +154,7 @@ export function prepareOf({ pair, telling, agent, now }: PrepareFacts): Prepare 
         // Told in parallel with the versions coming up, from the agent's own word; with none, the wait is the review's.
         since: telling?.awaited ?? startedAt(pair),
         stopped: stopped ? telling?.stopped : undefined,
+        opening: up && opening !== "asked" ? opening : null,
       }),
     ],
     ...(next.length ? { until: Math.min(...next) } : {}),
@@ -174,9 +193,16 @@ function toldSteps(
     late,
     since,
     stopped,
-  }: { settled: boolean | null; late: boolean; since: number | null; stopped?: number },
+    opening,
+  }: {
+    settled: boolean | null;
+    late: boolean;
+    since: number | null;
+    stopped?: number;
+    opening: Opening | null;
+  },
 ): PrepareStep[] {
-  const { told: words, checked } = PREPARE;
+  const { told: words, checked, opens } = PREPARE;
   const told = telling?.told;
   const broken = telling?.broken ? { note: words.broken(telling.broken) } : {};
   if (told)
@@ -193,11 +219,15 @@ function toldSteps(
         name: checked.name,
         note: told.untold ? checked.untold(told.untold) : checked.all(told.pieces),
       },
+      ...(told.by === "agent" ? [opensStep(opening)] : []),
     ];
   // Nobody tells it: there is no explanation to check.
   if (settled)
     return [{ id: "told", state: "none", name: late ? words.late : words.nobody, ...broken }];
-  const waits: PrepareStep = { id: "checked", state: "wait", name: checked.name };
+  const waits: PrepareStep[] = [
+    { id: "checked", state: "wait", name: checked.name },
+    { id: "opens", state: "wait", name: opens.name },
+  ];
   if (stopped !== undefined)
     return [
       {
@@ -208,7 +238,7 @@ function toldSteps(
         ...(since === null || stopped < since ? {} : { time: dur(stopped - since) }),
         ...broken,
       },
-      waits,
+      ...waits,
     ];
   return [
     {
@@ -219,6 +249,33 @@ function toldSteps(
       ...(settled === null || since === null ? {} : { since }),
       ...broken,
     },
-    waits,
+    ...waits,
   ];
+}
+
+/** Whether each change opens by itself: said of all of them only when every way led to its place. */
+function opensStep(opening: Opening | null): PrepareStep {
+  const words = PREPARE.opens;
+  const step = { id: "opens", name: words.name } as const;
+  if (!opening) return { ...step, state: "wait" };
+  const { led, since, till } = opening;
+  if (!led)
+    return { ...step, state: "now", note: words.now, ...(since === undefined ? {} : { since }) };
+  const count = (what: Led) => led.filter((x) => x === what).length;
+  const time = till === undefined || since === undefined ? {} : { time: dur(till - since) };
+  const reached = count("reached");
+  if (reached === led.length) return { ...step, state: "done", note: words.all(reached), ...time };
+  const [missed, unwayed, unchecked] = [count("missed"), count("unwayed"), count("unchecked")];
+  return {
+    ...step,
+    // Not checked is no failure, and there is nothing in it for the person to do.
+    ...(missed || unwayed ? { state: "warn" } : { state: "none", said: words.partly }),
+    name: words.some(reached, led.length),
+    note: [
+      ...(missed ? [words.missed(missed)] : []),
+      ...(unwayed ? [words.unwayed(unwayed)] : []),
+      ...(unchecked ? [words.unchecked(unchecked)] : []),
+    ].join(" · "),
+    ...time,
+  };
 }

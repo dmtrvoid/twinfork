@@ -8,6 +8,7 @@ import type { LinesAt } from "../../../../review/types.js";
 import { createStore } from "../../store";
 import { type CompareState, canDecide, type Decided, useCompare } from "../model";
 import type { About, Draft, SaidText, Send } from "./CommentBox";
+import type { Main, Shown } from "./shown-of";
 
 // --- whether the branch is told as reasons -------------------------------------------------------------------------------
 
@@ -40,19 +41,25 @@ export const setNotesInCards = (ids: ReadonlySet<string>) => inCards.set({ ids }
 export const useNotesInCards = (): ReadonlySet<string> =>
   useSyncExternalStore(inCards.subscribe, inCards.get).ids;
 
-// --- «1 left» of the head ------------------------------------------------------------------------------------------------
+// --- «1 to show» of the head ------------------------------------------------------------------------------------------------
 
-const leftOpens = createStore<{ open: (() => void) | null }>({ open: null });
-/** What opens the next change still to decide; null — the branch has no telling. */
-export const setLeftOpens = (open: (() => void) | null) => {
-  // Made anew each render: whoever draws the button asks only whether there is one.
-  openLeft = open;
-  if (!!leftOpens.get().open !== !!open) leftOpens.set({ open });
+const leftOpens = createStore({ there: false });
+/** The changes are here, so there is a first one to go to (review/left.ts); false — the branch has no telling, or it has not come. */
+export const setLeftOpens = (there: boolean) => {
+  if (leftOpens.get().there !== there) leftOpens.set({ there });
 };
-let openLeft: (() => void) | null = null;
-export const openLeftNow = () => openLeft?.();
 export const useLeftOpens = (): boolean =>
-  useSyncExternalStore(leftOpens.subscribe, leftOpens.get).open !== null;
+  useSyncExternalStore(leftOpens.subscribe, leftOpens.get).there;
+
+/**
+ * The numbers of the changes shown whole on this commit, in this tab (shown-of.ts `allShown`): the keeper does not know it, to it
+ * every card is still to be shown.
+ */
+const shown = createStore<{ of: ReadonlySet<number> }>({ of: new Set() });
+export const setShownChanges = (of: ReadonlySet<number>) => shown.set({ of });
+export const shownChanges = (): ReadonlySet<number> => shown.get().of;
+export const useShownChanges = (): ReadonlySet<number> =>
+  useSyncExternalStore(shown.subscribe, shown.get).of;
 
 // --- lines of the open change's code, pressed ----------------------------------------------------------------------------
 
@@ -112,6 +119,8 @@ export interface PartRow {
   /** …and the steps stopped before it: where the part is, nobody knows. */
   lost?: boolean;
   accepted: boolean;
+  /** Was it shown: only then it is accepted. */
+  shown: Shown;
   /** What the agent settled in it by itself. */
   decisions?: readonly Decision[];
 }
@@ -171,10 +180,10 @@ export interface SiteDecision {
   /** The lens stands on the change's place, or on a part of it; else on another element the person looks at. */
   atPlace: boolean;
   accepted: boolean;
-  /** Nobody saw the change: accepted from here, it is without seeing. */
-  unseen: boolean;
-  /** It has a way to be shown by. */
-  way: boolean;
+  /** What the main button does; of a part accepted — on to the next one nobody has seen, or nothing. */
+  main: Main;
+  /** What the button that shows it is called (`wayWords`); null — it has no way to be shown by. */
+  way: string | null;
   /**
    * What is on screen can be decided here: the change was shown, and of one with parts the lens stands on a part. Else only
    * the panel decides — the lens says whose it is.
@@ -187,7 +196,8 @@ export interface SiteDecision {
   error: string | null;
 }
 export interface SiteHands {
-  accept(): void;
+  /** What the main button does (`SiteDecision.main`). */
+  main(): void;
   undo(): void;
   write(open: boolean): void;
   /** The comment is about the whole again. */
@@ -195,7 +205,7 @@ export interface SiteHands {
   comment: Send;
   /** What is typed on it: the card's box goes on with it when the lens closes. */
   draft: Draft;
-  /** «Show the way», «Code»: with the panel folded they stand here, as in the card. */
+  /** «Show the way» or «Show again», «Code»: with the panel folded they stand here, as in the card. */
   show(): void;
   code(): void;
 }

@@ -1,7 +1,7 @@
 // Route definitions of a web app, read from its source without running it:
 // - React Router: `<Route path element|Component|lazy>` trees in JSX, and route objects
 //   (`{ path, element, Component, lazy, children }`) passed to createBrowserRouter / useRoutes;
-// - Next: files of `pages/` and `app/`.
+// - Next: files of `pages/` and `app/`; SvelteKit, Nuxt, Remix, TanStack Router, a folder of HTML — file-routes.ts.
 // A route ties a URL template to the component files that render it. A route with no path of
 // its own (a layout) covers every route under it.
 
@@ -9,11 +9,15 @@ import { existsSync, readFileSync } from "node:fs";
 import { join, posix } from "node:path";
 import { parseSync } from "oxc-parser";
 import { exportsReached } from "./answer-lines.js";
+import { fileRoutes, packagesOf, siteRoutes, TanstackRoutes } from "./file-routes.js";
 import { type ImportGraph, isSource } from "./graph.js";
+import { walk } from "./scopes.js";
 
 export interface RouteDef {
   /** «/projects/:id/stats»; a layout's template is its prefix («» — the whole app). */
   template: string;
+  /** Other addresses the very same page answers at (`/about` of `/about.html`): it is opened by `template`, met at any. */
+  also?: string[];
   /** A layout: renders around every route whose template starts with its own. */
   layout: boolean;
   /** Files that render it: the element's component, a lazy import, the Next page file. */
@@ -51,6 +55,15 @@ export interface RouteDef {
    * route's, not the whole app's.
    */
   element?: [number, number];
+  /** A server's route: the functions that answer it, named in the route and written elsewhere, each with its lines (as `lines`). */
+  handlers?: Array<{ file: string; lines: [number, number] }>;
+  /** Of `files`, the layouts around the page (file-routes.ts): any page they are around shows them. */
+  around?: string[];
+  /**
+   * The modules that hand such routes to the router (TanStack's `routeTree.gen.ts`): they import every page and draw none, so
+   * a page is on no other for being imported there.
+   */
+  gatheredBy?: string[];
 }
 
 export interface ViewUse {
@@ -65,14 +78,16 @@ const ROUTER_HINT =
   /<\w*Route\b|createBrowserRouter|createHashRouter|createMemoryRouter|useRoutes|RouteObject/;
 
 /**
- * Every route the app's sources define: React Router files of the graph, Next folders of `webDirs`. `unread` takes the
- * routes of the router's config whose address is computed (`path={make("team")}`): what they draw is known, where — is not.
+ * Every route the app's sources define: React Router files of the graph, the pages a framework takes
+ * from the files of `webDirs`. `unread` takes the routes whose address is computed (`path={make("team")}`): what they draw is
+ * known, where — is not. `sites` — the folders Twinfork serves itself (`static` of the config): their HTML files are pages.
  */
 export function findRoutes(
   worktree: string,
   graph: ImportGraph,
   webDirs: string[],
   unread: RouteDef[] = [],
+  sites: readonly string[] = [],
 ): RouteDef[] {
   const out: RouteDef[] = [];
   const router: RouteDef[] = [];
@@ -81,6 +96,7 @@ export function findRoutes(
   const views: ViewsSetting = { dirs: [], engine: null };
   /** The modules the server puts into the views' shared context. */
   const context: string[] = [];
+  const tanstack = new TanstackRoutes(graph, webDirs);
   for (const path of graph.nodes.keys()) {
     if (!isSource(path)) continue;
     let source: string;
@@ -92,7 +108,8 @@ export function findRoutes(
     if (CONFIG_HINT.test(source)) out.push(...configRoutes(worktree, path, source, texts, unread));
     if (ROUTER_HINT.test(source))
       router.push(...reactRouterRoutes(path, source, graph, texts, unread));
-    if (SERVER_HINT.test(source)) server.push(...serverRoutes(path, source, graph));
+    tanstack.read(path, source);
+    if (SERVER_HINT.test(source)) server.push(...serverRoutes(path, source, graph, texts));
     if (VIEWS_HINT.test(source)) viewsSetting(worktree, path, source, webDirs, views);
     if (CONTEXT_HINT.test(source)) context.push(...contextFiles(path, source, graph));
   }
@@ -109,7 +126,12 @@ export function findRoutes(
     }
   }
   out.push(...mounted(server, unread));
-  for (const dir of webDirs) if (isNext(worktree, dir)) out.push(...nextRoutes(graph, dir));
+  out.push(...tanstack.routes(unread));
+  for (const dir of webDirs) {
+    if (isNext(worktree, dir)) out.push(...nextRoutes(graph, dir));
+    out.push(...fileRoutes(worktree, graph, dir, unread));
+  }
+  for (const dir of sites) out.push(...siteRoutes(worktree, dir));
   return out;
 }
 
@@ -127,6 +149,25 @@ const VIEW_CALLS = new Set(["render", "view"]);
  * it is one only if a view it names is found.
  */
 type ServerRoute = RouteDef & { named?: Array<{ call: string; name: string }>; byViews?: true };
+
+/** What in a handler answers with a page. */
+const answersIn = (inside: Node[]): Node[] =>
+  inside.filter(
+    (c) =>
+      (c.type === "CallExpression" && ANSWERS_WITH.has(methodOf(c) ?? "") && !sendsData(c)) ||
+      answersBody(c),
+  );
+
+/** What an answer is given: `c.html(…)`, `ctx.body = …`. */
+const answerArgs = (answer: Node): Node[] =>
+  answer.type === "AssignmentExpression"
+    ? [answer.right as Node]
+    : ((answer.arguments as Node[]) ?? []);
+
+/** `res.send(rows)`, `ctx.body = await list()`: a page or data, its text does not say. */
+const sendsUnknown = (answer: Node): boolean =>
+  (answer.type === "AssignmentExpression" || methodOf(answer) === "send") &&
+  /^(?:Identifier|MemberExpression|AwaitExpression)$/.test(answerArgs(answer)[0]?.type ?? "");
 
 /** Koa's `ctx.body = …` (and `ctx.response.body`): HTML is a page; an object or an array is JSON. */
 function answersBody(n: Node): boolean {
@@ -272,18 +313,18 @@ function namedRender(n: Node): string | null {
   return callee?.type === "Identifier" ? String(callee.name) : null;
 }
 
-/** Every node under `n`, `n` first. */
-function* walk(n: Node): Generator<Node> {
-  yield n;
-  for (const c of children(n)) yield* walk(c);
-}
-
 /**
  * The routes `path` defines that answer with a page, each with the files that make the answer: what the names used in
- * `c.html(…)` were imported from. A route that answers with anything else (JSON, a redirect) is no page; a handler
- * named elsewhere is not read: such a file stays where the import graph puts it.
+ * `c.html(…)` were imported from. A route that answers with anything else (JSON, a redirect) is no page. A handler the route
+ * names (`renders.home`, `wrap(home)`) is read where it is written; one that cannot be told without running the code is not:
+ * such a file stays where the import graph puts it.
  */
-function serverRoutes(path: string, source: string, graph: ImportGraph): ServerRoutes[] {
+function serverRoutes(
+  path: string,
+  source: string,
+  graph: ImportGraph,
+  texts: Texts,
+): ServerRoutes[] {
   let program: Node;
   try {
     program = parseSync(path, source).program as unknown as Node;
@@ -323,27 +364,34 @@ function serverRoutes(path: string, source: string, graph: ImportGraph): ServerR
     }
     if (method !== "get") continue;
     const inside = rest.flatMap((handler) => [...walk(handler)]);
-    const answers = inside.filter(
-      (c) =>
-        (c.type === "CallExpression" && ANSWERS_WITH.has(methodOf(c) ?? "") && !sendsData(c)) ||
-        answersBody(c),
-    );
+    // The last one answers: those before it (`auth.page`) let the request through, or refuse it.
+    const last = rest.at(-1);
+    const elsewhere = texts
+      .functionsOf(last?.type === "ArrayExpression" ? (last.elements as Node[]).at(-1) : last, path)
+      .filter((h) => h.path !== path || h.node.start < n.start || h.node.end > n.end)
+      .map((h) => ({ ...h, inside: [...walk(h.node)] }));
+    const answers = [
+      ...answersIn(inside).map((answer) => ({ answer, by: path })),
+      ...elsewhere.flatMap((h) =>
+        // An endpoint of data written like a page's is not taken for one.
+        answersIn(h.inside)
+          .filter((a) => !sendsUnknown(a))
+          .map((answer) => ({ answer, by: h.path })),
+      ),
+    ];
     // A view may be drawn by the project's own helper (`render(ctx, "catalog.njk")`)
     // — a string any call in the handler is given is a view's name if such a view is on disk (`resolveViews`).
-    const named = viewNames(inside);
+    const named = [inside, ...elsewhere.map((h) => h.inside)].flatMap(viewNames);
     if (!answers.length && !named.length) continue;
     const files = new Set<string>();
-    for (const answer of answers) {
-      const args =
-        answer.type === "AssignmentExpression"
-          ? [answer.right as Node]
-          : ((answer.arguments as Node[]) ?? []);
+    for (const { answer, by } of answers) {
+      const args = answerArgs(answer);
       // A view by its name: the template is the page, what it is given is data (`{ notes: await list() }`).
       if (VIEW_CALLS.has(methodOf(answer) ?? "") && stringValue(args[0]) !== null) continue;
       for (const arg of args) {
         for (const c of walk(arg)) {
           const name = namedRender(c);
-          const file = name ? graph.bindingOf(path, name) : undefined;
+          const file = name ? graph.bindingOf(by, name) : undefined;
           if (file) files.add(file);
         }
       }
@@ -357,6 +405,9 @@ function serverRoutes(path: string, source: string, graph: ImportGraph): ServerR
       lines: [lineOf(source, callStart(n)), lineOf(source, n.end)],
       ...(handlersAt(n, rest) ? { element: handlersAt(n, rest) as [number, number] } : {}),
       server: true,
+      ...(elsewhere.length
+        ? { handlers: elsewhere.map((h) => ({ file: h.path, lines: texts.linesOf(h) })) }
+        : {}),
       ...(uses.length ? { uses } : {}),
       ...(named.length ? { named } : {}),
       ...(answers.length ? {} : { byViews: true as const }),
@@ -986,12 +1037,22 @@ function renderTargets(value: Node | undefined, source: string): Drawn[] {
 /** How many names one address is read through: `paths.team` → its file → another constant. */
 const TEXT_DEPTH = 6;
 
+/** What a name stands for, with the file it is written in: a text, an object to take a key of, a function, a call. */
+interface Stands {
+  text?: string;
+  object?: Node;
+  fn?: Node;
+  call?: Node;
+  path: string;
+}
+
 /**
  * The text an expression is, read without running it: a literal, a template or a sum of such, a constant of the module, a key
- * of its object (`paths.app.team`), a member of an enum — of this file or of the one it is imported from.
+ * of its object (`paths.app.team`), a member of an enum — of this file or of the one it is imported from. The function a
+ * route's handler is, by the same names.
  */
 class Texts {
-  private programs = new Map<string, Node | null>();
+  private files = new Map<string, { program: Node; source: string } | null>();
   private readonly worktree: string;
   private readonly graph: ImportGraph;
 
@@ -1006,26 +1067,39 @@ class Texts {
     return v && typeof v.text === "string" ? v.text : null;
   }
 
-  private program(path: string): Node | null {
-    let p = this.programs.get(path);
-    if (p === undefined) {
-      try {
-        const source = readFileSync(join(this.worktree, path), "utf8");
-        p = parseSync(path, source).program as unknown as Node;
-      } catch {
-        p = null;
-      }
-      this.programs.set(path, p);
-    }
-    return p;
-  }
-
-  /** A text, or an object to take a key of — with the file it is written in. */
-  private value(
+  /** The functions `n` names: itself, or those a wrapper is given (`asyncHandler(renders.home)`); none — it is made as the app runs. */
+  functionsOf(
     n: Node | undefined,
     path: string,
-    left: number,
-  ): { text?: string; object?: Node; path: string } | null {
+    left = TEXT_DEPTH,
+  ): Array<{ node: Node; path: string }> {
+    const v = this.value(n, path, left);
+    if (v?.fn) return [{ node: v.fn, path: v.path }];
+    return ((v?.call?.arguments as Node[]) ?? []).flatMap((a) =>
+      this.functionsOf(a, v?.path ?? path, left - 1),
+    );
+  }
+
+  linesOf({ node, path }: { node: Node; path: string }): [number, number] {
+    const source = this.file(path)?.source ?? "";
+    return [lineOf(source, node.start), lineOf(source, node.end)];
+  }
+
+  private file(path: string): { program: Node; source: string } | null {
+    let f = this.files.get(path);
+    if (f === undefined) {
+      try {
+        const source = readFileSync(join(this.worktree, path), "utf8");
+        f = { program: parseSync(path, source).program as unknown as Node, source };
+      } catch {
+        f = null;
+      }
+      this.files.set(path, f);
+    }
+    return f;
+  }
+
+  private value(n: Node | undefined, path: string, left: number): Stands | null {
     if (!n || left < 0) return null;
     const text = stringValue(n);
     if (text !== null) return { text, path };
@@ -1058,7 +1132,11 @@ class Texts {
       case "CallExpression":
         return /^Object\.freeze$/.test(callTextOf(n))
           ? this.value((n.arguments as Node[])[0], path, left - 1)
-          : null;
+          : { call: n, path };
+      case "ArrowFunctionExpression":
+      case "FunctionExpression":
+      case "FunctionDeclaration":
+        return { fn: n, path };
       case "ObjectExpression":
       case "TSEnumDeclaration":
         return { object: n, path };
@@ -1084,22 +1162,20 @@ class Texts {
     }
   }
 
-  private named(name: string, path: string, left: number) {
-    const own = declaredAs(this.program(path), name);
-    if (own) return this.value(own, path, left);
+  private named(name: string, path: string, left: number): Stands | null {
+    // An import first: `const home = require("./home")` is a constant as well.
     const from = this.graph.importOf(path, name);
-    return from?.take ? this.exported(from.take, from.to, left) : null;
+    if (from) return this.exported(from.take ?? "default", from.to, left);
+    return this.value(declaredAs(this.file(path)?.program, name), path, left);
   }
 
   /** What a file gives out under `name`, followed through its re-exports. */
-  private exported(
-    name: string,
-    path: string,
-    left: number,
-  ): { text?: string; object?: Node; path: string } | null {
+  private exported(name: string, path: string, left: number): Stands | null {
     if (left < 0) return null;
-    const program = this.program(path);
-    const own = name === "default" ? defaultOf(program) : declaredAs(program, name);
+    const program = this.file(path)?.program;
+    const own =
+      givenOut(program, name) ??
+      (name === "default" ? defaultOf(program) : declaredAs(program, name));
     if (own) return this.value(own, path, left - 1);
     for (const e of this.graph.nodes.get(path)?.imports ?? []) {
       if (e.as !== name && e.as !== "*") continue;
@@ -1128,11 +1204,41 @@ function keyOf(object: Node, key: string): Node | undefined {
   return (found?.value ?? found?.initializer) as Node | undefined;
 }
 
-/** What a module's own constant is, or its enum. */
-function declaredAs(program: Node | null, name: string): Node | undefined {
+/**
+ * What a module gives out under `name` beside its declarations: `export { a as name }`, `exports.name = …`,
+ * `module.exports = { name }`; the whole of `module.exports` is the default one.
+ */
+function givenOut(program: Node | undefined, name: string): Node | undefined {
+  for (const st of (program?.body as Node[]) ?? []) {
+    if (st.type === "ExportNamedDeclaration" && !st.source) {
+      const own = (st.specifiers as Node[]).find((x) => (x.exported as Node).name === name);
+      if (own) return own.local as Node;
+    }
+    const set = st.type === "ExpressionStatement" ? (st.expression as Node) : null;
+    if (set?.type !== "AssignmentExpression" || set.operator !== "=") continue;
+    const to = commonName(set.left as Node);
+    const value = set.right as Node;
+    if (to === `exports.${name}` || to === `module.exports.${name}`) return value;
+    if (to !== "module.exports") continue;
+    const own =
+      name === "default" ? value : value.type === "ObjectExpression" && keyOf(value, name);
+    if (own) return own;
+  }
+  return undefined;
+}
+
+/** `module.exports`, `exports.home`: a name and its members, as written. */
+const commonName = (n: Node): string =>
+  n.type === "MemberExpression" && !n.computed
+    ? `${commonName(n.object as Node)}.${(n.property as Node).name}`
+    : String(n.name ?? "?");
+
+/** What a module's own constant or function is, or its enum. */
+function declaredAs(program: Node | undefined, name: string): Node | undefined {
   for (const st of (program?.body as Node[]) ?? []) {
     const decl = st.type === "ExportNamedDeclaration" ? (st.declaration as Node | null) : st;
-    if (decl?.type === "TSEnumDeclaration" && (decl.id as Node).name === name) return decl;
+    const named = decl?.type === "TSEnumDeclaration" || decl?.type === "FunctionDeclaration";
+    if (named && (decl.id as Node).name === name) return decl;
     if (decl?.type !== "VariableDeclaration") continue;
     for (const d of (decl.declarations as Node[]) ?? [])
       if ((d.id as Node).name === name) return (d.init as Node | null) ?? undefined;
@@ -1140,7 +1246,7 @@ function declaredAs(program: Node | null, name: string): Node | undefined {
   return undefined;
 }
 
-const defaultOf = (program: Node | null): Node | undefined =>
+const defaultOf = (program: Node | undefined): Node | undefined =>
   ((program?.body as Node[]) ?? []).find((st) => st.type === "ExportDefaultDeclaration")
     ?.declaration as Node | undefined;
 
@@ -1427,12 +1533,7 @@ export function isNext(worktree: string, dir: string): boolean {
   if (["js", "mjs", "cjs", "ts", "mts"].some((e) => existsSync(join(at, `next.config.${e}`)))) {
     return true;
   }
-  try {
-    const pkg = JSON.parse(readFileSync(join(at, "package.json"), "utf8"));
-    return !!(pkg.dependencies?.next ?? pkg.devDependencies?.next);
-  } catch {
-    return false;
-  }
+  return !!packagesOf(worktree, dir).next;
 }
 
 /** `[id]` → `:id`, `[...slug]` / `[[...slug]]` → `:slug*`. */

@@ -13,7 +13,7 @@ import type {
 import type { VersionDocument } from "../document.js";
 import { API_WORDS, DB_WORDS, SCHEMA_WORDS } from "../text/backend-words.js";
 import { templateOf } from "../text/ids.js";
-import { ACTION_MAX_MS, NAV_QUIET_MS, NAV_WINDOW_MS } from "../text/rules.js";
+import { ACTION_MAX_MS, NAV_QUIET_MS, NAV_WINDOW_MS, QUEUE_SETTLE_MS } from "../text/rules.js";
 import { SIDES, type Side } from "../types.js";
 import { type BackendEntry, isActionItem, type SchemaEntry, withoutQuery } from "./list.js";
 import type { LoginState } from "./protocol.js";
@@ -86,6 +86,30 @@ interface Led {
   only?: { act: number; step: string; noElement?: { subject: string } };
 }
 
+/**
+ * A step of a run that asks each version's server by itself (a request step), each by its own act: one at a time, as the
+ * run's steps go. A version's window is over once it has its answer (`t1`): the next step may take its page away.
+ */
+interface Asked {
+  acts: Record<Side, number>;
+  t0: number;
+  t1: Partial<Record<Side, number>>;
+}
+
+/**
+ * A step of a scenario both versions did, observed as a mirrored action. No agent's «settled» ends it: a page that goes never
+ * says it. It is over when the next step goes out, or once the pages have been at rest for QUEUE_SETTLE_MS (`tick`): what the
+ * last step asks a moment later (a save after typing) is its own.
+ */
+interface Walked {
+  act: number;
+  t0: Record<Side, number>;
+  /** Both pages had come to rest after it. */
+  rested: boolean;
+  /** Since when they are; put off while a page waits for an answer again. */
+  restSince: number;
+}
+
 export class Observation {
   /**
    * @param performedInBoth a mirrored action the other version performed too — when it
@@ -109,6 +133,10 @@ export class Observation {
   private signIns: SignIn[] = [];
   /** The leading version's own windows of its latest actions (see `Led`), oldest first. */
   private led: Led[] = [];
+  /** The request step of a run on its way (see `Asked`). */
+  private asked: Asked | null = null;
+  /** The last step a scenario did, its window open (see `Walked`). */
+  private walk: Walked | null = null;
   /** What the keeper said of the shapes of each page's requests (`shapesOn`), by the page without its query. */
   private readonly shapes = new Map<string, { compared: Set<string>; uncompared: Set<string> }>();
 
@@ -193,6 +221,48 @@ export class Observation {
     w.spans[side] = { t0 };
     const { base, branch } = w.spans;
     if (base && branch) this.performedInBoth({ base: base.t0, branch: branch.t0 });
+  }
+
+  /** A step of a run asks both servers, sent at `t0`: observed as a mirrored action, by the branch's act. */
+  asks(acts: Record<Side, number>, t0: number, route: Route) {
+    this.asked = { acts, t0, t1: {} };
+    this.routes.set(acts.branch, route);
+  }
+
+  /** `side` has the answer to its request at `t1`; null — it got none, and there is nothing to compare. */
+  answered(side: Side, act: number, t1: number | null) {
+    const a = this.asked;
+    if (a?.acts[side] !== act) return;
+    if (t1 === null) {
+      this.asked = null;
+      this.routes.delete(a.acts.branch);
+      return;
+    }
+    a.t1[side] = t1;
+    const { t0 } = a;
+    const { base, branch } = a.t1;
+    if (base === undefined || branch === undefined) return;
+    this.asked = null;
+    this.observe(a.acts.branch, { base: { t0, t1: base }, branch: { t0, t1: branch } }, true);
+  }
+
+  /** A scenario's step was done in both versions, begun at `t0`; `route` repeats it (see `Walked`). */
+  walked(act: number, t0: Record<Side, number>, rested: boolean, now: number, route: Route) {
+    this.walkedOn(now);
+    this.walk = { act, t0, rested, restSince: now };
+    this.routes.set(act, route);
+  }
+
+  /** The window of the scenario's last step ends now. */
+  walkedOn(now: number) {
+    const w = this.walk;
+    if (!w) return;
+    this.walk = null;
+    const span = (side: Side) => ({ t0: w.t0[side], t1: Math.max(w.t0[side], now) });
+    // As at a page load, only what both asked is compared where the step loaded another document, and where an answer never
+    // came: it is on its way in one version, not missing there.
+    const loaded = SIDES.some((side) => (this.docs[side]?.at ?? -Infinity) >= w.t0[side]);
+    this.observe(w.act, { base: span("base"), branch: span("branch") }, w.rested && !loaded);
   }
 
   /** The other version could not perform it: nothing to compare. */
@@ -392,9 +462,16 @@ export class Observation {
     if (side && login) this.login(side, login, now, true);
   }
 
-  /** The clock: a page load's span ends when both versions settled on it, or time is up. */
-  tick(now: number, at: Record<Side, string | null>) {
+  /**
+   * The clock: a page load's span ends when both versions settled on it, or time is up; a scenario's last step — once the pages
+   * rest (`restless` — one does not).
+   */
+  tick(now: number, at: Record<Side, string | null>, restless = false) {
     this.closeNav(now, at, false);
+    if (this.walk) {
+      if (restless && this.walk.rested) this.walk.restSince = now;
+      if (now - this.walk.restSince >= QUEUE_SETTLE_MS) this.walkedOn(now);
+    }
     for (const [act, w] of this.watched) {
       const t0 = w.spans[w.leader]?.t0 ?? now;
       if (now - t0 >= ACTION_MAX_MS) this.dropped(act);
@@ -453,6 +530,8 @@ export class Observation {
     this.effects = [];
     this.signIns = [];
     this.led = [];
+    this.asked = null;
+    this.walk = null;
     this.shapes.clear();
   }
 

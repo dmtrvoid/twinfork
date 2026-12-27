@@ -1,5 +1,5 @@
 // The buttons of the selected item in its card : «✓ Accept A» the card's one primary, «✎ Comment C» soft, «? Question» quiet — or, accepted,
-// «Undo accept». The word of «Comment» says where the agent stands («✎ Comment again» after «done», «✎ Reply»
+// «Undo accept». Of an edit nobody saw the primary is another: the way to it, the ask to the agent, its block's (MainButton.tsx). The word of «Comment» says where the agent stands («✎ Comment again» after «done», «✎ Reply»
 // after «answered»); an item with a thread has no «? Question» (its thread is in the
 // card). The agent's refusal is a red line under the row until the next press.
 import { type ReactNode, useEffect, useId, useState } from "react";
@@ -9,25 +9,25 @@ import { cn } from "@/lib/utils";
 import { isCriticalTest } from "../../../../basetests/types.js";
 import { acceptCalls, type Call, unacceptCalls } from "../../../../compare/groups.js";
 import { capOf } from "../../../../compare/keytable.js";
-import type { DecisionKey } from "../../../../compare/protocol.js";
 import { wordsGoTo } from "../../../../compare/rows.js";
 import type { SayInput } from "../../../../review/types.js";
 import { BASE_TESTS_WORDS } from "../../../../text/basetests-words.js";
-import { EDIT_WORDS } from "../../../../text/edit-words.js";
 import { NO_CHANGE } from "../../../../text/no-change-words.js";
 import { writeLabel } from "../../../../text/review-words.js";
 import { PAUSED_ACCEPT_HINT } from "../../../../text/unavailable-words.js";
 import { decides } from "../fresh-press";
 import { press } from "../key-hint";
+import type { MainAct } from "../main-act";
 import { POINT_MS, useCanAccept, useCanDecide, useCompare } from "../model";
 import { askCritical } from "../panel/critical-ask";
 import { useSiteDecision } from "../panel/reason-mode";
 import { playOne } from "../scenarios/runs";
 import { HintAt, useHeldHere } from "./KeyHint";
-import { POINTED } from "./pointed";
+import { MainButton, useMainAct } from "./MainButton";
+import { POINTED, usePointed } from "./pointed";
 import { type About, attempt, lineOf, useRefusal } from "./refusal";
 import { acceptedIn, hasConversation, type Mark, markIn, openIn, useReviewView } from "./state";
-import { useUnseen } from "./unseen";
+import { unseenOf } from "./unseen";
 
 /**
  * `say` with a busy flag and the error as text, for the buttons that write to the review. `next`:
@@ -76,7 +76,7 @@ export function useSayEach(...about: readonly About[]) {
 
 /**
  * A group's members decided together — one place for what each button of a group
- * takes: «Accept» the open ones, «Undo» every accepted one, in any round. The card, the lens, the rail's tray, «Decide»'s
+ * takes: «Accept» the open ones that were shown (`left` — how many were not, and stay), «Undo» every accepted one, in any round. The card, the lens, the rail's tray, «Decide»'s
  * line and «Unlinked» say it through this; A — `acceptOpen` (decide.ts).
  */
 export function useGroupSay(elements: readonly string[]) {
@@ -90,13 +90,15 @@ export function useGroupSay(elements: readonly string[]) {
   const { sayEach, busy, error, can, accepts, held } = useSayEach(
     ...members.map((uid) => lineOf("item", uid)),
   );
-  const open = openIn(view, members);
+  const undecided = openIn(view, members);
+  const open = undecided.filter((uid) => unseenOf(state, uid) === null);
+  const left = undecided.length - open.length;
   const taken = acceptedIn(view, members);
   const accept = () => sayEach(acceptCalls(open));
   const undo = () => sayEach(unacceptCalls(taken));
   // Several elements, one edit: the buttons say one accept, not how many elements there are.
   const one = members.length === 1 && elements.length > 1;
-  return { open, taken, one, accept, undo, sayEach, busy, error, can, accepts, held };
+  return { open, left, taken, one, accept, undo, sayEach, busy, error, can, accepts, held };
 }
 
 /**
@@ -122,14 +124,8 @@ export function useDecisionPoint() {
   }, [point?.n]);
 }
 
-/** The screen points at this button now (state.decisionPoint): the site's A or C for this item, or this change. */
-export function usePointed(kind: DecisionKey, item: string | undefined): boolean {
-  const point = useCompare().state.decisionPoint;
-  return item !== undefined && point?.kind === kind && point.item === item;
-}
-
-/** The pointer's look: a dashed outline in the amber of the palette; no focus (review/pointed.ts). */
-export { POINTED };
+/** Where the screen points, and its look (review/pointed.ts). */
+export { POINTED, usePointed };
 
 /**
  * «Accept» — or, once accepted, «Undo accept». `label` and `outline` for a task («Accept anyway», soft); `kbd`: the
@@ -165,12 +161,9 @@ export function AcceptButton({
   const canDecideNow = useCanDecide();
   // Neither version answers — «Accept» is off (an accepted item's «Undo accept» stays).
   const paused = !useCanAccept();
-  // An edit nothing of which was on screen: the button says it is accepted without seeing it, and waits while its page comes.
-  const unseen = useUnseen(id);
-  const wait = unseen === "on-the-way" ? EDIT_WORDS.onTheWay : undefined;
   if (!canDecideNow) return null;
   if (accepted) {
-    const undo = (
+    return (
       <Button
         variant="soft"
         size="22"
@@ -183,23 +176,6 @@ export function AcceptButton({
       >
         Undo accept
       </Button>
-    );
-    if (unseen !== "seen-since") return undo;
-    return (
-      <>
-        <Button
-          size="22"
-          className={className}
-          disabled={busy || paused}
-          data-decision="accept-seen"
-          {...decides(`accept-seen:${id}`)}
-          aria-keyshortcuts={kbd ? capOf("accept") : undefined}
-          onClick={() => void say(id, { type: "accept" }, true)}
-        >
-          {EDIT_WORDS.acceptSeen}
-        </Button>
-        {undo}
-      </>
     );
   }
   if (critical) {
@@ -229,14 +205,12 @@ export function AcceptButton({
     <HintAt anchor={anchor}>
       <Button
         size="22"
-        // The brightest button of a card is never the one that accepts what nobody saw.
-        variant={outline || unseen ? "soft" : "pri"}
+        variant={outline ? "soft" : "pri"}
         className={cn(className, (pointed || held) && POINTED)}
-        disabled={busy || paused || !!wait}
-        title={paused ? PAUSED_ACCEPT_HINT : wait}
+        disabled={busy || paused}
+        title={paused ? PAUSED_ACCEPT_HINT : undefined}
         data-decision="accept"
-        data-unseen={unseen ?? undefined}
-        {...decides(`accept:${unseen ? "unseen:" : ""}${id}`)}
+        {...decides(`accept:${id}`)}
         data-pointed={pointed || undefined}
         aria-keyshortcuts={kbd ? capOf("accept") : undefined}
         // A click (not Enter on the focused button) counts toward the hint and may be the one it stops.
@@ -244,7 +218,7 @@ export function AcceptButton({
           press("accept", anchor, () => void say(id, { type: "accept" }, true), e.detail > 0)
         }
       >
-        {unseen ? EDIT_WORDS.acceptUnseen : label}
+        {label}
         {kbd && (
           <Kbd variant="quiet" aria-hidden>
             {capOf("accept")}
@@ -299,8 +273,8 @@ export function CommentButton({
 }
 
 /**
- * The first buttons of an item's row — one for its card, a task's card and the collapsed bar: «✓ Accept», then «✎ Comment», its word where the agent stands. `first` — what the place has to
- * offer before them (the way to an edit not on screen): the accept is soft beside it.
+ * The first buttons of an item's row — one for its card, a task's card and the collapsed bar: «✓ Accept» — of an edit nobody saw,
+ * or of one in a block, what there is to do instead (`mainActOf`) —, then «✎ Comment», its word where the agent stands.
  * A task with nothing changed at its element puts «Comment» first and primary, the accept soft: the
  * one place of that rule. What else the row has goes after them (the caller's). The keys are the keys' table's.
  */
@@ -312,7 +286,6 @@ export function RowActions({
   nothing = false,
   accept,
   comment,
-  first: before,
   onComment,
 }: {
   id: string;
@@ -324,14 +297,16 @@ export function RowActions({
   /** The place's own words: a task's. */
   accept?: string;
   comment?: string;
-  first?: ReactNode;
   onComment: () => void;
 }) {
+  const act = useMainAct(id);
   const accepted = mark.verdict === "accepted";
   const first = nothing && !accepted;
   // Keyed by the item: where one place shows the selected item's buttons (the collapsed bar, the
   // lens), another item gets new buttons — a focused «✓ Accept» never turns into another item's under the person's Enter.
-  const acceptButton = (
+  const mainButton = !givesAccept(act, accepted) ? (
+    <MainButton key={`main:${id}`} id={id} act={act} />
+  ) : (
     <AcceptButton
       key={`accept:${id}`}
       id={id}
@@ -339,7 +314,7 @@ export function RowActions({
       say={say}
       busy={busy}
       label={accept ?? "✓ Accept"}
-      outline={nothing || !!before}
+      outline={nothing}
       kbd
     />
   );
@@ -353,13 +328,12 @@ export function RowActions({
       onClick={onComment}
     />
   );
-  return (
-    <>
-      {before}
-      {first ? [commentButton, acceptButton] : [acceptButton, commentButton]}
-    </>
-  );
+  return <>{first ? [commentButton, mainButton] : [mainButton, commentButton]}</>;
 }
+
+/** «Accept» of the item itself is its button; an accepted one is taken back the same way, unless its block is. */
+const givesAccept = ({ kind }: MainAct, accepted: boolean): boolean =>
+  kind === "accept" || (accepted && kind !== "accept-same" && kind !== "read");
 
 /** «? Question»: the quiet one of the row. */
 export function QuestionButton({ onClick }: { onClick: () => void }) {
@@ -395,6 +369,7 @@ export function NoChangeActions({
   const { actions } = useCompare();
   const view = useReviewView();
   const { say, error, busy } = useSay(lineOf("item", id));
+  const act = useMainAct(id);
   if (!view) return null;
   const item = view.byId.get(id);
   const accepted = markIn(view, id).verdict === "accepted";
@@ -416,7 +391,11 @@ export function NoChangeActions({
             onClick={() => actions.comment(id)}
           />
         )}
-        <AcceptButton key={id} id={id} accepted={accepted} say={say} busy={busy} />
+        {givesAccept(act, accepted) ? (
+          <AcceptButton key={id} id={id} accepted={accepted} say={say} busy={busy} />
+        ) : (
+          <MainButton key={`main:${id}`} id={id} act={act} />
+        )}
       </div>
       <ActionError error={error} />
     </div>
@@ -425,14 +404,11 @@ export function NoChangeActions({
 
 export function ItemActions({
   id,
-  first,
   lens,
   more,
   className,
 }: {
   id: string;
-  /** Before «Accept»: the way to an edit that is not on screen. */
-  first?: ReactNode;
   /**
    * «Lens Z» of a reworked item on screen — the card's ready button, that opens the lens of its own
    * element: the row knows nothing of the lens.
@@ -457,7 +433,6 @@ export function ItemActions({
           mark={mark}
           say={say}
           busy={busy}
-          first={first}
           onComment={() => actions.comment(id, { question: false })}
         />
         {!accepted && !hasConversation(item) && (

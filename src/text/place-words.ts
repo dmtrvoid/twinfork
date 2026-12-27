@@ -93,39 +93,29 @@ export const LADDER_WORDS = {
       : "Nothing calls it, as far as the code says",
   /** What the look cannot see: a name made as the app runs. */
   nowhereCaution: (how: "code" | "style"): string =>
-    `A ${how === "style" ? "class" : "name"} made up as the app runs is not seen: if it is used that way, accept it.`,
-  askNowhere: "Ask the agent to use it or remove it",
-  askedNowhere: "Asked the agent to use it or remove it: its answer comes with its next commit.",
-  /** The remark that button writes, for the agent in feedback.md. */
+    `A ${how === "style" ? "class" : "name"} made up as the app runs is not seen: if it is used that way, leave it.`,
+  /** The remark that asks the agent about it, in feedback.md. */
   nowhereNote: (label: string, how: "code" | "style"): string =>
     `“${label}” changes nothing: ${how === "style" ? "no element of the app is given this style" : "nothing in the app calls this code"}, as far as its code says. Use it where it was meant for, or remove it.`,
   /** Rung 1: the tests of both versions confirm a refactoring. */
   tested: "Code changed, the tests say the same",
-  testedWhy: (files: readonly string[]): string =>
-    `Tests of this file give the same results in both versions, test by test: ${files.join(", ")}.`,
-  /** The tests say the behaviour changed: it needs a case. */
+  /** «Reach»: another change of the branch may be what they differ by. */
   testsDiffer: (files: readonly string[]): string =>
-    `The tests say its behaviour changed: ${files.join(", ")} give another result in the branch.`,
+    `Tests that reach its code give another result in the branch: ${files.join(", ")}.`,
   testsRunning: "The tests of base run now — what they say of it comes when they end.",
-  /** Rung 2: the agent can take a remark. */
-  askWhy:
-    "Without a case that shows it, nobody can tell if it works. The agent made it: it can add a scenario — the steps, and the rows of data it needs.",
-  ask: "Ask the agent for a scenario",
-  asked: "Asked the agent for a scenario: it plays by itself with the agent's next commit.",
   /** The scenario played and the change's code did not run in it. */
   missed: (name: string): string =>
     `The agent's scenario “${name}” was played: this change's code did not run in it.`,
-  askFix: "Ask the agent to fix the scenario",
-  /** The remark the main button writes: for the agent, in feedback.md. */
+  /** Rung 2: the remark that asks the agent to show it, or to say why it cannot be shown: for feedback.md. */
   askNote: (label: string): string =>
-    `Nothing of “${label}” is visible on the pages Twinfork opened. Add a scenario to .twinfork/scenarios/ that shows it: the steps to it, a \`data\` step for the rows it needs, an \`answer\` step for a server's answer. If it is a refactoring, add a test that reaches the changed code and passes on the base version too.`,
+    `Nothing of “${label}” is visible on the pages Twinfork opened. Add a scenario to .twinfork/scenarios/ that shows it — the steps to it, a \`data\` step for the rows it needs, an \`answer\` step for a server's answer —, or say why it cannot be shown. If it is a refactoring, add a test that reaches the changed code and passes on the base version too.`,
   askFixNote: (label: string, name: string): string =>
-    `The scenario “${name}” was played in both versions, and the code of “${label}” did not run in it. Fix the scenario so that it reaches this change: the steps, the rows of data it needs (a \`data\` step), the server's answer (an \`answer\` step).`,
+    `The scenario “${name}” was played in both versions, and the code of “${label}” did not run in it. Fix the scenario so that it reaches this change: the steps, the rows of data it needs (a \`data\` step), the server's answer (an \`answer\` step); or say why it cannot be shown.`,
   /** The same rung on a reason of the branch: its own steps are missing, or stop on the way. */
   askShow: "Ask the agent to show it",
   askedShow: "Asked the agent to show it: it plays by itself with the agent's next commit.",
   askShowNote:
-    "It has no steps to reach it, so the person cannot see it. Add a `scenario` to this reason in .twinfork/reasons.json: the steps to it from the app's first screen, a `data` step for the rows it needs, and `look` — the element to look at. If nothing of it can be seen, add a test that reaches the changed code and passes on the base version too.",
+    "It has no steps to reach it, so the person cannot see it. Add a `scenario` to this reason in .twinfork/reasons.json: the steps to it from the app's first screen, a `data` step for the rows it needs, and `look` — the element to look at; or say why it cannot be shown. If it is a refactoring, add a test that reaches the changed code and passes on the base version too.",
   askShowFixNote: (why: string): string =>
     `Its steps were played and did not reach it: ${why}. Fix the \`scenario\` of this reason in .twinfork/reasons.json, then check it with \`npx --no-install twinfork replay --reasons\`.`,
   /** Rung 3: no agent. */

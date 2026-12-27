@@ -134,6 +134,11 @@ export interface DiffItem {
    */
   content?: string;
   /**
+   * An added or removed block of several elements: the words on it, each element's its own (`blockWords`). Its name has one
+   * element's, and which edit of the branch wrote or took out the rest is read off these. Absent — one element, or saved before.
+   */
+  says?: string[];
+  /**
    * An added or removed block whose icons are no elements of their own any more (`blockSize`): the words it had when they were
    * counted. An accept is signed with them, so one given before holds (`review/signature.ts`). Absent — the words are the same.
    */

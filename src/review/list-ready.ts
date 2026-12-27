@@ -7,7 +7,10 @@
 import type { Pair } from "../types.js";
 
 /** As much of the pair as the answer reads. */
-export type ListedPair = Pick<Pair, "status" | "liveness" | "snapshot" | "behind" | "older">;
+export type ListedPair = Pick<
+  Pair,
+  "status" | "liveness" | "snapshot" | "behind" | "older" | "start"
+>;
 
 /**
  * The branch is no longer one to merge: in main (`merged`), set back to it (`reset`), or gone. After it nothing says «ready
@@ -23,5 +26,6 @@ export function saysReadyToMerge(p: ListedPair, ready: boolean): boolean {
   if (!ready || p.status !== "ready") return false;
   if (mergedAway(p)) return false;
   // A merge that would conflict with main is refused — nothing promises it.
-  return !p.snapshot && !p.behind?.branch && !p.behind?.conflict && !p.older;
+  // The branch it began on goes into main before it.
+  return !p.snapshot && !p.behind?.branch && !p.behind?.conflict && !p.older && !p.start;
 }

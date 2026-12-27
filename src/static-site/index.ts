@@ -24,8 +24,14 @@ export const serviceLabel = (svc: ServiceConfig): string =>
   svc.static === undefined ? (svc.command ?? "") : `files of ${svc.static} (served by Twinfork)`;
 
 /**
- * The folder whose top tells whether the service serves pages (`pageMark`, web-service.ts), relative to the version's root:
- * the files Twinfork serves, or the service's own folder.
+ * The folder a service's pages are of, relative to the version's root: the files Twinfork serves (`static`), or the service's own
+ * folder. The one answer for whoever ties an address to a file or a file to its service: what it serves (`pageMark`,
+ * web-service.ts), what of the branch is its code and which page a file is (branchmap/), what a loaded path names. Where the
+ * service is started is its `cwd`.
  */
 export const pagesFolder = (svc: Pick<ServiceConfig, "cwd" | "static"> | undefined): string =>
-  !svc ? "." : svc.static === undefined ? svc.cwd : posix.join(svc.cwd, svc.static);
+  !svc
+    ? "."
+    : svc.static === undefined
+      ? svc.cwd
+      : posix.join(svc.cwd, svc.static).replace(/(?<=.)\/+$/, "");

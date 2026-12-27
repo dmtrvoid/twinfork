@@ -1,41 +1,40 @@
-// «Accept» of an edit nothing of which was ever on screen is another act than accepting what was looked at: it says so on its
-// button, counts apart and holds the merge. One answer for every input that accepts — the buttons, A, the mark in a row, the
-// controller's own write. What was on screen is the keeper's to know (review/by-eye.ts `lookedAt`).
+// Only what was on screen is accepted by itself. What of the branch's edits that is not — to be shown yet, or in a block under the
+// cards — is one answer for every input that accepts: the buttons, A, the mark in a row, a group, the controller's own write.
+// Where an edit stands is the keeper's rule (review/pile-rule.ts); what the person does with it instead — main-act.ts.
 import { isBeingTold } from "../../../../compare/edit-rows.js";
-import { isBlind, lookedAt } from "../../../../review/by-eye.js";
-import { verdictOf } from "../../../../review/thread.js";
+import { wordsGoTo } from "../../../../compare/rows.js";
+import { pileOf } from "../../../../review/pile-rule.js";
 import { type CompareState, useCompare } from "../model";
 import { comparingNow } from "../screenSays";
 import { editsOf } from "./state";
 
-/**
- * `unseen` — an accept now is one without seeing it; `on-the-way` — so it would be, but its page is being opened or compared:
- * wait; `accepted` — accepted so; `seen-since` — accepted so, and on screen since: there to accept again. Null — neither.
- */
-export type Unseen = "unseen" | "on-the-way" | "accepted" | "seen-since";
+/** `on-the-way` — not shown yet, and its page is being opened or compared: wait. */
+export type Unseen = "unseen" | "on-the-way";
 
 type Screen = Pick<
   CompareState,
-  "review" | "status" | "diff" | "held" | "requests" | "entries" | "run"
+  "review" | "selection" | "status" | "diff" | "held" | "requests" | "entries" | "run"
 >;
 
-export function unseenOf(s: Screen, id: string): Unseen | null {
+/** `about` — an edit, or a difference: the word on it goes to its edit (`wordsGoTo`). null — an accept may be given. */
+export function unseenOf(s: Screen, about: string): Unseen | null {
   const review = s.review?.review;
-  const item = review?.items.find((i) => i.id === id);
-  if (!review || item?.subject.kind !== "edit") return null;
-  const looked = lookedAt(item.subject);
-  if (verdictOf(item) === "accepted") {
-    if (!isBlind(item)) return null;
-    return looked ? "seen-since" : "accepted";
-  }
-  if (looked) return null;
+  const uid = wordsGoTo(review, s.selection, about);
+  const item = review?.items.find((i) => i.id === uid);
+  const pile = item && pileOf(item);
+  if (!pile || pile.pile === "shown") return null;
+  return pile.pile === "to-show" && isGoing(s) ? "on-the-way" : "unseen";
+}
+
+/** What is on its way may show it in a moment. */
+export function isGoing(s: Screen): boolean {
   const index = editsOf(s.review);
-  const going =
+  return (
     comparingNow(s) ||
     // A run the person plays step by step stands still between the steps: nothing is on the way.
     (s.run?.status.state === "running" && !s.run.status.paused) ||
-    (!!index && s.entries.some((e) => isBeingTold(e, index)));
-  return going ? "on-the-way" : "unseen";
+    (!!index && s.entries.some((e) => isBeingTold(e, index)))
+  );
 }
 
-export const useUnseen = (id: string): Unseen | null => unseenOf(useCompare().state, id);
+export const useUnseen = (about: string): Unseen | null => unseenOf(useCompare().state, about);

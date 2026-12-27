@@ -5,6 +5,7 @@
 import type { Anchor } from "../compare/anchor.js";
 import type { Entry } from "../compare/list.js";
 import type { ValuePair } from "../data/types.js";
+import type { Cannot } from "../reasons/cannot.js";
 import type { TaskPage, TaskSource, TaskTarget } from "../tasks/types.js";
 import type { FileWaits } from "./counting.js";
 
@@ -43,6 +44,11 @@ export interface ReviewFile {
    * no item of the list: its comments are among `branchNotes`. Absent — none was accepted.
    */
   changes?: ChangeWord[];
+  /**
+   * What the person has read of what cannot be shown — an edit's uid, or the key of a change of the telling —, one mark a key: the
+   * last (review/piles.ts). Absent — nothing.
+   */
+  reads?: ReadMark[];
   /**
    * The life of the versions' databases its session-action items were found in: when they last got
    * their data anew (`filledAt` of the pair). Absent — before any, or saved before the mark.
@@ -389,10 +395,14 @@ export interface EditSubject {
   tested?: string[];
   /** A test that reaches its files gives another result in the branch, or a new one fails on base: it changes behaviour. */
   testsDiffer?: string[];
+  /** A test that reaches its files is red on base's code, and whether a test failed there or none could run is not known. */
+  testsUnclear?: string[];
   /** The tests of base run now: what they say of it is not known yet. */
   testsRunning?: true;
   /** The pages its code is on that were open in both versions, while none of its differences was found: where it was looked for. */
   looked?: string[];
+  /** Twinfork looked for it everywhere it could on this commit — its pages, their records, their buttons — and nothing of it showed. */
+  sought?: true;
   /**
    * Of the pages it is on that were open, those the comparison does not read whole (a canvas, a value it masks): nothing of it
    * was found there, and that says nothing — the person looks for themselves.
@@ -405,6 +415,8 @@ export interface EditSubject {
    * another order would be one too. They count as its; the place of a change is not looked for by them (`madeBy`).
    */
   byDefault?: string[];
+  /** All it was seen by, now or before (`been`), is `byDefault`: the pages of it. «Shown» stands till they say its code did not run. */
+  guessedOn?: Array<{ page: string; app?: string }>;
   /**
    * Of the reworked elements among them, by uid: which of the element's lines (`lineKey`) this edit made, and which it or
    * another did; `apart` — lines that take two elements for one, this edit's and another's. Absent — none is reworked, or kept before lines were told apart.
@@ -443,6 +455,68 @@ export interface AnsweredBy {
   uid: string;
   /** It comes from this edit or from another, and which is not known. */
   unsure?: true;
+}
+
+/** What says the versions do not differ by a change; `names` — test files, the agent's checks, pages; of `no-effect` — none. */
+export interface SameBy {
+  how: "tests" | "check" | "ran" | "no-effect";
+  names: string[];
+}
+
+/** Why a change is read, not looked at. */
+export type ReadWhy =
+  /** The agent's word. `testHolds` — Twinfork's own run saw the test it names tell the versions apart. */
+  | { is: "cannot"; cannot: Cannot; testHolds?: true }
+  /** It runs nowhere, as far as the code says. */
+  | { is: "nowhere"; nowhere?: Nowhere }
+  /** The agent's check was played: its code did not run there; or whether it ran is not known. */
+  | { is: "missed" | "reach-unknown"; scenario: string }
+  /** Nothing differs on screen, and the tests give another result in the branch. */
+  | { is: "tests-differ"; tests: string[] }
+  /**
+   * It is left to its tests, and there is no result of them from both versions: not run, or not able to run on base. `red` — the
+   * test files that are red on base while nothing names a test that failed there.
+   */
+  | { is: "tests-silent"; red?: string[] }
+  /** An edit: it was looked for everywhere (`EditSubject.sought`). */
+  | { is: "no-way" }
+  /** A change of the telling: no steps to it, and no word why. */
+  | { is: "no-steps" };
+
+/** Where a change stands by what is known of it: one rule for the keeper and the portal (review/piles.ts). */
+export type Pile =
+  | { pile: "shown" }
+  | { pile: "to-show" }
+  | { pile: "same"; by: SameBy[] }
+  | { pile: "read"; why: ReadWhy };
+
+/** A row of «Nothing differs». `id` — an edit's uid, or the key of a change of the telling; `n` — that change's number. */
+export interface SameRow {
+  id: string;
+  n?: number;
+  name: string;
+  by: SameBy[];
+  accepted: boolean;
+}
+
+/** A row of «Cannot be shown»: `id`, `n` as above. */
+export interface ReadRow {
+  id: string;
+  n?: number;
+  name: string;
+  why: ReadWhy;
+  read: boolean;
+  /** The agent was asked to show or explain it and owes the answer; `sent` — it went with «Send back to agent». */
+  asked?: { at: string; sent: boolean };
+}
+
+/** The person read a change that cannot be shown (`on`), or took that back. */
+export interface ReadMark {
+  key: string;
+  /** Digest of the code and of the agent's word why it cannot be shown: of another, the mark says nothing. */
+  of: string;
+  at: string;
+  on: boolean;
 }
 
 /** A difference an edit was seen by. */
@@ -546,6 +620,8 @@ export interface PersonRemark extends MessageBase {
    * code for it; it is no question (`isQuestion`).
    */
   fix?: true;
+  /** The agent is asked to show the change, or to say why it cannot be shown. */
+  ask?: "proof";
   /** An exception to a group's rule. */
   group?: RemarkGroup;
   /**
@@ -609,8 +685,10 @@ export interface ChangeWord {
   key: string;
   type: "accept" | "unaccept";
   at: string;
-  /** An accept given without seeing the change: its way did not lead to it, or it has none. */
+  /** An accept an earlier Twinfork took without seeing the change: worth «read», none is written now. */
   unseen?: true;
+  /** Accepted with «Nothing differs»: what said so. */
+  proof?: SameBy[];
 }
 
 /** A change of a branch told as changes, as the counts name it. */
@@ -618,10 +696,10 @@ export interface ToldRow {
   /** Its number in the list, from 1. */
   n: number;
   name: string;
-  /** Accepted without seeing it. */
-  unseen?: true;
   /** Of one not accepted whole, the names of its parts that are. */
   parts?: string[];
+  /** Absent — not told apart by piles. */
+  pile?: Pile["pile"];
 }
 
 /** Where the person stands on a branch told as changes (review/told.ts): each change is in one of the three lists. */
@@ -631,6 +709,8 @@ export interface ToldStanding {
   commented: ToldRow[];
   /** Still the person's to decide. */
   open: ToldRow[];
+  /** Read, not accepted: they cannot be shown. Absent — not told apart from the others. */
+  read?: ToldRow[];
   /** The places of the diff no change names: «package-lock.json:33-35». */
   untold: string[];
   /** Comments that hold the merge on changes the branch has no more: in none of the lists, so they are said apart. */
@@ -679,10 +759,12 @@ export interface PersonVerdict extends MessageBase, OnPart {
   /** An accept: what was accepted, in one line («Expenses → Website»), for the history. */
   was?: string;
   /**
-   * An accept of an edit: whether anything of it had been on screen by then (by-eye.ts `lookedAt`). The keeper's word, read off
+   * An accept of an edit: whether anything of it had been on screen by then (pile-rule.ts `pileOf`). The keeper's word, read off
    * the review as the accept is written — no button says it. Absent — of another item, or written before edits kept it.
    */
   seen?: boolean;
+  /** An accept given with the others of «Nothing differs»: what said so. It is taken back once that is contradicted. */
+  proof?: SameBy[];
 }
 
 export interface AgentReply extends MessageBase {
@@ -692,6 +774,8 @@ export interface AgentReply extends MessageBase {
   /** What is answered: id of a PersonRemark or a PersonObjection of the same item, or of the BranchNote that holds it. */
   re: string;
   text?: string;
+  /** It cannot be shown, and why. As the agent wrote it: read by `readCannot` (reasons/cannot.ts). */
+  cannot?: Cannot;
 }
 
 /**
@@ -766,8 +850,12 @@ export interface DecisionCount {
   recheck: number;
   /** Of `open`, those with an item under «Earlier states» nobody has said a word on. */
   earlier: number;
-  /** Of `accepted`, those nothing of was ever on screen (`Readiness.unviewed`); absent — none. */
-  unseen?: number;
+  /** Cards not accepted: to be shown, and shown but not decided. */
+  toShow: number;
+  /** «Nothing differs» waits for its one accept. */
+  toAccept: 0 | 1;
+  /** Of what cannot be shown, how many are not read. No part of `total`. */
+  toRead: number;
 }
 
 /** A file of `Readiness.unproven`: its item and its runs the screen cannot prove (each with its `beyond`). */
@@ -782,9 +870,9 @@ export interface UnprovenFile {
  * What holds a merge without --force, in the order a refusal says it: the going round was not compared on screen; something
  * is not decided (an item, an objection, one to recheck, a comment on the whole branch); places the screen cannot prove that
  * the person has not said they checked (`Readiness.unproven`); code of the branch that no change it is told as names
- * (`ToldStanding.untold`); what was accepted without seeing it.
+ * (`ToldStanding.untold`); what cannot be shown and is not read.
  */
-export type MergeHold = "not-compared" | "undecided" | "unproven" | "untold" | "unviewed";
+export type MergeHold = "not-compared" | "undecided" | "unproven" | "untold" | "unread";
 
 /** Why a review file does not read: the text is no JSON, or it is no review this Twinfork knows. */
 export type Unreadable = "not-json" | "shape";
@@ -812,8 +900,10 @@ export interface Readiness {
    * themselves — an accept with `CHECKED_NOTE` (review/by-eye.ts); [] — none.
    */
   unproven: UnprovenFile[];
-  /** What was accepted without seeing it (review/by-eye.ts): an edit's name, a file's repo-relative path. */
-  unviewed: string[];
+  /** «Nothing differs», list order: both blocks are drawn from here, not counted anew (review/piles.ts). */
+  same: SameRow[];
+  /** «Cannot be shown», list order. */
+  reads: ReadRow[];
   accepted: number;
   total: number;
   /** Items that keep it from being ready, list order. */
@@ -900,6 +990,7 @@ export type SayInput =
       /** A fix, though it ends in «?». With `re` — the person's saved remark of that id is changed to a fix in place. */
       fix?: boolean;
       re?: string;
+      ask?: "proof";
       group?: RemarkGroup;
       /**
        * On the whole branch: the change it is about, by its key and by the names it is told by (two may have one key, and the
@@ -982,6 +1073,8 @@ export const MERGE_REFUSALS = [
   "main-dirty",
   /** An untracked review file of main is in the way. */
   "untracked",
+  /** The branch began on another one's work that main does not have: that one goes first. */
+  "earlier",
   /** The branch and main changed the same places (`conflicts`). */
   "conflict",
   /** git itself failed; nothing changed. */

@@ -28,8 +28,8 @@ export interface Runs {
   /** C — the branch's own version of each changed or added file on its code; absent: not run (or the file is deleted). */
   branch: ReadonlyMap<string, FileRun>;
   /**
-   * A — base's version on base's own code; absent: not run. Asked only of the files whose kind turns on it (`controlAsked`),
-   * so the runner runs it only for them.
+   * A — base's version on base's own code; absent: not run. The rule asks it only of the files whose kind turns on it
+   * (`controlAsked`); the runner also runs it for the green files that reach changed code (proof.ts).
    */
   control: ReadonlyMap<string, FileRun>;
   /**
@@ -78,7 +78,8 @@ export const crossAsked = (files: ChangedTestFile[], runs: Pick<Runs, "branch">)
     )
     .map((f) => f.path);
 
-const failingOf = (r: FileRun | undefined): TestCase[] =>
+/** The tests of a run that failed by name, the file's own record not counted. */
+export const failingOf = (r: FileRun | undefined): TestCase[] =>
   r ? r.cases.filter((c) => !c.ok && !c.fileLevel) : [];
 /** The cases of a run that passed, skipped ones and the file's own record not counted. */
 export const passingOf = (r: FileRun | undefined): TestCase[] =>

@@ -41,6 +41,9 @@ export function otherDatabases(projects: ProjectFiles[], config?: Config): Other
 
 export type DatabaseStep = "migrate" | "seed";
 
+/** The start of a pair refused a step before its command ran: the message is `otherDatabaseWords`, the way on with it. */
+export class OtherDatabaseError extends Error {}
+
 /** `MySQL: DATABASE_URL (.env:1), mysql2 (package.json#dependencies)` — the variables first; names, never values. */
 function signsInWords(found: OtherDatabaseSign[]): string {
   const byDatabase = new Map<string, string[]>();

@@ -68,7 +68,7 @@ import {
   lensSpan,
   lensUnderTop,
   OVER_FRAMES,
-  overBand,
+  stackedLead,
   useStageSize,
 } from "./geometry";
 import { WasNow, wasNowText } from "./headline";
@@ -97,6 +97,7 @@ import {
   askSnaps,
   dropSnaps,
   lateSnaps,
+  pictureOf,
   SNAP_HOLD_MS,
   scrollSnaps,
   useSnapHold,
@@ -1113,9 +1114,8 @@ export function LensBand() {
   // Where the versions are drawn on the canvas (the view's zoom, a device): the band stands under the element there.
   const layout = lensLayout(useViewLayout());
   const stacked = axis === "stacked";
-  // The versions whose page shows over the band, under the dim (`overBand`): side by side both, stacked only the upper
-  // crop's (`stackedLead`) — the other's would draw over it.
-  const [over, alsoOver] = overBand(state.lensRects, axis);
+  // The version whose crop stands right under the band's head: side by side they stand in one row, stacked — the upper crop's.
+  const over = stacked ? stackedLead(state.lensRects) : "base";
   // The band's head (its top to the slot of the version over it — with base absent stacked, the branch's crop is the
   // lower one), the slots' width and the band's own height, measured on screen: they say where the band stands.
   const [measure, setMeasure] = useState<{
@@ -1195,21 +1195,13 @@ export function LensBand() {
   // As much as what does not give way needs, and a few rows of the list; before it is measured — its head and crops.
   const need = rest + crops2;
   const top = hand ?? lensUnderTop(size, layout, count, roomTop, need);
-  const snaps = useSnaps();
   const hold = useSnapHold();
-  // A version whose page could not be drawn as a picture: the page above the element shows at the crop's scale, as before.
-  const unpictured = useRef(snaps);
-  unpictured.current = snaps;
   const slotWidth = measure?.width ?? width;
   const scrolling = useLensScroll(state, view, slotWidth, cropOf, room, sideRoom);
-  // Where each version goes: its slot (the swipe — its share of the one frame); the page above the element too, for
-  // the versions over the band — from the room's top (in split view, under the labels).
-  const { lensRects } = state;
+  // Where each version goes: its slot (the swipe — its share of the one frame).
   useEffect(() => {
     setLensTargets((side) => {
       const v = lensView.get();
-      const stage = screenBox(band.current?.parentElement);
-      const own = band.current?.getBoundingClientRect();
       if (v.wide === "swipe") {
         const frame = screenBox(slots.current.swipe);
         return frame
@@ -1228,7 +1220,7 @@ export function LensBand() {
       }
       const slot = screenBox(slots.current[side]);
       if (!slot) return null;
-      const target = {
+      return {
         slot,
         zoom: v.zoom,
         scroll: v.scroll,
@@ -1238,17 +1230,9 @@ export function LensBand() {
         side: sideRoom,
         page: pageOf,
       };
-      const r = lensRects[side];
-      if (!stage || !own || !r || unpictured.current[side] !== "failed") return target;
-      // No picture of this version's page (lens-snap.ts): its page goes on over the band at the crop's scale, only where it
-      // fills that room — a piece of a page hanging in the empty canvas reads as a breakage.
-      const p = lensPlace(target, r);
-      const from = stage.y + roomTop;
-      const up = (side === over || side === alsoOver) && p.top <= from + 0.5;
-      return { ...target, ...(up ? { above: { from, to: own.top } } : {}) };
     });
     return () => setLensTargets(null);
-  }, [pageOf, roomTop, over, alsoOver, lensRects, slots, room, span, sideRoom]);
+  }, [pageOf, slots, room, span, sideRoom]);
 
   if (!entry) return null;
   const segments = (
@@ -1385,15 +1369,13 @@ export function LensBand() {
   );
 }
 
-/** How long the pictures of the pages are waited for before a version goes on without one (lens-snap.ts). */
-const SNAP_WAIT_MS = 1200;
-
 /**
  * The lens under the site: above the band each version's page is a picture of its window (lens-snap.ts) where its
  * frame stood, at the view's scale, dimmed, the place the lens shows ringed on it. The wheel over it scrolls the page in the
  * picture — the live one stays with the lens (lens-snap.ts `scrollSnaps`); a click or a pinch brings the live page back — the
  * lens closes, the person's own close. Asked again when the element
- * moves or the scale changes; a version that gives none in time is drawn as before (its page at the crop's scale).
+ * moves or the scale changes. A version whose picture is late or could not be drawn has words in its place: never the live
+ * frame — it stands at the lens's scale, and a piece of it over the band read as another page (2026-12-26).
  */
 function PagePictures({
   top,
@@ -1422,11 +1404,7 @@ function PagePictures({
     let raf = requestAnimationFrame(() => {
       raf = requestAnimationFrame(() => askSnaps(Math.min(2, k * window.devicePixelRatio)));
     });
-    const late = window.setTimeout(lateSnaps, SNAP_WAIT_MS);
-    return () => {
-      cancelAnimationFrame(raf);
-      clearTimeout(late);
-    };
+    return () => cancelAnimationFrame(raf);
   }, [answered, k, state.lensState]);
   // However often the element is measured meanwhile, and with no measure at all: the lens shows by then.
   useEffect(() => {
@@ -1463,10 +1441,10 @@ function PagePictures({
   // Per version, stage px: how far its picture is up — its lift, what the page could not scroll further (the window's part
   // under the band comes out), the wheel no picture shows yet — and how far the element on it is.
   const looks = sides.map((side, n) => {
-    const snap = snaps[side];
+    const snap = pictureOf(snaps[side]);
     const lift = lifts[n] ?? 0;
     const box = rooms[n];
-    if (!snap || snap === "failed" || !box) return { up: lift, element: lift, still: false };
+    if (!snap || !box) return { up: lift, element: lift, still: false };
     const { over, moved } = snap.look;
     const most = Math.max(lift, box.foot - box.to);
     const up = Math.min(most, Math.max(0, lift + (over + snap.ahead) * k));
@@ -1477,9 +1455,9 @@ function PagePictures({
   const aimed = useRef<{ x: number; y: number } | null>(null);
   const onWheel = (e: WheelEvent<HTMLButtonElement>) => {
     const drawn = sides.flatMap((side, n) => {
-      const snap = snaps[side];
+      const snap = pictureOf(snaps[side]);
       const box = rooms[n];
-      return snap && snap !== "failed" && box ? [{ snap, box, n }] : [];
+      return snap && box ? [{ snap, box, n }] : [];
     });
     // A pinch is the page's own zoom; with no picture there is nothing to scroll: the live page is back for both.
     if (e.ctrlKey || e.metaKey || !drawn.length) return close();
@@ -1516,10 +1494,22 @@ function PagePictures({
   return (
     <>
       {sides.map((side, n) => {
-        const snap = snaps[side];
+        const held = snaps[side];
+        const snap = pictureOf(held);
         const box = rooms[n];
-        if (!snap || snap === "failed" || !box) return null;
+        if (!box) return null;
         const { c, f, from, to } = box;
+        if (held === "late" || held === "failed")
+          return (
+            <NoPicture
+              key={side}
+              side={side}
+              why={held}
+              area={{ x: c.left, y: from, w: c.w, h: Math.max(0, to - from) }}
+              page={{ x: f.left, y: f.top, w: layout.width * k, h: layout.height * k }}
+            />
+          );
+        if (!snap) return null;
         const look = looks[n] ?? { up: 0, element: 0, still: false };
         const r = rects[side];
         const ring = ringOf(side, r, layout, f, to, look.element);
@@ -1587,11 +1577,8 @@ function PagePictures({
           </div>
         );
       })}
-      {/* No picture yet on either side: the room above the band dimmed whole. */}
-      {!sides.some((side) => {
-        const snap = snaps[side];
-        return !!snap && snap !== "failed";
-      }) && (
+      {/* Nobody draws the pages (no agents): the room above the band dimmed whole. */}
+      {!sides.some((side) => snaps[side]) && (
         <div
           aria-hidden
           className="pointer-events-none absolute inset-x-0 top-0 bg-scrim"
@@ -1616,6 +1603,37 @@ function PagePictures({
         </span>
       </button>
     </>
+  );
+}
+
+/** The place of a page that has no picture: where the page would stand, dimmed as it would be, and why it is not there. */
+function NoPicture({
+  side,
+  why,
+  area,
+  page,
+}: {
+  side: Side;
+  why: "late" | "failed";
+  /** What of the version's cell is over the band, and where its page stands: stage px. */
+  area: { x: number; y: number; w: number; h: number };
+  page: { x: number; y: number; w: number; h: number };
+}) {
+  const top = Math.max(area.y, page.y);
+  const foot = Math.min(area.y + area.h, page.y + page.h);
+  const left = Math.max(area.x, page.x);
+  const right = Math.min(area.x + area.w, page.x + page.w);
+  if (foot <= top || right <= left) return null;
+  return (
+    <div
+      role="status"
+      data-testid={`lens-no-picture:${side}`}
+      data-why={why}
+      className="pointer-events-none absolute flex items-center justify-center bg-sunk px-4 text-center text-meta text-muted-foreground"
+      style={{ left, top, width: right - left, height: foot - top }}
+    >
+      {LENS_WORDS.noPicture[why]}
+    </div>
   );
 }
 

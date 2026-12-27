@@ -1,9 +1,12 @@
 // What the branch changed, file by file: `git diff base branch` (base is already the merge-base
 // commit), without what a person does not review on screen — tests, docs, lockfiles, Twinfork's own files.
 import { namedBy, pinnedDiff } from "../git/diff-text.js";
-import { git } from "../git/index.js";
+import { git, runGit } from "../git/index.js";
+import { pagesFolder } from "../static-site/index.js";
 import { CODE_PATHSPEC, isTwinforkOwn } from "../twinfork-files.js";
 import { MAX_TEXT } from "./edit-touches.js";
+import { LOADS_TEXT, TEXT_FILE, textsLoadedBy } from "./loaded-texts.js";
+import { textsAt } from "./runs-as.js";
 import type { DiffFile } from "./types.js";
 
 export type { DiffFile };
@@ -25,13 +28,13 @@ const LOCKFILES = new Set([
 ]);
 
 /**
- * The folders of the project's services (`.twinfork/config.yml`, `services.*.cwd`) as `reviewable` reads them: no `./`, no
+ * The folders of the project's services (`.twinfork/config.yml`, `pagesFolder`) as `reviewable` reads them: no `./`, no
  * trailing `/`; a service at the project's root (`.`) says nothing about any folder, so it is left out.
  */
-export function serviceDirs(services: Record<string, { cwd: string }>): string[] {
+export function serviceDirs(services: Record<string, { cwd: string; static?: string }>): string[] {
   const dirs = new Set<string>();
-  for (const { cwd } of Object.values(services)) {
-    const dir = cwd
+  for (const svc of Object.values(services)) {
+    const dir = pagesFolder(svc)
       .replace(/\\/g, "/")
       .replace(/^(\.\/)+/, "")
       .replace(/\/+$/, "");
@@ -67,13 +70,14 @@ export interface UnshownChange {
 
 /**
  * What kind of file `reviewable` leaves out that the screen still counts and names («3 tests, 1 doc not shown»): a test
- * or a doc. `null` — a file of code, a lockfile (told on its own) or Twinfork's own.
+ * or a doc. `null` — a file of code, a lockfile (told on its own) or Twinfork's own. By its path alone: a text the app
+ * loads (`loadedTexts`) is a doc here.
  */
 export function unshownKind(path: string, services: readonly string[]): "test" | "doc" | null {
   const parts = path.split("/");
   const name = parts[parts.length - 1] ?? "";
   if (isTwinforkOwn(path) || LOCKFILES.has(name)) return null;
-  if (/\.(md|mdx|markdown|rst|txt|adoc)$/i.test(name)) return "doc";
+  if (TEXT_FILE.test(name)) return "doc";
   if (/\.(test|spec|e2e|stories)\.[cm]?[jt]sx?$/.test(name)) return "test";
   if (/(^|_)test\.(go|py)$|^test_.*\.py$/.test(name)) return "test";
   let dirs = parts.slice(0, -1);
@@ -93,12 +97,45 @@ export function unshownKind(path: string, services: readonly string[]): "test" |
  * package's address, not a kind of file — a site may be the workspace package `docs/`, run from the root with
  * `pnpm -F docs` (otherwise all its files would be dropped as documentation).
  */
-async function packageRoots(root: string, branch: string): Promise<string[]> {
-  const out = await git(root, ["ls-tree", "-r", "--name-only", "-z", branch]);
-  return out
-    .split("\0")
+const packageRoots = (tree: readonly string[]): string[] =>
+  tree
     .filter((p) => p.endsWith("/package.json") && !p.includes("node_modules/"))
     .map((p) => p.slice(0, -"/package.json".length));
+
+/** Every file of a commit. */
+const treeOf = async (root: string, sha: string): Promise<string[]> =>
+  (await git(root, ["ls-tree", "-r", "--name-only", "-z", sha])).split("\0");
+
+/** The code that may load a text file (`loaded-texts.ts`). */
+const LOADERS = ["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs", "vue", "svelte", "astro"];
+
+/**
+ * The changed text files that are the app's, not documentation: its code loads them in either version (an import, a
+ * glob). Read from the commits, once for all of them; what a test or a doc loads is not the app's.
+ */
+async function loadedTexts(
+  root: string,
+  versions: readonly string[],
+  texts: readonly Numstat[],
+  roots: readonly string[],
+): Promise<Set<string>> {
+  const loaded = new Set<string>();
+  for (const sha of texts.length ? versions : []) {
+    const grep = ["grep", "-l", "-z", "-i", "-E", "--no-color", "-e", LOADS_TEXT, sha, "--"];
+    // Exit code 1 — no file has it.
+    const found = await runGit(root, [...grep, ...LOADERS.map((e) => `*.${e}`)], { okCodes: [1] });
+    const names = found.stdout
+      .split("\0")
+      .filter((name) => name && unshownKind(name.slice(sha.length + 1), roots) === null);
+    const sources = await textsAt(root, names, false);
+    const all = new Set((await treeOf(root, sha)).filter((p) => TEXT_FILE.test(p)));
+    for (const [i, name] of names.entries())
+      for (const p of textsLoadedBy(name.slice(sha.length + 1), sources[i] ?? "", () => all))
+        loaded.add(p);
+  }
+  return new Set(
+    texts.filter((f) => loaded.has(f.path) || (f.from && loaded.has(f.from))).map((f) => f.path),
+  );
 }
 
 /** A lockfile the branch changed — not reviewed on screen, but told, with its size, where it is not shown. */
@@ -136,6 +173,7 @@ export async function changedFiles(
 /**
  * What the branch changed against `base`: the files to review, and the lockfiles that are left out of them. `roots` — the
  * folders of the services and the packages: what kind a file is was read below them, and is to be by whoever asks again.
+ * `loaded` — the text files among `files` that the app loads: no documentation, whatever their names say.
  */
 export async function readDiff(
   root: string,
@@ -147,17 +185,24 @@ export async function readDiff(
   lockfiles: LockfileChange[];
   unshown: UnshownChange[];
   roots: string[];
+  loaded: ReadonlySet<string>;
 }> {
   // Of the project's code alone: a file moved into Twinfork's folder is one the code no longer has, not a rename.
   const of = [base, branch, "--", ...CODE_PATHSPEC];
   const numstat = await git(root, pinnedDiff("--numstat", "-z", "-M", ...of));
   const all = parseNumstat(numstat);
-  const roots = [...services, ...(await packageRoots(root, branch))];
+  const roots = [...services, ...packageRoots(await treeOf(root, branch))];
+  const loaded = await loadedTexts(
+    root,
+    [base, branch],
+    all.filter((f) => TEXT_FILE.test(f.path) && unshownKind(f.path, roots) === "doc"),
+    roots,
+  );
   // Nothing but documentation changed: that is the branch's whole edit, and a site may draw it as its pages (e.g.
   // `design/*.md` through `import.meta.glob`). Reviewed, not left out — an empty map said «ready to merge» over an edit
   // nobody saw: these files hold the merge as any file not checked.
   const docsOnly = !all.some((f) => reviewable(f.path, roots));
-  const kept = all.filter((f) => reviewable(f.path, roots, docsOnly));
+  const kept = all.filter((f) => loaded.has(f.path) || reviewable(f.path, roots, docsOnly));
   const patch = await git(root, pinnedDiff("-U0", "-M", ...of));
   const hunks = parseHunks(patch);
   const unshown = all.flatMap((f) => {
@@ -182,7 +227,7 @@ export async function readDiff(
       removedLines: h?.removedLines ?? [],
     };
   });
-  return { files, lockfiles, unshown, roots };
+  return { files, lockfiles, unshown, roots, loaded };
 }
 
 type Numstat = Pick<DiffFile, "path" | "status" | "from" | "added" | "removed">;

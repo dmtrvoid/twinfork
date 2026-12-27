@@ -17,7 +17,14 @@ import {
   type TypedKey,
   targetOf,
 } from "../compare/steps.js";
-import { ELEMENT_GONE, ELEMENT_HIDDEN, NO_OPTION, NOT_A_FIELD } from "../text/one-version-words.js";
+import { notDrawnStep } from "../text/not-drawn-words.js";
+import {
+  ELEMENT_GONE,
+  ELEMENT_HIDDEN,
+  NO_ANSWER,
+  NO_OPTION,
+  NOT_A_FIELD,
+} from "../text/one-version-words.js";
 import { ACTION_WINDOW_MS, CLICK_SETTLE_MS, CLICK_SETTLE_POLL_MS } from "../text/rules.js";
 import { askedSince } from "./asking.js";
 import { blockedIn, blockedOf } from "./blocking.js";
@@ -92,6 +99,14 @@ class Failure extends Error {
 
 /** Where the page went from `before`; null — it stands there. */
 const ledTo = (before: string): string | null => (here() !== before ? here() : null);
+
+/** The body of a request step and its headers: a text as it is, anything else as JSON. */
+function requestInit({ headers, body }: Extract<Step, { type: "request" }>): RequestInit {
+  const all = new Headers(headers);
+  if (body === undefined || typeof body === "string") return { headers: all, body };
+  if (!all.has("content-type")) all.set("content-type", "application/json");
+  return { headers: all, body: JSON.stringify(body) };
+}
 
 /** Why a step cannot be done on its element as the page is now; null — it can. */
 function lacking(el: Element, step: Step, submit: boolean): Failure | null {
@@ -172,7 +187,11 @@ export class Performer {
       if (not && this.began !== mine) throw not;
       // Signing in takes its time: the deadline waits for it.
       if (Date.now() > deadline && this.host.login() !== "trying") {
-        throw not ?? new Failure("not-found", r ? ELEMENT_HIDDEN : ELEMENT_GONE);
+        if (not) throw not;
+        const { broken } = now.snapshot;
+        // A page that drew nothing has no element to miss. One that is there and hidden is told as it is.
+        if (!r && broken) throw new Failure("not-drawn", notDrawnStep(broken));
+        throw new Failure("not-found", r ? ELEMENT_HIDDEN : ELEMENT_GONE);
       }
       // The next try comes with the page's next change (the target is
       // drawn a moment after the step came), but no later than a beat: shown by a style alone, it makes none.
@@ -255,6 +274,28 @@ export class Performer {
   private answer(act: number, t0: number) {
     this.host.page.capture(true);
     this.host.post({ type: "performed", act, ok: true, value: null, navTo: null, t0 });
+  }
+
+  /**
+   * A request step, sent from this page: its origin is the version's proxy, so the request goes to this version's own server
+   * with the session on screen, and its answer is compared as that of any request of the page. Done once the answer is in.
+   */
+  private async ask(step: Extract<Step, { type: "request" }>, timeoutMs: number) {
+    const signal = AbortSignal.timeout(timeoutMs);
+    try {
+      const answer = await this.host.net.ask(step.path, {
+        ...requestInit(step),
+        method: (step.method ?? "GET").toUpperCase(),
+        cache: "no-store",
+        // Where it sends the browser on is its answer, and may be another site's address: not gone to.
+        redirect: "manual",
+        signal,
+      });
+      // A stream has no end to wait for: that it began is its answer.
+      await answer.arrayBuffer().catch(() => {});
+    } catch (e) {
+      throw signal.aborted ? new Failure("timeout", NO_ANSWER) : e;
+    }
   }
 
   /**
@@ -363,6 +404,9 @@ export class Performer {
           break;
         case "wait":
           if (!el) await sleep(step.ms ?? 0);
+          break;
+        case "request":
+          await this.ask(step, m.timeoutMs);
           break;
         case "key":
           if (el) pressKey(el, step.key, !!step.shift, step);

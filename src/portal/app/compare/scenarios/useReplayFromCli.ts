@@ -10,15 +10,10 @@
 import { useEffect, useRef, useState } from "react";
 import { canPlay } from "../../../../compare/answering.js";
 import type { PlayItem } from "../../../../compare/replay.js";
+import { REPLAY_YIELD_MS } from "../../../../text/rules.js";
 import { keeper } from "../../../keeper";
 import { useCompare } from "../model";
 import { loadItems, setHash, touchFiles, useLayer } from "./runs";
-
-/**
- * How long a hidden screen waits before it takes a run itself. A forgotten tab of the same pair
- * answered first, and its `goto` timed out — a background tab is throttled.
- */
-const HIDDEN_GRACE_MS = 1000;
 
 export function useReplayFromCli(hash: string) {
   const { state, actions } = useCompare();
@@ -89,7 +84,7 @@ export function useReplayFromCli(hash: string) {
     const shown = () => {
       if (document.visibilityState === "visible") void take();
     };
-    const timer = window.setTimeout(take, HIDDEN_GRACE_MS);
+    const timer = window.setTimeout(take, REPLAY_YIELD_MS);
     document.addEventListener("visibilitychange", shown);
     return () => {
       clearTimeout(timer);
@@ -98,14 +93,22 @@ export function useReplayFromCli(hash: string) {
   }, [pending, can, hash]);
 
   // Played once the way to a change shown to the person now has ended — by itself, in seconds: broken off, it would leave the
-  // change «not seen», and nothing would show it again.
-  const showing = state.scenarios.active && !!state.scenarios.current?.show;
+  // change «not seen», and nothing would show it again. Nor over a recording: what is recorded is the person's.
+  const showing =
+    !!state.preparing ||
+    !!state.recording ||
+    (state.scenarios.active && !!state.scenarios.current?.show);
   useEffect(() => {
-    if (!taken || showing) return;
+    if (!taken || showing || !can) return;
     setTaken(null);
-    waiting.current = { id: taken.id, after: latest.current.scenarios.summary?.id ?? 0 };
-    actions.playScenarios(taken.items, "all");
-  }, [taken, showing, actions]);
+    const run = { id: taken.id, after: latest.current.scenarios.summary?.id ?? 0 };
+    // From the data the review began with, as the person is shown them: else what they saw would be used up for the agent's check.
+    void actions.playAfresh(taken.items, "all").then((played) => {
+      if (played) waiting.current = run;
+      // A change the person opened meanwhile took its place, or the versions did not come back: played after it, once they answer.
+      else setTaken(taken);
+    });
+  }, [taken, showing, can, actions]);
 
   // The queue ended (played through, stopped or taken over): its summary goes to the terminal.
   const summary = state.scenarios.summary;

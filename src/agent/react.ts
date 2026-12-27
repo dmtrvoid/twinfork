@@ -38,6 +38,7 @@ import type {
   Json,
   RequestOrigin,
   SourceRef,
+  Unplaced,
   WrittenPlace,
 } from "../data/types.js";
 import { MAX_PLACE_NODES } from "../data/types.js";
@@ -49,6 +50,8 @@ import { type ServerOwner, serverFrameOf, serverOwnerOf } from "./server-owner.j
 const nativeFetch = window.fetch.bind(window);
 
 const MAX_COMPS = 3000;
+/** Fibers walked at most for the components no element leads to (`componentsOnPage`); a heavy page has some tens of thousands. */
+const MAX_FIBERS = 200_000;
 const MAX_REQUESTS = 200;
 const MAX_FRAMES = 6;
 /** Props larger than this (as JSON) are replaced by their size: a list item is not a database. */
@@ -99,6 +102,20 @@ function hasRenderer(): boolean {
   }
 }
 
+/**
+ * Those of `refs`, the `visible` ones, with an `onClick` of the app's. Read from the props React keeps on the node itself: they
+ * are the last render's, while a node's fiber may be the one before it, and to tell which is a walk of the tree (`latest`).
+ */
+export function clickedOf(refs: readonly Element[], visible: (node: number) => boolean): number[] {
+  if (!hasRenderer()) return [];
+  return refs.flatMap((el, i) => {
+    if (!visible(i)) return [];
+    const key = Object.keys(el).find((k) => /^__react(?:Props|EventHandlers)\$/.test(k));
+    const props = key && (el as unknown as Record<string, { onClick?: unknown } | null>)[key];
+    return props && typeof props.onClick === "function" ? [i] : [];
+  });
+}
+
 const latest = (f: Fiber): Fiber => {
   try {
     return getLatestFiber(f);
@@ -123,6 +140,37 @@ function componentAbove(f: Fiber | null): Above | null {
     if (server) return { server, at: x };
   }
   return null;
+}
+
+/**
+ * Every component on the page, each type once with the first fiber of it: down the tree from its roots, for one that has no element
+ * under it (it gave back null, a string) is above none. `all` — nothing there is unnamed: the tree was walked whole, and no
+ * Server Component is in it — those are no fibers, and one that wrote no element is named by nothing. Null — no roots known.
+ */
+function componentsOnPage(): { types: Map<unknown, Fiber>; all: boolean } | null {
+  const types = new Map<unknown, Fiber>();
+  let all = true;
+  try {
+    const hook = getRDTHook();
+    const roots = [...hook.renderers.keys()].flatMap((r) => [...(hook.getFiberRoots?.(r) ?? [])]);
+    if (!roots.length) return null;
+    // Never by `return`: that of a fiber may lead to the tree of the render before, with other siblings.
+    const next: Fiber[] = roots.map((r) => r.current);
+    let left = MAX_FIBERS;
+    for (let f = next.pop(); f; f = next.pop()) {
+      if (!left--) return { types, all: false };
+      const type = f.type as unknown;
+      // The cheap question first: most fibers are elements and texts.
+      if (type && typeof type !== "string" && !types.has(type) && isCompositeFiber(f))
+        types.set(type, f);
+      if (all && (serverOwnerOf(f) || f._debugInfo?.some((i) => i.name))) all = false;
+      if (f.sibling) next.push(f.sibling);
+      if (f.child) next.push(f.child);
+    }
+  } catch {
+    return null;
+  }
+  return { types, all };
 }
 
 /** Masked props by the props object React keeps: unchanged props are not masked again. */
@@ -162,20 +210,42 @@ function definitionOf(f: Fiber): StackFrame | null {
 /** What is drawn inside these has no box or no node of its own in a snapshot: it is on the page with them. */
 const WHOLE = /^(?:svg|select)$/i;
 
+/** The code that made an element, by the stack React keeps of it, the nearest first. */
+function madeBy(stack: object): StackFrame[] {
+  const frames = parseStack(String((stack as Error).stack));
+  // The first is React's own function that makes the element; a stack that came from the server is without it.
+  return frames.slice(SERVER_FRAME.test(frames[0]?.fileName ?? "") ? 0 : 1);
+}
+
+const stackOf = (f: Fiber): object | null => {
+  const stack = (f as { _debugStack?: unknown })._debugStack;
+  return stack && typeof stack === "object" ? stack : null;
+};
+
+/** The app's own code wrote the component there; of one React made itself (what `memo` holds) — the one it made it of. */
+function putByApp(fiber: Fiber): boolean {
+  let f: Fiber | null = fiber;
+  while (f && !stackOf(f)) f = f.return;
+  const stack = f && stackOf(f);
+  try {
+    const at = stack && madeBy(stack)[0];
+    return !!at && isAppFrame(at);
+  } catch {
+    return false;
+  }
+}
+
 /** Where the JSX of a fiber is written, by the stack React keeps of it: an element kept between renders is read once. */
 const written = new WeakMap<object, StackFrame | null>();
 
 function writtenAt(f: Fiber): StackFrame | null {
-  const stack = (f as { _debugStack?: unknown })._debugStack;
-  if (!stack || typeof stack !== "object") return null;
+  const stack = stackOf(f);
+  if (!stack) return null;
   const known = written.get(stack);
   if (known !== undefined) return known;
   let frame: StackFrame | null = null;
   try {
-    const frames = parseStack(String((stack as Error).stack));
-    // The first is React's own function that makes the element; a stack that came from the server is without it.
-    const from = SERVER_FRAME.test(frames[0]?.fileName ?? "") ? 0 : 1;
-    frame = frames.slice(from).find(isAppFrame) ?? null;
+    frame = madeBy(stack).find(isAppFrame) ?? null;
   } catch {
     // a stack this parser does not read
   }
@@ -258,6 +328,21 @@ function controlled(): boolean {
   } catch {
     return false;
   }
+}
+
+/** Of the components on the page, those of no type in `placed`, by their names. */
+function unplacedOf(
+  { types, all }: NonNullable<ReturnType<typeof componentsOnPage>>,
+  placed: ReadonlySet<unknown>,
+): Unplaced {
+  const names = new Map<string, Unplaced["names"][number]>();
+  for (const [type, f] of types) {
+    const name = placed.has(type) ? null : getDisplayName(type);
+    if (!name) continue;
+    const told = { name, ...(putByApp(f) ? {} : { byLibrary: true as const }) };
+    names.set(JSON.stringify(told), told);
+  }
+  return { names: [...names.values()], ...(all ? { all } : {}) };
 }
 
 export class ReactFacts {
@@ -431,10 +516,20 @@ export class ReactFacts {
       return comps.length - 1;
     };
 
+    let cut = false;
+    const over = () => {
+      cut = true;
+      return -1;
+    };
+    /** The types of the components whose file is known by now. */
+    const placed = () =>
+      new Set(
+        [...index].flatMap(([f, i]) => (comps[i]?.src?.file.startsWith("/") ? [f.type] : [])),
+      );
     const add = (f: Fiber): number => {
       const have = index.get(f) ?? (f.alternate ? index.get(f.alternate) : undefined);
       if (have !== undefined) return have;
-      if (comps.length >= MAX_COMPS) return -1;
+      if (comps.length >= MAX_COMPS) return over();
       const parent = addAbove(componentAbove(f.return));
       const comp = {
         parent,
@@ -454,7 +549,7 @@ export class ReactFacts {
     const addServer = (o: ServerOwner, f: Fiber): number => {
       const have = servers.get(o);
       if (have !== undefined) return have;
-      if (comps.length >= MAX_COMPS) return -1;
+      if (comps.length >= MAX_COMPS) return over();
       servers.set(o, -1);
       let above = componentAbove(f.return);
       while (above && "server" in above && above.server === o)
@@ -478,6 +573,7 @@ export class ReactFacts {
       return addAbove(componentAbove(f));
     });
 
+    const onPage = react ? componentsOnPage() : null;
     const requests = await Promise.all(this.log);
     await Promise.all(pending);
     const crossOrigin = { ...this.cross, origins: [...this.cross.origins] };
@@ -485,6 +581,8 @@ export class ReactFacts {
       seq,
       react: !found ? "none" : debug ? "dev" : "prod",
       comps,
+      ...(cut ? { cut: true as const } : {}),
+      ...(onPage ? { unplaced: unplacedOf(onPage, placed()) } : {}),
       owner,
       requests,
       crossOrigin,

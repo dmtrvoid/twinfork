@@ -35,15 +35,6 @@ export interface DiffFile {
 
 export type Layer = "web" | "backend" | "schema" | "other";
 
-/** What a file's edit is (`editShape`, edit-shape.ts) — the same for the same edit elsewhere. */
-export interface EditShape {
-  /** The same for the same edit in another file: the set of replacements, a relative path's depth aside. */
-  key: string;
-  /** One changed line, around the change: what the quiet block shows under «Same edit in N files». */
-  minus: string;
-  plus: string;
-}
-
 /**
  * What a file's changed lines touch, read from the diff
  * (edit-touches.ts). `nothing` — comments, whitespace, the order of imports, types: holds nothing. `masked` — a moment
@@ -190,6 +181,11 @@ export interface MapFile extends Omit<DiffFile, "plus" | "minus"> {
    * drawn; absent — no page said what it drew.
    */
   drew?: Record<string, HowDrawn>;
+  /**
+   * Of the same pages, the components of it that ran on none of them: each page told all it drew, and they are not among it.
+   * Absent — none is known to be so.
+   */
+  absent?: string[];
   /** Of the same pages, the elements of the file they drew, each version's by its own text (`elementKey`, edit-ran.ts); absent — none told. */
   elements?: Record<string, HowDrawn>;
   /** List entries (uids) it gave. */
@@ -219,26 +215,26 @@ export interface MapFile extends Omit<DiffFile, "plus" | "minus"> {
    * A file its items showed has them on its rows instead (`FileGroup.unshown`). Absent — none known.
    */
   beyond?: Unshown[];
-  /** Every changed line replaced the same way as in other files (a moved import path): one line of the quiet block. */
-  edit?: EditShape;
   at: FileGroup;
 }
 
 export interface BranchMap {
   files: MapFile[];
   /**
-   * Visited addresses whose documents reported the files they loaded — where a file
-   * missing from `loadedOn` did not load, rather than was not asked about. Each as the
-   * page of the app whose document it was (`pageKey`, link.ts: `play␟/`; a plain address — any app).
+   * Visited addresses whose documents reported the files they loaded, a source of the app among them — where a file
+   * missing from `loadedOn` did not load, rather than was not asked about or not recognised (a production build
+   * without source maps names no source). Each as the page of the app whose document it was
+   * (`pageKey`, link.ts: `play␟/`; a plain address — any app).
    */
   reported?: string[];
   /**
-   * Visited addresses (`pageKey`) reached inside the app with nothing new to load — viewed, though not `reported`.
+   * The other visited addresses (`pageKey`): reached inside the app with nothing new to load, or none of the files
+   * loaded there is known to be a source of the app — viewed, though not `reported`.
    * With `reported`, the pages viewed: the panel says which pages of the config's `routes` nobody opened yet. Absent — none.
    */
   shown?: string[];
   /**
-   * The pair's web apps (the services that serve pages) → their folders (config `cwd`):
+   * The pair's web apps (the services that serve pages) → their folders (`pagesFolder`):
    * which app a file of the repo is code of — a file of another app is not this page's.
    */
   apps?: Record<string, string>;

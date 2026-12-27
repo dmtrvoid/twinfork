@@ -27,14 +27,16 @@ import { checkedByTick, rowsIn, unshownFilesOf } from "../../../../review/unshow
 import { shellQuote } from "../../../../shell.js";
 import { updateAsked } from "../../../../text/behind-words.js";
 import { COMMENT_WORDS, noteAbout } from "../../../../text/comment-words.js";
-import { HOLD_WORDS, untoldPieces, unviewedList } from "../../../../text/hold-words.js";
+import { HOLD_WORDS, untoldPieces } from "../../../../text/hold-words.js";
 import { counted } from "../../../../text/labels.js";
+import { LEFT, MERGE, type NotDone } from "../../../../text/pile-words.js";
 import {
   AGENT_WORD,
   ASKED,
   BRANCH_NOTES,
   DECISION,
   DISCARD_WORD,
+  END,
   FIXED_WORD,
   FOLDER,
   MARK_WORD,
@@ -44,14 +46,16 @@ import {
   RECHECK,
   RETURN_LIST,
   resultCommitted,
+  STANDS_ON,
   START_OVER,
   TOLD_COUNT,
   UNSAVED_SEND,
   WAKE,
+  wholeCommand,
 } from "../../../../text/review-words.js";
 import { PAUSED_MERGE_TITLE, pausedMergeReason } from "../../../../text/unavailable-words.js";
 import { UNSHOWN } from "../../../../text/unshown-words.js";
-import { type AgentStart, type Pair, seededPoint } from "../../../../types.js";
+import { type AgentStart, followsStopped, type Pair, seededPoint } from "../../../../types.js";
 import { usePairs } from "../../pairs/store";
 import { navigate } from "../../router";
 import { WakeText } from "../../WakeText";
@@ -60,7 +64,7 @@ import { headline } from "../headline";
 import { ItemTile } from "../ItemTile";
 import { canDecide, useCompare } from "../model";
 import { pausedSubject } from "../panel/noteWords";
-import { useChangesAccepted } from "../panel/reason-mode";
+import { useChangesAccepted, useShownChanges } from "../panel/reason-mode";
 import { MergeUnshown } from "../panel/Unshown";
 import { useLayer } from "../scenarios/runs";
 import { BringBack } from "./BringBack";
@@ -68,9 +72,12 @@ import { commentOn } from "./comment-on";
 import { hereOf } from "./comment-subject";
 import { DecisionActions, DecisionTitle } from "./DecisionShell";
 import { isFix, remarkInput, unsavedOf, useDraft } from "./draft";
+import { useGoToLeft } from "./left";
+import { MergeLeft } from "./MergeLeft";
 import { MergeUncommitted } from "./MergeUncommitted";
 import { CheckedTick, NoAnswers, UnprovenPlaces } from "./MergeUnproven";
 import type { MergeBlock } from "./merge-block";
+import { groupsOfEdits, groupsOfTold, notDoneOf } from "./merge-groups";
 import { type MergeLine, mergeLines } from "./merge-lines";
 import { isHeld } from "./merge-standing";
 import { mergeTitle, readyLine } from "./merge-words";
@@ -89,7 +96,7 @@ import {
   useNotTaken,
   useReviewView,
 } from "./state";
-import { ToldOpen, ToldOutgoing } from "./ToldRows";
+import { ToldOutgoing, ToldWaiting } from "./ToldRows";
 
 const sha7 = (s: string) => s.slice(0, 7);
 const baseName = (path: string) => path.slice(path.lastIndexOf("/") + 1);
@@ -734,6 +741,12 @@ function openReason(item: ReviewItem): [string, string] {
   ];
 }
 
+/** What was said on an item, and where the word stands; undefined — nobody has said or decided anything. */
+const saidOn = (item: ReviewItem): string | undefined => {
+  const [, why] = openReason(item);
+  return why === MARK_WORD.unseen ? undefined : why;
+};
+
 function OpenLine({
   line: { ids, group },
   item,
@@ -768,15 +781,14 @@ function OpenLine({
   );
 }
 
-/** The way on after the branch is decided: back to the list of reviews, or stay; `children` — a step between the two. */
-function Onward({ children }: { children?: React.ReactNode }) {
+/** The way on after the branch is discarded: back to the list of reviews, or stay. */
+function Onward() {
   const { actions } = useCompare();
   return (
     <DecisionActions>
       <Button variant="ghost" size="24" onClick={() => actions.setSheet(null)}>
         Close
       </Button>
-      {children}
       <Button variant="pri" size="24" onClick={() => navigate("/")}>
         {DECISION.toList}
       </Button>
@@ -802,25 +814,20 @@ function Done({ title, children }: { title: string; children: React.ReactNode })
   );
 }
 
-/** The folder a merge leaves where it is, said by the branch it is on: before the press (`stays`) and after it (`still`). */
-function FolderLine({ folder, merged }: { folder: KeptFolder; merged?: string }) {
-  const [on, where] =
-    merged === undefined ? [FOLDER.stays, FOLDER.staysWhere] : [FOLDER.still, FOLDER.stillWhere];
-  return (
-    <p className="text-ui text-foreground" data-testid="merge-folder" title={folder.path}>
-      {folder.branch === null ? (
-        where
-      ) : (
-        <>
-          {on} <span className="font-mono">{folder.branch}</span>
-          {folder.branch === merged ? FOLDER.goOn : "."}
-        </>
-      )}
-    </p>
+/** The folder a merge leaves where it is, said by the branch it is on. */
+const folderStays = (folder: KeptFolder) =>
+  folder.branch === null ? (
+    FOLDER.staysWhere
+  ) : (
+    <>
+      {FOLDER.stays} <span className="font-mono">{folder.branch}</span>
+    </>
   );
-}
 
-/** «Merged into main»; main was open in no folder — where the folder stands, and the button that takes it to main. */
+/**
+ * «Merged into main»: that is all — said first, with one main button. What stops does so by itself; main was open in no
+ * folder — where the folder stands, and a quiet button that takes it to main.
+ */
 function Merged({
   branch,
   merge: { sha, stays, agentTold },
@@ -828,9 +835,15 @@ function Merged({
   branch: string;
   merge: Extract<MergeResult, { ok: true }>;
 }) {
-  const { actions } = useCompare();
-  const [busy, setBusy] = useState(false);
+  const { state, actions } = useCompare();
   const [switched, setSwitched] = useState<Switched | null>(null);
+  const pair = state.pair;
+  const down = pair?.desired === "stopped";
+  // A round comes only where the agent goes on on this branch: its own folder, or the project's one left on it.
+  const stayed = !switched?.ok && stays?.branch === branch;
+  // The merge stops both versions: only a review marked «Follow the branch» comes up again by itself.
+  const round = !!pair && followsStopped(pair) && (stayed || pair.source.kind === "worktree");
+  const [busy, setBusy] = useState(false);
   const toMain = async () => {
     setBusy(true);
     try {
@@ -844,30 +857,42 @@ function Merged({
   return (
     <>
       <Done title={DECISION.merged}>
-        {branch} is in main, merge commit <span className="font-mono">{sha7(sha)}</span>.{" "}
-        {stays &&
-          (switched?.ok ? (
-            <p className="text-ui text-foreground" data-testid="merge-folder" title={stays.path}>
-              {FOLDER.switched(switched.main)}
-            </p>
-          ) : (
-            <FolderLine folder={stays} merged={branch} />
-          ))}
-        {agentTold && (
-          <p className="text-ui text-foreground" data-testid="merge-told">
-            {DECISION.agentTold}
-          </p>
+        {branch} is in main, merge commit <span className="font-mono">{sha7(sha)}</span>.
+        <p className="my-0.5 font-semibold text-foreground" data-testid="merge-over">
+          {END.merged.over(round)}
+        </p>
+        {agentTold && <p data-testid="merge-told">{DECISION.agentTold}</p>}
+        {down ? END.merged.stopped : END.merged.stops}{" "}
+        {stays && (
+          <span data-testid="merge-folder" title={stays.path}>
+            {switched?.ok ? (
+              FOLDER.switched(switched.main)
+            ) : (
+              <>
+                {folderStays(stays)}
+                {stays.branch === branch && FOLDER.goOn} ·{" "}
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void toMain()}
+                  className="text-foreground underline decoration-dotted underline-offset-2 disabled:opacity-50"
+                >
+                  {FOLDER.switch(stays.main)}
+                </button>
+              </>
+            )}
+          </span>
         )}
-        The review environments still run — stop or remove them in the review list.
       </Done>
       {switched?.ok === false && <Refusal>{switched.reason}</Refusal>}
-      <Onward>
-        {stays && !switched?.ok && (
-          <Button variant="soft" size="24" disabled={busy} onClick={() => void toMain()}>
-            {FOLDER.switch(stays.main)}
-          </Button>
-        )}
-      </Onward>
+      <DecisionActions>
+        <Button variant="soft" size="24" onClick={() => navigate("/")}>
+          {DECISION.toList}
+        </Button>
+        <Button variant="pri" size="24" onClick={() => actions.setSheet(null)}>
+          {END.merged.done}
+        </Button>
+      </DecisionActions>
     </>
   );
 }
@@ -923,6 +948,37 @@ function MergeBlocked({ block }: { block: Extract<MergeBlock, { kind: "conflict"
   );
 }
 
+/** The branch stands on another one main does not have: which goes first, and the way to it. */
+function MergeAfter({ branch, from }: { branch: string; from: string }) {
+  const { actions } = useCompare();
+  const close = () => actions.setSheet(null);
+  return (
+    <>
+      <DecisionTitle>{STANDS_ON.title(from)}</DecisionTitle>
+      <div data-testid="merge-blocked" data-block="earlier" className="flex flex-col gap-2 text-ui">
+        <p className="m-0">{STANDS_ON.text(branch, from)}</p>
+        <p className="m-0 font-medium">{STANDS_ON.way(from)}</p>
+        <p className="m-0 text-muted-foreground">
+          {STANDS_ON.both}{" "}
+          <code className="font-mono text-meta break-all">{wholeCommand(shellQuote(branch))}</code>
+        </p>
+      </div>
+      <DecisionActions>
+        <Button variant="ghost" size="24" onClick={close}>
+          Cancel
+        </Button>
+        <Button
+          variant="pri"
+          size="24"
+          onClick={() => navigate(`/review/${encodeURIComponent(from)}`)}
+        >
+          {STANDS_ON.open(from)}
+        </Button>
+      </DecisionActions>
+    </>
+  );
+}
+
 export function MergeBody() {
   const { state, actions } = useCompare();
   const view = useReviewView();
@@ -931,6 +987,7 @@ export function MergeBody() {
   // The lines no item shows are named where they are open, and what a look accepted is said.
   const count = useCount();
   const eyes = count.byEye.paths.length;
+  const seen = useShownChanges();
   const unshown = useMemo(
     () =>
       new Map(
@@ -941,8 +998,9 @@ export function MergeBody() {
   // One line per decision, as the title counts them (`mergeLines`).
   const lines = useMemo(() => {
     if (!view) return { open: [], recheck: [] };
-    const { open, recheck } = view.readiness;
-    return mergeLines(open, recheck, [...view.byId.values()], heldBy(view));
+    const { open, recheck, same } = view.readiness;
+    const block = new Set(same.map((r) => r.id));
+    return mergeLines(open, recheck, [...view.byId.values()], heldBy(view), block);
   }, [view]);
   // Places the screen cannot prove come first, named by why; the other open decisions fold under them. «Merge anyway» waits
   // for «I checked these N myself»: the readiness holds the branch on them (`Readiness.unproven`). One with an open comment
@@ -955,6 +1013,7 @@ export function MergeBody() {
   const [ticked, setTicked] = useState(false);
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<MergeResult | null>(null);
+  const goToLeft = useGoToLeft();
   // Asked as the dialog opens: the person may have gone to another branch since the screen did. Not known — not said.
   const [folder, setFolder] = useState<KeptFolder | null>(null);
   useEffect(() => {
@@ -1060,13 +1119,17 @@ export function MergeBody() {
   if (uncommitted)
     return <MergeUncommitted branch={view.branch} onBusy={setCommitting} onMerged={setResult} />;
   if (block?.kind === "conflict") return <MergeBlocked block={block} />;
+  if (block?.kind === "earlier") return <MergeAfter branch={view.branch} from={block.from} />;
   // Neither version answers — nothing was compared since, whatever is left to decide: said over the list too.
   const paused = standing === "paused" || (!decided && neitherAnswers(state.unavailable));
   // Places the screen cannot prove say themselves before any other hold: what stands between them and main is the person's
   // own check, not the count (an accept without viewing does not free them either — review/readiness.ts).
   const unproven = !paused && beyond.length > 0;
-  const held = !paused && !unproven && isHeld(standing) ? HOLD_WORDS[standing].dialog : null;
-  const { unviewed, told } = view.readiness;
+  // What is not read is named in a group of its own.
+  const unread = standing === "unread";
+  const held =
+    !paused && !unproven && !unread && isHeld(standing) ? HOLD_WORDS[standing].dialog : null;
+  const { told } = view.readiness;
   // The person's comments on the whole branch the agent has not answered: one box, however many.
   const toBranch = notesOfBranch(view).owed.filter((n) => !n.change);
   // Of a branch told as changes: the comments that hold it and stand by none of its changes, nor in that box.
@@ -1088,11 +1151,25 @@ export function MergeBody() {
   const waiting = others.flatMap((l) =>
     l.ids.filter(boxed).flatMap((id) => view.byId.get(id) ?? []),
   );
-  const rest = others.flatMap(({ ids, ...line }) => {
+  const unboxed = others.flatMap(({ ids, ...line }) => {
     const [id, ...more] = ids.filter((i) => !boxed(i));
     return id === undefined ? [] : [{ ...line, ids: [id, ...more] as MergeLine["ids"] }];
   });
-  const restCount = rest.length + lines.recheck.length;
+  // Of the branch's changes what is left stands in groups, by what to do about it; the lines after them — a comment that waits, an
+  // objection — and of a list of differences every line.
+  const byEdits =
+    count.piled && !told
+      ? groupsOfEdits(view.readiness, unboxed, view.byId, heldBy(view), saidOn, Date.now())
+      : null;
+  const groups =
+    byEdits ?? (told ? groupsOfTold(view.readiness, told, (r) => seen.has(r.n), Date.now()) : null);
+  const left: NotDone = groups ? notDoneOf(groups) : {};
+  const rest = byEdits?.rest ?? unboxed;
+  const restLines = rest.length + lines.recheck.length;
+  const restCount = unboxed.length + lines.recheck.length;
+  // The way on: to the first nobody saw, or decided on; with none — to the first to read.
+  const next =
+    groups?.notShown.length || groups?.shown.length ? "show" : left.notRead ? "read" : null;
   const list = (
     <ul
       className="m-0 max-h-[38dvh] list-none space-y-0.5 overflow-y-auto p-0 text-left"
@@ -1131,7 +1208,7 @@ export function MergeBody() {
             ? UNSHOWN.beyondTitle(beyondRuns)
             : held
               ? held.title(count.held.length)
-              : mergeTitle(view.readiness, view.branch, view.round, onlyComments)}
+              : mergeTitle(view.readiness, view.branch, view.round, onlyComments, left)}
       </DecisionTitle>
       {(paused || held) && (
         <div
@@ -1141,17 +1218,7 @@ export function MergeBody() {
           {paused
             ? pausedMergeReason(pausedSubject(state.unavailable) ?? "")
             : held?.box(count.held.length)}
-          {(standing === "unviewed" || standing === "untold") && <PathList paths={count.held} />}
-        </div>
-      )}
-      {/* Beside another hold, or before everything is decided: what was accepted without seeing it is named all the same. */}
-      {unviewed.length > 0 && standing !== "unviewed" && (
-        <div
-          data-testid="merge-unseen"
-          className="rounded-lg border border-kind-changed/35 bg-kind-changed-soft px-2.5 py-2 text-ui font-semibold text-kind-changed-ink"
-        >
-          {unviewedList(unviewed.length)}
-          <PathList paths={unviewed} />
+          {standing === "untold" && <PathList paths={count.held} />}
         </div>
       )}
       {untold.length > 0 && standing !== "untold" && (
@@ -1163,10 +1230,11 @@ export function MergeBody() {
           <PathList paths={untold} />
         </div>
       )}
-      <div className="text-ui">
+      <div className="space-y-2 text-ui">
+        {groups && !unproven && <MergeLeft groups={groups} />}
         {told && !decided && (
           <>
-            <ToldOpen told={told} />
+            <ToldWaiting told={told} />
             {elsewhere > 0 && (
               <p className="pt-0.5" data-testid="merge-notes">
                 ✎ {BRANCH_NOTES.held(elsewhere, told.strays)}
@@ -1181,12 +1249,18 @@ export function MergeBody() {
             ...(toBranch.length ? [{ id: BRANCH_UID, name: BRANCH_NOTES.title }] : []),
           ]}
         />
-        {held ? null : unproven ? (
-          restCount > 0 && (
+        {held || unread ? null : unproven ? (
+          restCount + (left.notRead ?? 0) > 0 && (
             <details className="text-ui" data-testid="merge-rest">
               <summary className="cursor-pointer text-muted-foreground">
-                {UNSHOWN.beyondRest(restCount)}
+                {[
+                  restCount > 0 && UNSHOWN.beyondRest(restCount),
+                  left.notRead && LEFT.notRead(left.notRead),
+                ]
+                  .filter(Boolean)
+                  .join(" · ")}
               </summary>
+              {groups && <MergeLeft groups={groups} />}
               {list}
             </details>
           )
@@ -1203,15 +1277,19 @@ export function MergeBody() {
               <div className="h-full w-full bg-state-done" />
             </div>
           </div>
-        ) : (
+        ) : restLines > 0 ? (
           list
-        )}
+        ) : null}
       </div>
       {unproven ? (
         <CheckedTick files={beyond} ticked={ticked} onTick={setTicked} />
       ) : (
         <>
-          {folder && <FolderLine folder={folder} />}
+          {folder && (
+            <p className="text-ui text-foreground" data-testid="merge-folder" title={folder.path}>
+              {folderStays(folder)}.
+            </p>
+          )}
           <p className="text-ui text-muted-foreground">{MERGE_NOTE}</p>
         </>
       )}
@@ -1249,16 +1327,31 @@ export function MergeBody() {
             </Button>
           </>
         ) : (
-          <Button
-            variant={ready ? "pri" : "danger-fill"}
-            size="24"
-            className="font-semibold"
-            disabled={busy}
-            {...decides(ready ? "merge-now" : "merge-anyway-now")}
-            onClick={() => void run()}
-          >
-            {ready ? DECISION.mergeNow : DECISION.mergeAnyway}
-          </Button>
+          <>
+            {next && (
+              <Button
+                variant="pri"
+                size="24"
+                data-testid="merge-next"
+                onClick={() => {
+                  close();
+                  goToLeft(next);
+                }}
+              >
+                {next === "show" ? MERGE.showNext : MERGE.readNext}
+              </Button>
+            )}
+            <Button
+              variant={ready ? "pri" : "danger-fill"}
+              size="24"
+              className="font-semibold"
+              disabled={busy}
+              {...decides(ready ? "merge-now" : "merge-anyway-now")}
+              onClick={() => void run()}
+            >
+              {ready ? DECISION.mergeNow : DECISION.mergeAnyway}
+            </Button>
+          </>
         )}
       </DecisionActions>
     </>

@@ -10,12 +10,16 @@ import { SECTIONS, type Section } from "../../../../compare/sections.js";
  */
 export type RailItem<F> = ({ kind: "group"; group: Group } | { kind: "row"; facts: F }) & {
   section: Section;
+  /** Of a row in one of the blocks under the cards. */
+  pile?: "same" | "read";
 };
 
 /** Where a row and a group stand by cause; none — all in one (Elements). */
 export interface RailSections<F> {
   row: (f: F) => Section;
   group: (g: Group) => Section;
+  /** The block a row stands in; absent — it is a card. */
+  pile?: (f: F) => "same" | "read" | undefined;
 }
 
 /**
@@ -39,13 +43,16 @@ export function railItems<F extends { uid: string }>(
       .map((group): RailItem<F> => ({ kind: "group", group, section })),
     ...own
       .filter((f) => sections.row(f) === section)
-      .map((facts): RailItem<F> => ({ kind: "row", facts, section })),
+      .map((facts): RailItem<F> => {
+        const pile = sections.pile?.(facts);
+        return { kind: "row", facts, section, ...(pile ? { pile } : {}) };
+      }),
   ]);
 }
 
-/** A rule between two cells of the rail: another section, or a group's stack to a row of its own. */
+/** A rule between two cells of the rail: another section, another block, or a group's stack to a row of its own. */
 export const ruleBetween = <F>(a: RailItem<F> | undefined, b: RailItem<F>): boolean =>
-  !!a && (a.section !== b.section || a.kind !== b.kind);
+  !!a && (a.section !== b.section || a.kind !== b.kind || a.pile !== b.pile);
 
 /**
  * A tray the person folded with a click on its stack (a big group's tray hides the cells below it): the

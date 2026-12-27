@@ -1,12 +1,12 @@
 // The part of `feedback.md` that says where the person stands on a branch told as changes: the count in the head, the changes
-// accepted — with their places, so that the agent knows what to leave —, and those the person has not decided on yet. The
-// comments on them are feedback-notes.ts. Pure.
-import { EDIT_WORDS } from "../text/edit-words.js";
+// accepted — with their places, so that the agent knows what to leave —, and those the person has not decided on yet; and, of any
+// branch, what cannot be shown and is only read. The comments on them are feedback-notes.ts. Pure.
 import type { Told } from "./changes.js";
 import { acceptedWords } from "./commit-words.js";
 import { code } from "./markdown.js";
 import { aboutOf } from "./note-about.js";
-import type { Readiness, ToldRow } from "./types.js";
+import type { Readiness, ReadRow, ToldRow } from "./types.js";
+import { whyLines } from "./why-read.js";
 
 /** At most so many files are named of one change. */
 const FILES = 6;
@@ -22,13 +22,12 @@ function placesOf({ n }: ToldRow, told: Told, part?: string): string {
     : "";
 }
 
-/** «7 of 9 accepted, 1 commented, 1 not decided yet». */
+/** «7 of 9 accepted, 1 to show, 2 not read, 1 commented». */
 export function toldCount(r: Readiness): string {
-  const { commented = [], open = [] } = r.told ?? {};
+  const { commented = [] } = r.told ?? {};
   return [
     acceptedWords(r.decisions),
     ...(commented.length ? [`${commented.length} commented`] : []),
-    ...(open.length ? [`${open.length} not decided yet`] : []),
   ].join(", ");
 }
 
@@ -37,10 +36,7 @@ export function acceptedLines(r: Readiness, told: Told): string[] {
   if (!r.told) return [];
   const { accepted, commented, open } = r.told;
   return [
-    ...accepted.map(
-      (row) =>
-        `- ${row.n}. ${row.name}${placesOf(row, told)}${row.unseen ? ` — ${EDIT_WORDS.acceptedUnseen}` : ""}`,
-    ),
+    ...accepted.map((row) => `- ${row.n}. ${row.name}${placesOf(row, told)}`),
     ...[...commented, ...open]
       .sort((a, b) => a.n - b.n)
       .flatMap((row) =>
@@ -59,6 +55,24 @@ export function openSection(r: Readiness): string[] {
     `## Not decided yet (${open.length})`,
     "The person has not decided on these changes: do nothing about them, they are looked at in the next round.",
     ...open.map((row) => `- ${row.n}. ${row.name}`),
+    "",
+  ];
+}
+
+/** What cannot be shown and nobody asks anything of (`rows`): the person reads it. None — no section. */
+export function readSection(rows: readonly ReadRow[]): string[] {
+  if (!rows.length) return [];
+  return [
+    `## Cannot be shown — the person reads these (${rows.length})`,
+    "The person reads them in place of a look and has asked nothing of them: change no code for them. A scenario that shows one is welcome.",
+    ...rows.map(
+      (r) =>
+        `- ${r.n === undefined ? code(r.id) : `${r.n}.`} ${r.n === undefined ? "— " : ""}${r.name} — ${whyLines(
+          r.why,
+        )
+          .map((l) => l.text)
+          .join(" ")}`,
+    ),
     "",
   ];
 }

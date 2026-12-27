@@ -62,3 +62,13 @@ export function signInGate(snapshot: Snapshot | null | undefined): boolean {
   );
   return controls.length <= GATE_CONTROLS_MAX;
 }
+
+/** The page at `pathname` + `hash` is the sign-in page of the config. A hash router's (`/#/login`) is in the fragment, its query there too. */
+export function isLoginPage(login: { path: string }, pathname: string, hash: string): boolean {
+  const [path = "", route] = login.path.split("#");
+  if (bare(pathname) !== bare(path || "/")) return false;
+  return route === undefined || bare(hash.slice(1).split("?")[0] ?? "") === bare(route);
+}
+
+/** An address without what changes nothing in it: a slash at its end, an empty fragment (`/#/` is `/`). */
+export const bare = (address: string) => address.replace(/#\/?$/, "").replace(/(.)\/$/, "$1");

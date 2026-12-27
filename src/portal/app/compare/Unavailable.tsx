@@ -5,9 +5,9 @@ import { Loader2 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import type { WaitingService } from "../../../compare/view.js";
+import { WAIT_VIEW_MS } from "../../../text/rules.js";
 import { PairStatusBody } from "../pairs/PairStatusBody";
 import { Link } from "../router";
-import { WAIT_VIEW_MS } from "./controller";
 import { useCompare } from "./model";
 
 /**

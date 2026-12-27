@@ -6,12 +6,12 @@ import { createInterface } from "node:readline/promises";
 import { fileURLToPath } from "node:url";
 import { OPEN_COMMAND_FILE } from "./adapters/agents-block.js";
 import { adapterContext, nothingToCompare } from "./adapters/context.js";
-import { ADAPTERS, findAdapter, shellSession } from "./adapters/registry.js";
+import { ADAPTERS, askedInChat, findAdapter, shellSession } from "./adapters/registry.js";
 import { sessionProcess } from "./adapters/session-process.js";
 import { statusFullText, statusLineText } from "./adapters/status-text.js";
 import { draftPath } from "./branch-state.js";
 import { atSignIn } from "./compare/answering.js";
-import { loadConfig } from "./config/load.js";
+import { ConfigError, loadConfig } from "./config/load.js";
 import type { Config } from "./config/schema.js";
 import {
   ensureDaemon,
@@ -38,6 +38,8 @@ import {
 } from "./git/index.js";
 import { snapshotOf } from "./git/snapshot.js";
 import { init, initQuestions } from "./init.js";
+import { beginBranch, compareWhole } from "./new-branch.js";
+import { CheckRunning, checkConfig } from "./pairs/check.js";
 import { userStamp } from "./pairs/login-user.js";
 import { endStrays, repoCache, sweepOrphans } from "./pairs/orphans.js";
 import { diskUseKb, openUrl, readStdin, stillOurs } from "./proc.js";
@@ -67,13 +69,16 @@ import {
 } from "./state.js";
 import { tasksCommand } from "./tasks/import.js";
 import { tellAnswered } from "./tell-answered.js";
+import { NEWER } from "./text/behind-words.js";
+import { CHECK_WORDS, checkLines } from "./text/check-words.js";
 import { homeShort, STOP_DISK } from "./text/disk-words.js";
 import { NO_COMMITS } from "./text/entry-words.js";
 import { FAILING_TAIL, failingLines, failingTitle } from "./text/failing-words.js";
+import { NEW_BRANCH } from "./text/new-branch-words.js";
 import { failedStartLines, otherPairsLines, pairStateLines, portsLine } from "./text/pair-words.js";
 import { resetDone, resetPlan } from "./text/reset-words.js";
 import { reviewAddress } from "./text/review-address.js";
-import { AGENT_FILE, DISCARD_WORD, FOLDER } from "./text/review-words.js";
+import { AGENT_FILE, DISCARD_WORD, END, FOLDER } from "./text/review-words.js";
 import { SAME_DATA_WORDS } from "./text/same-data-words.js";
 import { signInLines } from "./text/sign-in-words.js";
 import { startFault } from "./text/start-fault.js";
@@ -89,12 +94,17 @@ export const COMMANDS = [
   {
     name: "init",
     summary:
-      "detect the project and propose .twinfork/config.yml (an agent: --questions, --answer=)",
+      "detect the project and propose .twinfork/config.yml (an agent: --questions, --answer=; --check: start the project once from the config that is there and say whether it works)",
   },
   {
     name: "review",
     summary:
       "start base and branch of [branch] and open the portal (--restore: bring back the review `clean` archived; --reasons-follow: an agent's word that its reasons come next)",
+  },
+  {
+    name: "branch",
+    summary:
+      "<name>: begin a new request on a branch of its own, compared with what is here now (--carry: uncommitted work goes along); no name: what this branch already has; [branch] --whole: compare it with main again",
   },
   {
     name: "replay",
@@ -104,7 +114,7 @@ export const COMMANDS = [
   {
     name: "reply",
     summary:
-      "<id> taken|done|answer [text] [--effect <Effect>]: the agent's answer to a remark or an objection",
+      "<id> taken|done|answer|cannot [text] [--effect <Effect>]: the agent's answer to a remark or an objection; cannot <why> --before --after [--test]: why a change cannot be shown",
   },
   {
     name: "tasks",
@@ -144,8 +154,9 @@ export const COMMANDS = [
  * usage; the daemon entry takes none.
  */
 const FLAGS: Record<string, readonly string[]> = {
-  init: ["--yes", "--force", "--questions", "--answer="],
+  init: ["--yes", "--force", "--questions", "--answer=", "--check"],
   review: ["--recreate", "--url", "--session=", "--restore", "--reasons-follow"],
+  branch: ["--carry", "--whole"],
   replay: ["--reasons"],
   status: ["--line"],
   merge: ["--force"],
@@ -222,6 +233,7 @@ export async function run(argv: readonly string[]): Promise<number> {
     if (refusal) throw new Error(refusal);
     switch (command) {
       case "init":
+        if (flags.has("--check")) return await check(rest);
         return flags.has("--questions")
           ? await initQuestions(process.cwd())
           : await init(process.cwd(), {
@@ -236,9 +248,17 @@ export async function run(argv: readonly string[]): Promise<number> {
           restore: flags.has("--restore"),
           reasonsFollow: flags.has("--reasons-follow"),
         });
+      case "branch":
+        return await branchCommand(args[0], {
+          carry: flags.has("--carry"),
+          whole: flags.has("--whole"),
+        });
       case "reply": {
         const code = await replyCommand(process.cwd(), rest, (line) => console.log(line));
-        if (code === 0) await tellAnswered(process.cwd());
+        if (code === 0) {
+          await tellAnswered(process.cwd());
+          await askedHere();
+        }
         return code;
       }
       case "tasks":
@@ -335,9 +355,73 @@ async function portal(): Promise<number> {
   return 0;
 }
 
+/** `init --check`: the config did not start the project (1 is a check that could not be made). */
+const CONFIG_FAILS = 2;
+/** The exit code of a command its person or caller cut short (128 + SIGINT). */
+const CUT_SHORT = 130;
+
+/**
+ * `init --check`: the project started once from the config that is there, and taken away again (src/pairs/check.ts). At a
+ * terminal the steps are shown as they go; without one the answer alone is printed, its reason on the first line.
+ */
+async function check(rest: readonly string[]): Promise<number> {
+  if (rest.length > 1) throw new Error(CHECK_WORDS.alone);
+  const say = (lines: readonly string[]) => {
+    for (const l of lines) console.log(l);
+  };
+  const info = await repoInfo(process.cwd());
+  if (!(await hasCommits(info.mainRoot))) throw new Error(NO_COMMITS);
+  if (!existsSync(configPath(info.mainRoot))) {
+    say(CHECK_WORDS.noConfig);
+    return CONFIG_FAILS;
+  }
+  let config: Config;
+  try {
+    config = loadConfig(info.mainRoot, warn);
+  } catch (e) {
+    if (!(e instanceof ConfigError)) throw e;
+    say(CHECK_WORDS.refused(e.message));
+    return CONFIG_FAILS;
+  }
+  const cut = new AbortController();
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const)
+    process.on(signal, () => cut.abort());
+  // Thrown where nobody waits for it (a journal's line on a full disk, met by a command's output): the check still ends,
+  // and takes away what it started.
+  let broke: Error | undefined;
+  const crashed = (e: Error) => {
+    broke ??= e;
+    cut.abort();
+  };
+  process.on("uncaughtException", crashed);
+  const seen = new Map<string, string>();
+  const onStep = atTerminal() ? (s: Step) => printStep(seen, s) : undefined;
+  const result = await checkConfig(info, config, { signal: cut.signal, onStep })
+    .catch((e) => {
+      if (e instanceof CheckRunning) throw new Error(CHECK_WORDS.running(e.pid));
+      broke ??= e as Error;
+      return undefined;
+    })
+    .finally(() => process.off("uncaughtException", crashed));
+  if (broke) {
+    say(CHECK_WORDS.broke(broke.message));
+    return 1;
+  }
+  if (!result) {
+    console.log(CHECK_WORDS.stopped);
+    return CUT_SHORT;
+  }
+  const { verdict, lines } = checkLines(result, config, {
+    guide: OPEN_COMMAND_FILE,
+    home: homedir(),
+  });
+  say(lines);
+  return { works: 0, fails: CONFIG_FAILS, unknown: 1 }[verdict];
+}
+
 async function review(
   arg: string | undefined,
-  opts: { recreate: boolean; restore: boolean; reasonsFollow?: boolean },
+  opts: { recreate: boolean; restore: boolean; reasonsFollow?: boolean; asked?: boolean },
 ): Promise<number> {
   const { info, branch } = await targetBranch(arg);
   // Before the config is asked for: with nothing to compare, writing one leads nowhere.
@@ -379,6 +463,9 @@ async function review(
     throw new Error(await notLocalBranch(info.mainRoot, branch));
   }
 
+  // Whatever comes of the start (the limit, a refusal), it was asked for: this chat's hooks follow the review, no other chat's do.
+  await askedInChat(info.mainRoot, branch, info.currentRoot);
+
   let mode: "reuse" | "recreate" = opts.recreate ? "recreate" : "reuse";
   if (
     !opts.recreate &&
@@ -396,9 +483,17 @@ async function review(
   const started = Date.now();
   // The same start as «Start review» in the portal, the limit question included.
   let stop: string | undefined;
+  // An agent's shell: its word moves the versions once a turn. A person's terminal is the person's own.
+  // `asked` — the person chose what it compares: the versions move whoever ran the command.
+  const session = opts.asked ? null : shellSession();
+  let stays = false;
   for (;;) {
-    const r = await keeper.pairs.create({ branch, mode, stop });
-    if (r.state === "started") break;
+    const r = await keeper.pairs.create({ branch, mode, stop, ...(session ? { session } : {}) });
+    if (r.state === "started") {
+      stays = !!r.waiting;
+      if (stays) console.log(NEWER.kept(r.pair.codeAt));
+      break;
+    }
     const question = `Stop the oldest review — ${r.oldest.branch}?`;
     if (!process.stdin.isTTY) {
       console.log(`${r.live} reviews are running — Twinfork keeps no more. ${question}`);
@@ -414,8 +509,8 @@ async function review(
   }
   // Uncommitted work where the branch is open is reviewed as a snapshot: said once the keeper took
   // the start — a start refused («could not take the snapshot») has thrown above, no snapshot is promised then.
-  // The portal shows the same count on «Branches».
-  const checkout = await checkoutOf(info.mainRoot, branch);
+  // The portal shows the same count on «Branches». Versions that stayed took no snapshot of it.
+  const checkout = stays ? null : await checkoutOf(info.mainRoot, branch);
   if (checkout?.dirty) {
     console.log(
       `${checkout.path} has ${checkout.dirty} uncommitted changes — the review takes them as a snapshot of the folder.`,
@@ -436,7 +531,6 @@ async function review(
   // has no plugin. Without the word nobody is waited for: an agent asked only to show a branch explains nothing.
   if (opts.reasonsFollow) {
     // Whose word it is, when the agent's adapter knows its own shell: the window then knows when that agent stops.
-    const session = shellSession();
     const by = session ? { session, pid: sessionProcess() } : undefined;
     await keeper.pairs.awaitTelling(hash, by).then(noop, noop);
   }
@@ -444,6 +538,39 @@ async function review(
   console.log(`Review: ${url}`);
   openBrowser(url);
   return follow(daemon, info.mainRoot, hash, started, config.login);
+}
+
+/** The person sent this chat to the review of `branch` — by default the folder's: its comments are answered, its address is asked. */
+async function askedHere(branch?: string): Promise<void> {
+  const { mainRoot, currentRoot, currentBranch } = await repoInfo(process.cwd());
+  const at = branch ?? currentBranch;
+  if (at) await askedInChat(mainRoot, at, currentRoot);
+}
+
+/** `branch [name] [--carry | --whole]`: src/new-branch.ts. */
+async function branchCommand(
+  name: string | undefined,
+  { carry, whole }: { carry: boolean; whole: boolean },
+): Promise<number> {
+  if (whole) {
+    const { info, branch } = await targetBranch(name);
+    if (!(await branchTip(info.mainRoot, branch)))
+      throw new Error(await notLocalBranch(info.mainRoot, branch));
+    console.log(await compareWhole(info.mainRoot, branch));
+    // A review that is there shows the earlier comparison until it is started on the new one.
+    const has = loadPairs(info.mainRoot).some((p) => p.branch === branch);
+    return has ? await review(branch, { recreate: false, restore: false, asked: true }) : 0;
+  }
+  if (name) {
+    for (const line of await beginBranch(process.cwd(), name, { carry })) console.log(line);
+    return 0;
+  }
+  const { info, branch } = await targetBranch(undefined);
+  const main = localName(await mainRef(info.mainRoot));
+  const work = await adapterContext().earlierWork(process.cwd());
+  if (branch === main) console.log(NEW_BRANCH.onMain(main));
+  else console.log(work ? NEW_BRANCH.ask(work) : NEW_BRANCH.nothing(branch, main));
+  return 0;
 }
 
 /** One line typed in the terminal, trimmed. */
@@ -468,8 +595,9 @@ async function reviewUrl(rest: readonly string[]): Promise<number> {
     session ? { id: session, agent: "generic" } : undefined,
     branch,
   );
-  if (!link || "work" in link)
+  if (!link)
     throw new Error(`nothing to compare: ${await nothingToCompare(process.cwd(), branch)}`);
+  await askedHere(link.branch);
   console.log(link.url);
   return 0;
 }
@@ -525,17 +653,18 @@ async function status(line: boolean, arg: string | undefined): Promise<number> {
 async function pairKeeper(arg: string | undefined) {
   const { info, branch } = await targetBranch(arg);
   const hash = branchHash(branch);
-  if (!loadPairs(info.mainRoot).some((p) => p.hash === hash)) {
-    throw new Error(`no review pair for "${branch}" — run: twinfork review`);
-  }
-  return { branch, hash, keeper: keeperOf(await ensureDaemon(info.mainRoot)) };
+  const pair = loadPairs(info.mainRoot).find((p) => p.hash === hash);
+  if (!pair) throw new Error(`no review pair for "${branch}" — run: twinfork review`);
+  const up = pair.desired === "running";
+  return { branch, hash, up, keeper: keeperOf(await ensureDaemon(info.mainRoot)) };
 }
 
 async function mergeCommand(arg: string | undefined, force: boolean): Promise<number> {
-  const { branch, hash, keeper } = await pairKeeper(arg);
+  const { branch, hash, up, keeper } = await pairKeeper(arg);
   const r = await keeper.review.merge(hash, force, {});
   if (r.ok) {
     console.log(`Merged ${branch} into main: ${r.sha.slice(0, 7)}.`);
+    console.log(up ? END.merged.stops : END.merged.stopped);
     if (r.stays) {
       const { path, branch, main } = r.stays;
       console.log(FOLDER.cli(path, branch, main, shellQuote(path)));
@@ -851,6 +980,7 @@ async function replayReasons(arg: string | undefined): Promise<number> {
   // The work went on since the review took it up: a line of it is another line there.
   const shown = pair.sides.branch?.sha;
   const same = !!shown && sameCode(top, shown, head);
+  if (!same) console.log(NEWER.replay(pair.codeAt));
   const run = await keeper.replay.start(hash, same ? check.items : byWordsAlone(check.items));
   const played = await followRun(daemon, hash, run.id, check.items.length);
   return check.clean ? played : 2;

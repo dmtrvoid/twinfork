@@ -3,6 +3,7 @@
 // a 500 of one module and a red overlay, or a white window). Read at every capture; nothing of the page changes.
 import type { Broken, OverlayBy, Uncompared } from "../compare/protocol.js";
 import { isBrowserNoise, lastError } from "./failing.js";
+import { unservedFile } from "./unserved.js";
 
 /** How much of an overlay's or an error's words the snapshot keeps. */
 const WORDS_MAX = 240;
@@ -120,6 +121,7 @@ export function brokenPage(
   uncompared: Uncompared,
   doc: Document = document,
   wordsSaid: string | undefined = lastError(),
+  unserved: string | undefined = unservedFile(),
 ): Broken | undefined {
   // The overlay is an error instead of the page only when the page drew nothing of its own: a page drawn in full under a
   // recoverable error (hydration, a notice) is a page, compared as any other.
@@ -133,5 +135,5 @@ export function brokenPage(
   if (printed) return { how: "error", message: printed };
   if (drew || uncompared.frames || uncompared.canvases || uncompared.closed) return undefined;
   const message = said(words);
-  return { how: "blank", ...(message ? { message } : {}) };
+  return { how: "blank", ...(message ? { message } : {}), ...(unserved ? { unserved } : {}) };
 }

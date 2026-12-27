@@ -80,6 +80,14 @@ export interface WrittenPlace {
   nodes: number[];
 }
 
+/** The components on the page whose file is not known: they wrote no element there. */
+export interface Unplaced {
+  /** Each name once; `byLibrary` — a library's code put it there. */
+  names: Array<{ name: string; byLibrary?: true }>;
+  /** These and `FrontFacts.comps` are all there is on the page; absent — some may be named by neither. */
+  all?: true;
+}
+
 /** What the page's React tree says about one snapshot of one version. */
 export interface FrontFacts {
   /** The snapshot it describes (Snapshot.seq of the same document). */
@@ -87,6 +95,10 @@ export interface FrontFacts {
   /** dev — sources known; prod — components without sources; none — no React on the page. */
   react: "dev" | "prod" | "none";
   comps: CompFact[];
+  /** There were more components than are read. */
+  cut?: true;
+  /** Absent — an agent that did not look, or no tree to look in. */
+  unplaced?: Unplaced;
   /** Per snapshot node (same index): its nearest component, -1 — none. */
   owner: number[];
   /** Where the elements seen are written; absent — not asked, or the build names no source. */

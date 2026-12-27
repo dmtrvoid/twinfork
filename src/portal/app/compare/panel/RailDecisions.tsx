@@ -4,7 +4,7 @@
 // as small cells. A click on a stack chooses the group, as a click on its card does (`chooseGroup`): the page frames its
 // elements; a click on the stack of an unfolded tray folds it (the selected member stays selected, the stack ringed softly).
 // J / K walk the same cells (`setDecisions`), a group's members while one of them is selected.
-import { Fragment, type ReactNode, useMemo, useState } from "react";
+import { Fragment, type ReactNode, useCallback, useMemo, useState } from "react";
 import { RailCell, SIDE_RING_SOFT } from "@/components/work";
 import { cn } from "@/lib/utils";
 import { type StepMark, stepStanding } from "../../../../compare/consequences.js";
@@ -31,6 +31,7 @@ import {
   useFollowSelection,
   useTellPointed,
 } from "./decide";
+import { blocksIn } from "./edit-blocks";
 import { useItemFilter } from "./item-filter";
 import { RoundDot } from "./RoundList";
 import { type Folded, railItems, ruleBetween, tallyOf, unfoldedGroup } from "./rail";
@@ -57,7 +58,17 @@ export function RailDecisions<F extends RailRow>({
   const { groups, numbers } = usePanelRows();
   const { chosen } = useDecide();
   const view = useReviewView();
-  const round = useItemFilter() === "round";
+  const filter = useItemFilter();
+  const round = filter === "round";
+  // The rows of the blocks under the cards, as the list has them in this tab.
+  const blocks = useMemo(() => blocksIn(view, filter), [view, filter]);
+  const inTab = useCallback(
+    (uid: string) =>
+      blocks.ids.has(uid)
+        ? [...blocks.same, ...blocks.reads].some((r) => r.id === uid)
+        : !listed || listed(uid),
+    [blocks, listed],
+  );
   const selected = pickedEntry(state.selection);
   // The rail by cause, as «Decide» (src/compare/sections.ts).
   // A step decided «✓ Intended» is the
@@ -75,13 +86,19 @@ export function RailDecisions<F extends RailRow>({
         (f) => !out.has(f.uid) && !inStepTree(byUid.get(f.uid) ?? ({} as Entry), state.entries),
       ),
       stacked,
-      listed,
+      inTab,
       {
         row: (f) => rowSection(f.row),
         group: (g) => (stepOfStack(g.key) ? "behaviour" : groupSection(g, byUid)),
+        pile: (f) =>
+          !blocks.ids.has(f.uid)
+            ? undefined
+            : blocks.same.some((r) => r.id === f.uid)
+              ? "same"
+              : "read",
       },
     );
-  }, [rows, stacked, steps, listed, state.entries]);
+  }, [rows, stacked, steps, inTab, blocks, state.entries]);
   const [folded, setFolded] = useState<Folded | null>(null);
   const unfolded = unfoldedGroup(stacked, chosen, selected, folded);
   const lensKey = state.lensSubject?.kind === "group" ? state.lensSubject.key : null;

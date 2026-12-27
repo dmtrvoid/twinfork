@@ -3,9 +3,8 @@
 // changes inside an element —, the other places it shows on, what the agent's check of it gave, its buttons and its thread.
 // What the person says goes to the edit, whichever of its differences is in front.
 import { Play } from "lucide-react";
-import { type ReactNode, useState } from "react";
+import { useState } from "react";
 import { Button } from "@/components/ui/button";
-import { Kbd } from "@/components/ui/kbd";
 import { cn } from "@/lib/utils";
 import {
   alikeIn,
@@ -15,12 +14,15 @@ import {
   lineOn,
   linesOf,
 } from "../../../../compare/edit-rows.js";
-import { capOf } from "../../../../compare/keytable.js";
 import { type Entry, isElement, isLive, isOffPage } from "../../../../compare/list.js";
 import { pickedEdit, pickedEntry } from "../../../../compare/rows.js";
 import { pageName } from "../../../../data/head.js";
+import { sentIn } from "../../../../review/notes.js";
+import { contradicted, pileOf } from "../../../../review/pile-rule.js";
+import { acceptOf, owed } from "../../../../review/thread.js";
 import type { EditSubject } from "../../../../review/types.js";
 import { EDIT_WORDS } from "../../../../text/edit-words.js";
+import { SAME } from "../../../../text/pile-words.js";
 import { LADDER_WORDS } from "../../../../text/place-words.js";
 import { FILE_CARD, REFACTORING } from "../../../../text/review-words.js";
 import { UNSHOWN } from "../../../../text/unshown-words.js";
@@ -29,24 +31,28 @@ import { aroundOf, seen, type Way, wayOf } from "../edit-way";
 import { headline, WasNow } from "../headline";
 import { ItemTile } from "../ItemTile";
 import { LookText } from "../LookText";
-import { ladderOf, type Rung } from "../ladder";
+import { blockRowOf, rungOf } from "../main-act";
 import { useCompare } from "../model";
-import { placesOfEdit, searchesOf } from "../places-view";
+import { placesOfEdit } from "../places-view";
 import { AcceptMark } from "../review/AcceptMark";
 import { CardComposer } from "../review/Composer";
 import { ItemActions } from "../review/ItemActions";
+import { useMainAct, WayButton } from "../review/MainButton";
 import { AgentWord, ChangedNote } from "../review/marks";
 import { type Mark, useMarkOf, useReviewView } from "../review/state";
 import { Thread } from "../review/Thread";
-import { useUnseen } from "../review/unseen";
-import { playOne, toggleRecording, useLayer } from "../scenarios/runs";
+import { playOne, useLayer } from "../scenarios/runs";
 import { CheckNote } from "./CheckNote";
 import { DataSub } from "./DataItem";
-import { AskAgent, EditWhere, RungNote, useWalk } from "./EditWhere";
+import { EditWhere, RungNote, useWalk } from "./EditWhere";
 import { EntryDetail, LensOf } from "./ItemCard";
+import { BlockLines, readLines, sameLines } from "./PileBlocks";
 import { RouteNote } from "./RouteNote";
 import { Card, CardHead, type CardMode, Line, opens } from "./RowParts";
 import { StepsUnder } from "./StepsUnder";
+
+// The card of a branch told as reasons takes it from here (ReasonCard.tsx).
+export { RecordWay } from "../review/MainButton";
 
 /** The other differences shown before «N more». */
 const PLACES_SHOWN = 4;
@@ -109,10 +115,11 @@ export function EditCard({ row, mode }: { row: EditRow; mode: CardMode }) {
       ) : (
         !selected &&
         !row.here &&
-        !accepted && (
+        !accepted &&
+        !blockRowOf(state.review, row.uid) && (
           <>
             <NeedsAction row={row} />
-            <WayButton row={row} className="mt-1.75" />
+            <WayThere row={row} className="mt-1.75" />
           </>
         )
       )}
@@ -166,7 +173,7 @@ function EditLines({ row, mark, open }: { row: EditRow; mark: Mark; open: boolea
   const agent = mark.agent && <AgentWord state={mark.agent} fixed={mark.verdict === "fixed"} />;
   const maybe = row.evidence.filter((e) => row.maybe.has(e.uid)).length;
   const how = howSeen(row);
-  const unseen = useUnseen(row.uid);
+  const item = useReviewView()?.byId.get(row.uid);
   const lookedFor = useLookedFor(edit);
   return (
     <>
@@ -202,12 +209,8 @@ function EditLines({ row, mark, open }: { row: EditRow; mark: Mark; open: boolea
           {n.reads ? UNSHOWN.stillRead(n.reads) : n.beyond ? UNSHOWN.beyondTag(n.beyond) : null}
         </Line>
       ))}
-      {(unseen === "accepted" || unseen === "seen-since") && (
-        <Line className="font-medium text-kind-changed-ink">
-          <span data-testid="accepted-unseen">
-            {unseen === "seen-since" ? EDIT_WORDS.seenSince : EDIT_WORDS.acceptedUnseenHere}
-          </span>
-        </Line>
+      {item && acceptOf(item)?.proof && contradicted(edit) && (
+        <Line className="font-medium text-kind-changed-ink">{SAME.reopened}</Line>
       )}
       <ChangedNote mark={mark} />
     </>
@@ -275,33 +278,19 @@ function Seen({ how, looked, note }: { how: HowSeen; looked?: string; note?: str
 
 /** The chosen edit opened: what it is looked at by, its other places, the agent's check, its buttons. */
 function EditDetail({ row }: { row: EditRow }) {
-  const { state, actions } = useCompare();
+  const { state } = useCompare();
+  const { list } = useLayer();
   const at = row.evidence.find((e) => e.uid === pickedEntry(state.selection));
   const { edit } = row;
-  const index = useReviewView()?.edits;
-  const checks = edit.checks ?? [];
+  const view = useReviewView();
   const way = useWay(row);
-  const looked = useNames()(edit.looked);
-  const mark = useMarkOf(row.uid);
-  // A change nobody has seen yet: its rung of the ladder says the main button (ladder.ts).
-  const rung = ladderOf({
-    edit,
-    here: !!row.here,
-    way,
-    search: searchesOf(placesOfEdit(state.places, row.uid)),
-    pressing: useWalk(edit)?.state === "looking",
-    agent: state.agent,
-    asked: mark.verdict === "remark",
-    canRecord: !state.recording,
-  });
-  // Nothing of it was on screen and there is somewhere to look: going there is the card's main button.
-  const first = rung ? (
-    rungButton(rung, row)
-  ) : row.here || seen(row) || !way ? undefined : way.kind !== "action" ? (
-    <WayButton row={row} main />
-  ) : edit.unread?.length || state.recording ? undefined : (
-    <RecordWay />
-  );
+  const act = useMainAct(row.uid);
+  const item = view?.byId.get(row.uid);
+  const block = blockRowOf(state.review, row.uid);
+  const toShow = !block && !!item && pileOf(item)?.pile === "to-show";
+  const remark = item && owed(item).remark;
+  // A change nobody has seen yet: its rung of the ladder says what stands between it and the look (ladder.ts).
+  const rung = toShow && !row.here ? rungOf(row, state, !!remark, list ?? []) : null;
   return (
     <div data-edit-detail>
       {/* Where in the code the number breaks, and on what that stands. */}
@@ -310,10 +299,20 @@ function EditDetail({ row }: { row: EditRow }) {
           <DataSub root={at.root} />
         </Line>
       )}
-      {at && <EntryDetail entry={at} made={linesOf(at, edit, index)} />}
+      {at && <EntryDetail entry={at} made={linesOf(at, edit, view?.edits)} />}
       <Places row={row} at={at} />
-      {/* What runs nowhere has no place: its rung says where Twinfork looked. */}
-      {rung?.kind !== "nowhere" && (
+      {/* What stands in a block has nothing to go to: its lines say why it is there. */}
+      {block ? (
+        <div
+          className="mt-1.75 border-l border-border pl-2"
+          data-testid="edit-pile"
+          data-of-pile={block.pile}
+        >
+          <BlockLines
+            lines={block.pile === "same" ? sameLines(block.row) : readLines(block.row, Date.now())}
+          />
+        </div>
+      ) : (
         <EditWhere
           edit={edit}
           here={!!row.here}
@@ -326,39 +325,26 @@ function EditDetail({ row }: { row: EditRow }) {
           <span data-testid="api-warn">{REFACTORING.apiWarn}</span>
         </Line>
       )}
-      {((checks.length > 0 && !edit.notReached) || edit.drawn) && (
-        <div
-          className="mt-1.75 border-l border-border pl-2 text-meta text-muted-foreground"
-          data-testid="edit-check"
-        >
-          <p className="m-0">
-            <b className="font-medium text-foreground">{EDIT_WORDS.same}.</b>{" "}
-            {checks.length ? checks.map(EDIT_WORDS.check).join(" ") : EDIT_WORDS.drawnSame}
-            {!checks.length && looked.length > 0 && ` ${EDIT_WORDS.openedOn(looked)}`}
-          </p>
-        </div>
+      {!row.here && !block && <NeedsAction row={row} />}
+      {rung && (
+        <RungNote
+          rung={rung}
+          edit={edit}
+          asked={
+            remark && {
+              at: remark.at,
+              sent: sentIn(remark, state.review?.review.rounds ?? []) !== undefined,
+            }
+          }
+        />
       )}
-      {!row.here && <NeedsAction row={row} />}
-      {rung && <RungNote rung={rung} edit={edit} />}
       <ItemActions
         id={row.uid}
-        first={first}
         lens={at && <LensOf entry={at} alike={alikeIn(row)} />}
         more={
           <>
-            {!row.here && !first && <WayButton row={row} />}
-            {checks.map((name) => (
-              <Button
-                key={name}
-                variant="soft"
-                size="22"
-                data-testid={`replay:${name}`}
-                onClick={() => void playOne({ name }, "all", actions)}
-              >
-                <Play className="size-3" />
-                Replay
-              </Button>
-            ))}
+            {!row.here && !block && act.kind !== "go" && <WayThere row={row} />}
+            <ReplayChecks edit={edit} />
             <CodeButton edit={edit} />
           </>
         }
@@ -367,16 +353,26 @@ function EditDetail({ row }: { row: EditRow }) {
   );
 }
 
-/** The main button of a rung of the ladder; undefined — the rung has none (looking, asked, tested: «Accept» is it). */
-function rungButton(rung: Rung, row: EditRow): ReactNode {
-  if (rung.kind === "open") return <WayButton row={row} main />;
-  if (rung.kind === "nowhere")
-    return rung.ask && !rung.asked ? <AskAgent edit={row.edit} nowhere /> : undefined;
-  if (rung.kind === "ask")
-    return rung.asked ? undefined : <AskAgent edit={row.edit} missed={rung.missed} />;
-  if (rung.kind === "connect" || rung.kind === "quiet")
-    return rung.record ? <RecordWay /> : undefined;
-  return undefined;
+/** The agent's checks of the edit, to be played again. */
+export function ReplayChecks({ edit, className }: { edit: EditSubject; className?: string }) {
+  const { actions } = useCompare();
+  const buttons = (edit.checks ?? []).map((name) => (
+    <Button
+      key={name}
+      variant="soft"
+      size="22"
+      data-testid={`replay:${name}`}
+      onClick={() => void playOne({ name }, "all", actions)}
+    >
+      <Play className="size-3" />
+      Replay
+    </Button>
+  ));
+  return className && buttons.length ? (
+    <div className={cn("flex flex-wrap gap-1.25", className)}>{buttons}</div>
+  ) : (
+    buttons
+  );
 }
 
 /** Every place the edit was seen at, the one in front marked; those that may be another edit's said so. */
@@ -442,91 +438,12 @@ function NeedsAction({ row: { edit }, row }: { row: EditRow }) {
   );
 }
 
-/** No way to it is known: the person takes it in both versions, and Twinfork keeps the steps. `keyed` — R is this button's here. */
-export function RecordWay({ keyed = true }: { keyed?: boolean }) {
-  const { actions } = useCompare();
-  return (
-    <Button
-      size="22"
-      variant="pri"
-      data-testid="record-way"
-      aria-keyshortcuts={keyed ? capOf("record") : undefined}
-      onClick={() => toggleRecording(actions, false)}
-    >
-      <span aria-hidden className="size-2 rounded-full bg-danger" />
-      {EDIT_WORDS.record}
-      {keyed && (
-        <Kbd variant="quiet" aria-hidden>
-          {capOf("record")}
-        </Kbd>
-      )}
-    </Button>
-  );
-}
-
-/**
- * The way to an edit not on screen: to the place it was seen at — by the steps that led there —, else the page whose code it
- * is in, else the way the agent left on this page. None — nothing is known to open, or the page is open already and the edit
- * waits for an action on it.
- */
-function WayButton({
-  row,
-  className,
-  main,
-}: {
-  row: EditRow;
-  className?: string;
-  /** The card's main button: nothing of the edit was seen, this is where to look. */
-  main?: boolean;
-}) {
-  const { state, actions } = useCompare();
+/** The way to an edit not on screen, beside what the card says of it. */
+function WayThere({ row, className }: { row: EditRow; className?: string }) {
   const way = useWay(row);
-  if (way === null || way.kind === "action") return null;
-  const steps = way.kind === "pressed" ? way.way.steps.length : "steps" in way ? way.steps : 0;
-  const go = () => {
-    if (way.kind === "agent") void playOne({ name: way.scenario }, "all", actions);
-    // The button it ends at is the person's to press: this is the press.
-    else if (way.kind === "pressed" && way.way.kept)
-      actions.walkTo(row.uid, way.way.path, way.way.steps);
-    // Choosing the edit goes there, whichever input chooses it (controller.ts `select`).
-    else actions.select(row.uid);
-  };
-  const page = pageOf(way, state.path);
-  const button: ReactNode = (
-    <Button
-      variant={main ? "pri" : "soft"}
-      size="22"
-      className="max-w-full"
-      title={page}
-      data-testid={`open-edit:${row.uid}`}
-      data-address={page}
-      data-steps={steps || undefined}
-      onClick={go}
-    >
-      <span className="truncate">{wayWord(way, page)}</span>
-      {steps === 0 && <span aria-hidden>→</span>}
-    </Button>
+  return way === null || way.kind === "action" ? null : (
+    <WayButton uid={row.uid} way={way} className={className} />
   );
-  return className ? <div className={className}>{button}</div> : button;
-}
-
-/** The address the way opens; undefined — it starts where the screen is. */
-function pageOf(way: Exclude<Way, { kind: "action" }>, here: string): string | undefined {
-  if (way.kind === "state") return way.way.kind === "link" ? way.way.path : here;
-  return "page" in way ? way.page : undefined;
-}
-
-/** «Open “Website”», «▶ Go there · 3 steps»: an address is opened, steps are taken for the person. */
-function wayWord(way: Exclude<Way, { kind: "action" }>, page: string | undefined): string {
-  if (way.kind === "agent") return EDIT_WORDS.goAgent(way.steps);
-  if (way.kind === "pressed") {
-    const { steps, kept } = way.way;
-    const last = steps.at(-1);
-    return kept && last ? EDIT_WORDS.press(last.name) : EDIT_WORDS.go(steps.length);
-  }
-  if ("steps" in way && way.steps > 0) return EDIT_WORDS.go(way.steps);
-  if (way.kind === "back") return EDIT_WORDS.again;
-  return EDIT_WORDS.open(("name" in way && way.name) || page || "");
 }
 
 function useWay(row: EditRow): Way | null {

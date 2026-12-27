@@ -37,7 +37,7 @@ import {
   testidChange,
   textsOf,
 } from "./compared.js";
-import { blockContent } from "./content.js";
+import { blockContent, blockWords } from "./content.js";
 import { editOf, splitOff } from "./fold-edit.js";
 import { cellsOf, columnOf, fieldOf, headsOf, rowNames, wordsUnder } from "./fold-names.js";
 import { besideOf, nearest, ownGeometry } from "./geometry.js";
@@ -1269,11 +1269,15 @@ export function diffSnapshots(
 
   // An added block stands on what is inside it: every block of a fold. A block inside a
   // reworked element is one of its changes and signs as one — it gets none.
-  const items = foldRepeats(foldReworked(foldOrder(drafts), A, B, m), A, B).map((d) =>
-    d.kind === "added" && d.branch !== undefined
-      ? { ...d, content: blockContent(B.n, d.repeat?.branch ?? [d.branch]) }
-      : d,
-  );
+  const items = foldRepeats(foldReworked(foldOrder(drafts), A, B, m), A, B).map((d) => {
+    if (d.kind !== "added" && d.kind !== "removed") return d;
+    const [side, root] = d.at;
+    return {
+      ...d,
+      ...(side === "branch" ? { content: blockContent(B.n, d.repeat?.branch ?? [root]) } : {}),
+      ...(d.childCount > 1 ? { says: blockWords(treeOf(d, A, B).n, root) } : {}),
+    };
+  });
   items.sort((p, q) => p.pos - q.pos);
 
   const groups: AreaGroup[] = [];

@@ -1,10 +1,31 @@
 // The in-page agent: one self-contained script the proxy injects into both versions.
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { defineConfig } from "vite";
+import { build, defineConfig } from "vite";
 import { agentSourceNotices, thirdPartyNotices } from "./scripts/third-party-notices.ts";
 
 const root = fileURLToPath(new URL(".", import.meta.url));
+
+/** `src/agent/sheets-fence-early.ts` as one script. */
+export async function sheetsFence(): Promise<string> {
+  const out = await build({
+    configFile: false,
+    logLevel: "warn",
+    build: {
+      write: false,
+      minify: false,
+      lib: {
+        entry: fileURLToPath(new URL("./src/agent/sheets-fence-early.ts", import.meta.url)),
+        formats: ["iife"],
+        name: "TwinforkSheetsFence",
+      },
+    },
+  });
+  const [made] = [out].flat() as Array<{ output: Array<{ code?: string }> }>;
+  const code = made?.output[0]?.code;
+  if (!code) throw new Error("the fence script was not built");
+  return code;
+}
 
 export default defineConfig({
   plugins: [
@@ -21,6 +42,13 @@ export default defineConfig({
             stdio: "inherit",
           },
         );
+      },
+    },
+    {
+      // The fence of the person's Google Sheets, beside the agent: a script of its own for pages whose code runs first.
+      name: "twinfork-sheets-fence",
+      async generateBundle() {
+        this.emitFile({ type: "asset", fileName: "sheets-fence.js", source: await sheetsFence() });
       },
     },
   ],

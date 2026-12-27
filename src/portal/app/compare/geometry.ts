@@ -435,17 +435,7 @@ export function lensAxis(
 export const lensRoomTop = (view: { mode: "overlay" | "split" }): number =>
   view.mode === "split" ? GAP + LABEL : 0;
 
-/**
- * The versions whose page shows over the band, dimmed: both side by side (each over its own half); stacked — only the
- * upper crop's (`stackedLead`): both are across the canvas, the other's would draw over it.
- */
-export const overBand = (rects: Rects, axis: SplitAxis = "side"): ("base" | "branch")[] =>
-  axis === "stacked" ? [stackedLead(rects)] : ["base", "branch"];
-
-/**
- * Stacked, the version the band stands under (in the upper cell) and whose page shows above it, dimmed: base, or the
- * branch where base has no element. The other's page above would draw over it.
- */
+/** Stacked, the version of the band's upper crop: base, or the branch where base has no element. */
 export const stackedLead = (rects: Rects): "base" | "branch" =>
   rects.base || !rects.branch ? "base" : "branch";
 
@@ -479,10 +469,6 @@ export interface CropScale {
 export interface LensTarget extends CropScale {
   /** The slot the element goes into. */
   slot: Box;
-  /** The page above the element shows here too, dimmed (the band's side view): the screen y range. */
-  above?: { from: number; to: number };
-  /** The page below the band (stacked: the lower crop's version goes on under it), dimmed: the screen y range. */
-  below?: { from: number; to: number };
   /** How far the element is scrolled in its slot (it is taller than the slot), in slot pixels; clamped by `lensPlace`. */
   scroll?: number;
   /** How far the element is scrolled across its slot (wider than the slot when zoomed in), slot pixels; clamped by `lensPlace`. */
@@ -666,7 +652,7 @@ function offsets(
 /**
  * Where a version's iframe goes so its element (`r`, in the iframe's viewport) sits in the slot at the crop's scale:
  * centred where it is narrower or lower than the slot, its top-left corner (with the room) at the slot's otherwise.
- * Only the slot shows (and the page above it, or the swipe's share of it).
+ * Only the slot shows (or the swipe's share of it).
  */
 export function lensPlace(t: LensTarget, r: Rect): LensPlace {
   const k = lensScale(t, r);
@@ -685,9 +671,7 @@ export function lensPlace(t: LensTarget, r: Rect): LensPlace {
   const at = (x: number, y: number) =>
     `${round(inPage((x - left) / k, t.page?.w))}px ${round(inPage((y - top) / k, t.page?.h))}px`;
   const rect = (y0: number, y1: number) => [at(xa, y0), at(xb, y0), at(xb, y1), at(xa, y1)];
-  const part = (y?: { from: number; to: number }) => (y && y.to > y.from ? rect(y.from, y.to) : []);
-  // The slot last: its four points are the crop's box.
-  const clip = `polygon(${[...part(t.above), ...part(t.below), ...rect(t.slot.y, t.slot.y + t.slot.h)].join(", ")})`;
+  const clip = `polygon(${rect(t.slot.y, t.slot.y + t.slot.h).join(", ")})`;
   return { left: round(left), top: round(top), k, clip };
 }
 

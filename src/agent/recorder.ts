@@ -6,6 +6,7 @@
 // What the engine cannot carry over (drag, the app's own context menu) is said as «unrepeated» instead of vanishing.
 import type { Anchor, AnchorFit, Point } from "../compare/anchor.js";
 import type { AgentConfig, AgentMessage } from "../compare/protocol.js";
+import { isLoginPage } from "../compare/sign-in.js";
 import {
   EDIT_KEYS,
   type EnterDid,
@@ -33,7 +34,6 @@ import {
   pickedOf,
   submitsOnEnter,
 } from "./dom.js";
-import { isLoginPage } from "./login.js";
 import { tagOf } from "./own-dom.js";
 import type { Page } from "./page.js";
 import {

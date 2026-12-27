@@ -23,6 +23,7 @@ export const ResultSchema: z.ZodType<ReplayResult> = z.object({
       detail: z.string().optional(),
       ms: z.number().min(0),
       cancelled: z.literal(true).optional(),
+      unchecked: z.string().optional(),
       reached: z.object({ at: z.number().int().min(0), detail: z.string() }).optional(),
       byCode: ByCodeSchema.optional(),
       looks: z
@@ -32,12 +33,13 @@ export const ResultSchema: z.ZodType<ReplayResult> = z.object({
             found: z.boolean(),
             hidden: z.literal(true).optional(),
             byCode: ByCodeSchema.optional(),
+            apart: z.string().optional(),
           }),
         )
         .optional(),
     }),
   ),
-  entries: z.object({ total: z.number().int().min(0), added: z.number().int().min(0) }),
+  entries: z.object({ total: z.number().int().min(0), added: z.number().int().min(0) }).optional(),
 });
 
 interface Replay {
@@ -97,13 +99,16 @@ export class ReplayHub {
     return viewOf(run);
   }
 
-  /** The newest run of the pair that no screen has taken yet (a screen opened late asks). */
-  pending(hash: string): { id: string } | null {
+  /**
+   * The newest run of the pair that no screen has taken yet (a screen opened late asks); `ways` — it brought what to play, the ways
+   * of an agent's telling: those can be tried without the compare screen (way-check.ts).
+   */
+  pending(hash: string): { id: string; ways?: true } | null {
     this.forget();
     const waiting = [...this.runs.values()]
       .filter((r) => r.hash === hash && r.state === "waiting-screen" && this.stillWanted(r))
       .sort((a, b) => b.startedAt - a.startedAt)[0];
-    return waiting ? { id: waiting.id } : null;
+    return waiting ? { id: waiting.id, ...(waiting.items ? { ways: true } : {}) } : null;
   }
 
   /** The run, or undefined when it is not this pair's or has expired. */

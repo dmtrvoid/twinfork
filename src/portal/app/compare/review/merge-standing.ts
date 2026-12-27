@@ -8,11 +8,18 @@ import type { MergeBlock } from "./merge-block";
 
 /**
  * `over` — the branch's code is not what the review looked at, or the branch is merged away (review/list-ready.ts): neither
- * ready nor anything to force; `conflict`, `uncommitted` — the merge cannot pass (merge-block.ts); `undecided` — something
+ * ready nor anything to force; `conflict`, `uncommitted`, `earlier` — the merge cannot pass (merge-block.ts); `undecided` — something
  * is left to decide; `paused` — neither version answers; `comparing` — the page in front is not compared yet;
- * `not-compared`, `untold`, `unviewed` — the keeper's holds once everything is accepted.
+ * `not-compared`, `untold`, `unread` — the keeper's holds once everything is accepted.
  */
-export type MergeStanding = "ready" | "over" | "conflict" | "uncommitted" | "undecided" | Held;
+export type MergeStanding =
+  | "ready"
+  | "over"
+  | "conflict"
+  | "uncommitted"
+  | "earlier"
+  | "undecided"
+  | Held;
 
 export interface StandingKnowledge {
   /** The keeper's; null — the review has not come yet. */
@@ -40,7 +47,7 @@ export function mergeStandingOf(k: StandingKnowledge): MergeStanding {
   if (k.comparing) return "comparing";
   if (k.readiness.holds.includes("not-compared")) return "not-compared";
   if (k.readiness.holds.includes("untold")) return "untold";
-  if (k.readiness.holds.includes("unviewed")) return "unviewed";
+  if (k.readiness.holds.includes("unread")) return "unread";
   // Not ready and held by nothing: the keeper knows the branch is merged away before the pair's own event says it.
   return k.readiness.ready ? "ready" : "over";
 }

@@ -7,14 +7,13 @@ import { cn } from "@/lib/utils";
 import { groupTitle } from "../../../../compare/groups.js";
 import { capOf } from "../../../../compare/keytable.js";
 import type { Entry } from "../../../../compare/list.js";
-import { EDIT_WORDS } from "../../../../text/edit-words.js";
 import { GROUP, JUST } from "../../../../text/group-words.js";
+import { SAME } from "../../../../text/pile-words.js";
 import { decides } from "../fresh-press";
 import { headline } from "../headline";
 import { useCompare } from "../model";
 import { useSay } from "../review/ItemActions";
-import { lineOf } from "../review/refusal";
-import { useUnseen } from "../review/unseen";
+import { attempt, lineOf } from "../review/refusal";
 import { EditTitle } from "./EditCard";
 import { type Taken, takeBack } from "./just-accepted";
 import { useReasonsOn } from "./reason-mode";
@@ -57,13 +56,21 @@ function TakenLine({
   const { actions } = useCompare();
   // A refused U is said here, not in the item's card.
   const { say, busy, error, can } = useSay(lineOf("taken", row.key));
-  const unseen = useUnseen(row.kind === "edit" ? row.edit.uid : "") !== null;
   if (!can) return null;
   const group = row.kind === "group";
-  const subject = group ? null : row.kind === "edit" ? row.edit : row.entry;
-  const name = row.kind === "group" ? groupTitle(row.group, entries) : (subject?.label ?? "");
-  const uid = subject?.uid ?? "";
   const n = row.ids.length;
+  const block = row.kind === "same";
+  const subject = row.kind === "edit" ? row.edit : row.kind === "item" ? row.entry : null;
+  const name = group
+    ? groupTitle(row.group, entries)
+    : block
+      ? SAME.title(n)
+      : (subject?.label ?? "");
+  const uid = block ? "same" : (subject?.uid ?? "");
+  const undo = () =>
+    block
+      ? void attempt(lineOf("taken", row.key), () => takeBack(row, actions))
+      : void takeBack(row, { ...actions, say });
   return (
     <div
       data-testid={group ? `group-accepted:${row.group.key}` : `item-accepted:${uid}`}
@@ -82,24 +89,24 @@ function TakenLine({
       <span className="min-w-0 flex-1 truncate text-ui text-foreground" title={name}>
         {row.kind === "edit" ? (
           <EditTitle edit={row.edit} />
-        ) : group ? (
-          name
-        ) : (
+        ) : row.kind === "item" ? (
           headline(row.entry).main
+        ) : (
+          name
         )}
-        <span className={unseen ? "text-kind-changed-ink" : "text-muted-foreground"}>
+        <span className="text-muted-foreground">
           {" "}
-          · {group ? GROUP.justAccepted(n) : unseen ? EDIT_WORDS.acceptedNotSeen : JUST.accepted}
+          · {group ? GROUP.justAccepted(n) : JUST.accepted}
         </span>
       </span>
       <Button
         variant={top ? "soft" : "ghost"}
         size="22"
         disabled={busy}
-        {...decides(group ? `group-undo:${row.group.key}:${n}` : `item-undo:${uid}`)}
+        {...decides(group ? `group-undo:${row.group.key}:${n}` : `item-undo:${uid}:${n}`)}
         title={group ? GROUP.undoName(n, name) : JUST.undoName(name)}
         aria-keyshortcuts={top && keyed ? capOf("undo-accept") : undefined}
-        onClick={() => void takeBack(row, { say, select: actions.select })}
+        onClick={undo}
       >
         {GROUP.undoShort}
         {top && keyed && (

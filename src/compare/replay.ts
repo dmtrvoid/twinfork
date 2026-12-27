@@ -6,13 +6,21 @@
 
 import type { ScenarioSource } from "../scenarios/format.js";
 import type { ResultLine } from "../scenarios/replay-types.js";
+import { readableAddress } from "../text/address.js";
 import { ELEMENT_HIDDEN, NO_OPTION, ONE_VERSION } from "../text/one-version-words.js";
-import { ASKED_AGAIN_MS, LANDING_MS, QUEUE_SETTLE_MS, STEP_TIMEOUT_MS } from "../text/rules.js";
+import {
+  APART_WAIT_MS,
+  ASKED_AGAIN_MS,
+  LANDING_MS,
+  QUEUE_SETTLE_MS,
+  STEP_TIMEOUT_MS,
+} from "../text/rules.js";
 import { SIDES, type Side } from "../types.js";
 import type { Anchor } from "./anchor.js";
 import type { CodeOf } from "./change-numbers.js";
 import { type Command, performIn } from "./engine.js";
 import type { ByCode, Place } from "./look-entry.js";
+import { OnePage } from "./one-page.js";
 import type { AgentMessage, Sight } from "./protocol.js";
 import { type RunGoal, Runner, type RunnerHost, type RunOutcome } from "./runner.js";
 import {
@@ -154,6 +162,8 @@ export interface ReplayHost extends RunnerHost {
    * (a version is missing or its snapshot is not of where the steps led).
    */
   differs(): boolean | null;
+  /** The version whose page the other one has not at all; null — both have it, or it is not known. */
+  lone(): Side | null;
   /** Whether the element is drawn on screen now, in either version. */
   drawn(look: Place): boolean;
   /**
@@ -193,9 +203,18 @@ interface Queue {
     from: number;
     until: number;
     looked: NonNullable<ResultLine["looks"]>;
+    /** All were looked at: until then they are to be looked at anew, should base leave the page. */
+    held?: number;
   } | null;
   /** The way of a change is walked: its place is looked for until `until`, and then the verdict is told (`PlayItem.place`). */
-  placing: { until: number; line: ResultLine } | null;
+  placing: {
+    until: number;
+    line: ResultLine;
+    /** Its place was seen, and the verdict told: until then it is taken back, should base leave the page. */
+    held?: number;
+  } | null;
+  /** The steps are done with base on another page (`OnePage`): waited for until then; `whole` — it has no such page at all. */
+  strayed: number | "whole" | null;
 }
 
 /**
@@ -240,6 +259,10 @@ const NO_PLACE = "every step done, but the place it names was not found on the p
 const UNSEEN_PLACE =
   "every step done, but the place it names is not seen: the page covers it or keeps it closed";
 
+/** Where each version stands, when it is not one page. */
+const PARTED = (at: Record<Side, string>): string =>
+  `the versions are on different pages: base is on ${readableAddress(at.base)}, the branch on ${readableAddress(at.branch)}`;
+
 /** The steps done, what the look at the change's place says of it. */
 function seenAs(line: ResultLine, sight: Sight, byCode: ByCode | undefined): ResultLine {
   if (sight === "seen") return byCode ? { ...line, byCode } : line;
@@ -277,6 +300,9 @@ export class Replay {
   /** When the way to the entry began: what is asked from then on is the way's. */
   private began = 0;
   private queue: Queue | null = null;
+  private readonly page = new OnePage();
+  /** Where a version has gone by itself since its last snapshot; null — its document is leaving, for where is not known. */
+  private gone: Partial<Record<Side, string | null>> = {};
   private queues = 0;
   private verdicts: Record<string, ResultLine> = {};
   private summary: RunSummary | null = null;
@@ -358,6 +384,9 @@ export class Replay {
     return this.landing?.uid ?? (this.runner.goal?.kind === "entry" ? this.runner.goal.uid : null);
   }
 
+  /** How many times what runs was ended, or something else begun: a play still being prepared goes by it (fresh-play.ts). */
+  stops = 0;
+
   // ---------- starting ----------
 
   /** Walk to an entry along its route, by address where the state lives there. */
@@ -393,6 +422,7 @@ export class Replay {
       settleUntil: null,
       looking: null,
       placing: null,
+      strayed: null,
     };
     return [...lifted, ...this.playCurrent(), ...this.update()];
   }
@@ -402,6 +432,7 @@ export class Replay {
     const item = q?.items[q.index];
     if (!q || !item) return [];
     q.t0 = this.host.now();
+    q.strayed = null;
     this.last = { item, login: false };
     this.shown = null;
     this.answering = item.steps.some((s) => s.type === "answer");
@@ -450,6 +481,7 @@ export class Replay {
    * records the scenario as stopped by hand and ends with its summary.
    */
   stop(): Command[] {
+    this.stops++;
     const goal = this.runner.goal;
     this.runner.cancel();
     this.landing = null;
@@ -458,7 +490,9 @@ export class Replay {
     const q = this.queue;
     const item = q?.items[q.index];
     // Its place still being looked for is on the way too: nobody has seen it.
-    if (q && item && (goal?.kind === "scenario" || q.placing)) {
+    // Seen and told already, it stands.
+    const looked = !!q?.placing && q.placing.held === undefined;
+    if (q && item && (goal?.kind === "scenario" || looked)) {
       this.verdict(item, {
         name: item.name,
         ok: false,
@@ -490,6 +524,9 @@ export class Replay {
   // ---------- going ----------
 
   onAgent(side: Side, m: AgentMessage): Command[] {
+    if (m.type === "nav" && m.act === undefined) this.gone[side] = m.path;
+    else if (m.type === "leaving") this.gone[side] = null;
+    else if (m.type === "snapshot" || m.type === "hello") delete this.gone[side];
     return this.runner.active ? this.runner.onAgent(side, m, this.host.now()) : [];
   }
 
@@ -500,6 +537,7 @@ export class Replay {
 
   /** After every message and tick: progress, outcomes, landing, the next scenario, the end. */
   update(): Command[] {
+    this.where();
     const o = this.runner.take();
     // An agent's scenario's end is looked at before the view: the queue may go on to the next one.
     const out: Command[] = [...(o ? this.outcome(o) : []), ...this.look(), ...this.placed()];
@@ -526,6 +564,45 @@ export class Replay {
     const landed = this.land();
     this.settle();
     return [...out, ...landed];
+  }
+
+  /** Where the versions stand, step after step. */
+  private where() {
+    const { opening } = this.runner;
+    if (opening !== null) return this.page.opens(opening);
+    const led = this.runner.went("base");
+    if (led !== null) this.page.leads(led);
+    const [base, branch] = [this.stands("base"), this.stands("branch")];
+    if (base !== null && branch !== null) this.page.look({ base, branch });
+  }
+
+  /** The version's address; null — its next document is on its way. */
+  private stands(side: Side): string | null {
+    const gone = this.gone[side];
+    return gone === undefined ? (this.host.snap(side)?.path ?? null) : gone;
+  }
+
+  /**
+   * Whether base has wandered off the page the way led to: null — it is there, or that page is one version's whole; "wait" — it
+   * may come yet, the session sends it over (`Apart`); else where each stands, for good.
+   */
+  private strayed(q: Queue): Record<Side, string> | "wait" | null {
+    const now = this.host.now();
+    if (!this.page.strayed || q.strayed === "whole") {
+      // They met only now: the place has its time from here.
+      if (typeof q.strayed === "number") {
+        for (const x of [q.looking, q.placing]) if (x) x.until = now + LANDING_MS;
+        q.strayed = null;
+      }
+      return null;
+    }
+    this.seeing = null;
+    this.coding = null;
+    q.strayed ??= now + APART_WAIT_MS + LANDING_MS;
+    if (now < q.strayed && !this.page.forGood) return "wait";
+    if (!this.host.lone()) return this.page.strayed;
+    q.strayed = "whole";
+    return null;
   }
 
   private outcome(o: RunOutcome): Command[] {
@@ -580,11 +657,11 @@ export class Replay {
   }
 
   /** The next scenario of the queue, or — all played — the settle time before it is counted. */
-  private advance(q: Queue): Command[] {
+  private advance(q: Queue, settle = QUEUE_SETTLE_MS): Command[] {
     q.index += 1;
     this.shown = null;
     if (q.index < q.items.length) return this.playCurrent();
-    q.settleUntil = this.host.now() + QUEUE_SETTLE_MS;
+    q.settleUntil = this.host.now() + settle;
     return [];
   }
 
@@ -600,6 +677,18 @@ export class Replay {
     if (!q || !l || !item) return [];
     const now = this.host.now();
     if (now < l.from) return [];
+    const apart = item.looks ? this.strayed(q) : null;
+    if (apart) delete l.held;
+    if (apart === "wait") {
+      l.looked = [];
+      return [];
+    }
+    if (apart)
+      l.looked = (item.looks ?? []).map((x) => ({
+        name: x.name,
+        found: false,
+        apart: PARTED(apart),
+      }));
     // One after another: the page is scrolled to each.
     for (let x = item.looks?.[l.looked.length]; x; x = item.looks?.[l.looked.length]) {
       const { cmds, sight, byCode } = this.find(x.look, x.code, l.until);
@@ -613,6 +702,10 @@ export class Replay {
     }
     const differs = this.host.held() ? null : this.host.differs();
     if (differs === null && now < l.until) return [];
+    if (item.looks && !apart) {
+      l.held ??= this.holdUntil();
+      if (this.holds(l.held)) return [];
+    }
     q.looking = null;
     const line = item.looks && q.results.pop();
     if (line) this.verdict(item, { ...line, looks: l.looked });
@@ -676,11 +769,53 @@ export class Replay {
     const item = q?.items[q.index];
     const p = q?.placing;
     if (!q || !item?.place || !p) return [];
-    const { cmds, sight, byCode } = this.find(item.place, item.code, p.until);
-    if (!sight) return cmds;
+    const apart = this.strayed(q);
+    if (apart && p.held !== undefined) {
+      delete p.held;
+      this.untold(item);
+    }
+    if (apart === "wait") return [];
+    if (p.held !== undefined) {
+      if (this.holds(p.held)) return [];
+      q.placing = null;
+      return this.advance(q, 0);
+    }
+    let line: ResultLine;
+    if (apart) line = { ...p.line, ok: false, detail: `every step done, but ${PARTED(apart)}` };
+    else {
+      const { cmds, sight, byCode } = this.find(item.place, item.code, p.until);
+      if (!sight) return cmds;
+      line = seenAs(p.line, sight, byCode);
+    }
+    this.verdict(item, line);
+    if (line.ok) {
+      p.held = this.holdUntil();
+      return [];
+    }
     q.placing = null;
-    this.verdict(item, seenAs(p.line, sight, byCode));
     return this.advance(q);
+  }
+
+  /** What was seen is held this long, base may leave the page yet: longer once it has, and was brought back. */
+  private holdUntil(): number {
+    return this.host.now() + (this.page.wandered ? APART_WAIT_MS : QUEUE_SETTLE_MS);
+  }
+
+  /** It is held still: its time is not out, or a version's next document is on its way. */
+  private holds(until: number): boolean {
+    const now = this.host.now();
+    const coming = SIDES.some((s) => this.stands(s) === null);
+    return now < until || (coming && now < until + LANDING_MS);
+  }
+
+  /** The verdict just told does not stand: the way is still being judged. */
+  private untold(item: PlayItem) {
+    if (!item.trial) {
+      const { [item.name]: _, ...rest } = this.verdicts;
+      this.verdicts = rest;
+    }
+    this.shown = null;
+    this.queue?.results.pop();
   }
 
   private verdict(item: PlayItem, line: ResultLine) {

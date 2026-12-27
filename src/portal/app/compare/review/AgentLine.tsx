@@ -6,10 +6,9 @@ import { cn } from "@/lib/utils";
 import { sentAndOwed, sentNow } from "../../../../review/thread.js";
 import { clock } from "../../../../text/clock.js";
 import { AGENT_WORK } from "../../../../text/review-words.js";
-import { AGENT_NAME } from "../../../../text/shell-words.js";
 import type { AgentTurn } from "../../../../types.js";
-import { useBranchOnce } from "../../branches/store";
 import { useNow } from "../../pairs/status-parts";
+import { useAgentName } from "../BehindLine";
 import { useCompare } from "../model";
 
 /** `inline` — in a head of one line: the note is on hover. */
@@ -26,11 +25,7 @@ export function AgentLine({ inline, className }: { inline?: boolean; className?:
 function Line({ turn, inline }: { turn: AgentTurn; inline?: boolean }) {
   const { state } = useCompare();
   const review = state.review?.review;
-  const agents = useBranchOnce(state.view?.branch ?? "")?.agents ?? [];
-  // Two agents of different kinds on the branch: which of them works is not known.
-  const kinds = [...new Set(agents.map((a) => a.agent))];
-  const kind = kinds.length === 1 ? kinds[0] : undefined;
-  const agent = kind ? (AGENT_NAME[kind] ?? kind) : AGENT_WORK.someone;
+  const agent = useAgentName();
   const chat = turn.asked === "chat";
   const words = chat
     ? AGENT_WORK.chat(agent)

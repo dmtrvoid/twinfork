@@ -109,13 +109,6 @@ export async function resolveSha(root: string, ref: string): Promise<string> {
 /** The best common ancestor of two commits. */
 export const mergeBase = (root: string, a: string, b: string) => git(root, ["merge-base", a, b]);
 
-/**
- * Rule 4: a branch's base is its merge-base with main, not main's current tip. `main` — the ref `mainRef` found, when the
- * caller has it already.
- */
-export const baseOf = async (root: string, tip: string, main?: string): Promise<string> =>
-  mergeBase(root, main ?? (await mainRef(root)), tip);
-
 /** A file's text at a commit (`rev`), trimmed like any `git` output; null — no such file or commit. */
 export const fileAt = (root: string, rev: string, path: string): Promise<string | null> =>
   git(root, ["show", `${rev}:${path}`]).catch(() => null);
@@ -234,18 +227,20 @@ export async function codeSize(root: string, from: string, to: string): Promise<
 
 /**
  * The newest `limit` commits of `range` with their subjects, authors and times, and the set of all its commits that change
- * the project's code (outside `.twinfork/`). Both reads at once.
+ * the project's code (outside `.twinfork/`). All reads at once.
  */
 async function codeLog(
   root: string,
   range: string[],
   limit: number,
 ): Promise<{ code: Set<string>; commits: BranchCommit[] }> {
-  const [coded, listed] = await Promise.all([
+  const [coded, merged, listed] = await Promise.all([
     git(root, ["rev-list", ...range, ...CODE]),
+    // By paths git leaves out the whole side of a merge that did not change the tree: its commits are of code all the same.
+    git(root, ["rev-list", "--full-history", "--no-merges", ...range, ...CODE]),
     git(root, ["log", `-${limit}`, "--format=%H%x1f%s%x1f%an%x1f%ct", ...range, "--"]),
   ]);
-  const code = new Set(coded.split("\n").filter(Boolean));
+  const code = new Set(`${coded}\n${merged}`.split("\n").filter(Boolean));
   const commits = listed
     .split("\n")
     .filter(Boolean)
@@ -254,6 +249,12 @@ async function codeLog(
       return { sha, subject, author, at: Number(at) * 1000, code: code.has(sha) };
     });
   return { code, commits };
+}
+
+/** When the commit was made (ms); undefined — git cannot say. */
+export async function committedAt(root: string, sha: string): Promise<number | undefined> {
+  const at = Number(await git(root, ["log", "-1", "--format=%ct", sha]).catch(() => ""));
+  return at ? at * 1000 : undefined;
 }
 
 /** The newest `limit` commits of `tip` that `not` has none of (`main..tip`), newest first. */

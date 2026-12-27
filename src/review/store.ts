@@ -23,7 +23,8 @@ import { isLeft } from "./counting.js";
 import { joinInto, lift, mergeReviews } from "./join.js";
 import { notesFromBranch } from "./notes.js";
 import { agentsPart } from "./persons-word.js";
-import { sayTo } from "./say.js";
+import { markedRead, sameAccepted } from "./pile-say.js";
+import { mustBeShown, type SayStamp, sayTo } from "./say.js";
 import { carried, settled } from "./settle.js";
 import { resultsHold, signatureOf, valuesOf } from "./signature.js";
 import { startedOver, startedOverNow } from "./start-over.js";
@@ -408,15 +409,14 @@ export class ReviewStore {
 
   /** `told` — what the branch is told as now: a comment on a change of it is read by it; null — it is not told. */
   say(itemId: string, input: SayInput, told: Told | null = null): Message {
-    const round = this.round();
-    const stamp = {
-      id: `p-${round}-${randomBytes(4).toString("hex")}`,
-      at: this.now().toISOString(),
-    };
-    const said = sayTo(this.review, itemId, input, stamp, round, told);
+    const said = sayTo(this.review, itemId, input, this.stamp(), this.round(), told);
     this.review = said.review;
     this.personSaid();
     return said.message;
+  }
+
+  private stamp(): SayStamp {
+    return { id: `p-${this.round()}-${randomBytes(4).toString("hex")}`, at: this.clock() };
   }
 
   /**
@@ -446,10 +446,28 @@ export class ReviewStore {
 
   /**
    * The person accepted changes of the branch, or parts of them, by their keys, or took that back: the comments on them go with
-   * it (`acceptChanges`). `told` — what the branch is told as now; `unseen` — accepted without seeing.
+   * it (`acceptChanges`). `told` — what the branch is told as now. One of a block of the panel is refused (`mustBeShown`).
    */
-  acceptChanges(keys: readonly string[], on: boolean, told: Told | null, unseen = false): void {
-    const next = acceptChanges(this.review, keys, on, this.clock(), told, unseen);
+  acceptChanges(keys: readonly string[], on: boolean, told: Told | null): void {
+    if (on) mustBeShown(this.review, told, keys);
+    this.take(acceptChanges(this.review, keys, on, this.clock(), told));
+  }
+
+  /**
+   * The person's one accept of «Nothing differs» (`on`), or that taken back, by the rows the screen drew: uids of edits, or keys of
+   * changes of the telling (`told`; null — the branch is not told).
+   */
+  acceptSame(ids: readonly string[], on: boolean, told: Told | null): void {
+    this.take(sameAccepted(this.review, ids, on, this.stamp(), this.round(), told));
+  }
+
+  /** The person read these of what cannot be shown (`on`), or marked them not read; `ids`, `told` — as `acceptSame`. */
+  markRead(ids: readonly string[], on: boolean, told: Told | null): void {
+    this.take(markedRead(this.review, ids, on, this.clock(), told));
+  }
+
+  /** The review after a word of the person's; the same review — nothing was said. */
+  private take(next: ReviewFile): void {
     if (next === this.review) return;
     this.review = next;
     this.personSaid();

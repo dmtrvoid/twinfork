@@ -1,5 +1,5 @@
 // The universal adapter's text for the agent: the init writes it to .twinfork/agents-block.md for any
-// agent, the Claude Code plugin gives it to every session (SessionStart), so nobody pastes it there.
+// agent, the Claude Code plugin gives it to a session whose person asked for a review, so nobody pastes it there.
 import { fileURLToPath } from "node:url";
 import { REPLY_COMMAND } from "../text/reply-command.js";
 
@@ -46,12 +46,17 @@ const REASONS_ITEM = `- Tell the branch as reasons in \`.twinfork/reasons.json\`
   "code": [{ "file": "src/a.ts", "lines": "12-30", "role": "main" }], "scenario": { "start": "/", "steps": [...], "look": {...} } }] }\`;
   a reason with parts: \`"parts": [{ "name": "…", "what": "…", "code": [...], "look": {...} }, { "name": "…", "code": [...],
   "scenario": { "start": "/", "steps": [...], "look": {...} } }]\` — its own \`code\` then only what no part owns.
+  A reason is either seen or read, never both. What no scenario can show (“Cannot be shown” below says when that is) is a
+  reason of its own — not a part of a reason with steps, nor lines among its \`code\` — with \`cannot\` in place of \`scenario\`:
+  \`"cannot": { "why": "outside-answer", "before": "a failed charge was dropped", "after": "it is tried again, three times at most",
+  "test": "payment.test.ts › failed charge" }\`.
+  A refactoring is a reason of its own too, with neither steps nor \`cannot\`: its tests speak for it.
   Twinfork checks that every piece of the diff is in a reason and plays each scenario in both versions; past the step whose
   element base lacks, it goes on in the branch alone. Before you commit it, run \`npx --no-install twinfork replay --reasons\`
   with the review open: it names the changed lines no reason has and plays each reason's steps in the review exactly as the
   person's button will — fix every step it stops on (your own browser may find a button by a part of its name; the review
   does not) — and looks where the steps end for each \`look\`, the reason's and its parts': fix every one it does not find, the
-  person cannot open that part.
+  person cannot open that part. It also names the reasons with no steps: give them steps; only a refactoring stays so.
 `;
 
 /** Who plays the agent's scenarios: the review by itself on opening — not on a branch told as reasons (useAgentAutoplay.ts). */
@@ -67,15 +72,31 @@ const PLAYED_WITH_REASONS = `when the review opens
  */
 export const agentsBlock = ({ reasons }: { reasons: boolean }): string => `## Review in Twinfork
 
-This branch is reviewed in Twinfork: base and branch are compared element by element in a browser.
-To keep the list of changes accurate:
+Twinfork compares a branch with main as two running apps, element by element, in a browser.
+
+**Only in a chat where the person asked for it.** They said so in this very chat, or answered yes to the question below: then
+the rules under it hold for the branch they asked about. In any other chat do nothing of them: start no review, write
+nothing into \`.twinfork/\`, change no way of working for it. A review asked for in another chat is not this chat's. If the person
+stopped a review, do not start it again until they ask.
+When a change you made can be seen on a screen of the app and nobody spoke of Twinfork, you may ask once in a chat: “Show before
+and after in Twinfork?” No, or no answer — do not ask again. When the review they asked for is over (merged, stopped) and you
+made such a change since, you may ask once more: “Open a review in Twinfork again?” A change of the server, of sign-in, of
+tests, a refactoring, a question — do not ask at all. With the Claude Code plugin do not ask by yourself: the plugin tells you when.
+
+Once they asked, to keep the list of changes accurate:
 
 - Work on a branch, never on the main branch: Twinfork compares a branch with main, and work on main is shown nowhere.
   If this folder is on the main branch, create a branch before the first edit: \`git switch -c <short-name-of-the-work>\`.
+- When the person asks for something new and the branch already has work this chat did not do, ask them once, before the
+  first edit, where to do it: \`npx --no-install twinfork branch\` says what the branch has and how to ask. On a branch of its
+  own (\`npx --no-install twinfork branch <short-name-of-the-work>\`, never \`git switch -c\` here) the review shows the new
+  work alone, next to what the person sees now; in the same branch it joins the earlier work in one list.
 - When the code of a change is done, start its review before you write the files below:
   \`npx --no-install twinfork review${reasons ? " --reasons-follow" : ""}\`${reasons ? " (the flag says that your reasons come next: the review waits for them)" : ""}.
   It starts both versions and, once they are up, prints the review's address: show it to the person then (in the Claude
   desktop app open it in the Browser pane with preview_start). The page shows what is still being prepared and how to open the review.
+  Run it when the code is done, not after each edit: it brings the review to your code once a turn. What you change after that
+  waits for the person: a line over the pages offers it, and they move to it with “Show latest”.
 - The review shows pages behind a sign-in only when \`login:\` in \`.twinfork/config.yml\` names a user. If it is \`null\` and the
   pages you changed need a sign-in, both versions stop at the sign-in page and your change is not shown: once the review is
   up, do «When the app is behind a sign-in» of the plugin's \`/twinfork-open\` (the file \`adapters/claude-code/commands/twinfork-open.md\`
@@ -116,16 +137,35 @@ ${reasons ? REASONS_ITEM : ""}- For every visible change that takes steps to rea
   new option) is where the scenario reaches the change: base stops there, and that is the change, not a failure.
   Do not record the login — the test user from the config does it; do not write passwords into scenarios.
 - Every change of behaviour the person cannot see on the page the review opens on — a rule on the server, a rounding, a
-  limit no row of the seed reaches, a state behind steps — needs a case that shows it, or the person cannot accept it as
-  seen: a scenario that reaches it. Its steps go there; a \`data\` step puts the rows it takes into the database of each version —
+  limit no row of the seed reaches, a state behind steps — needs a case that shows it, or the person cannot accept
+  it: a scenario that reaches it. Its steps go there; a \`data\` step puts the rows it takes into the database of each version —
   \`{ "type": "data", "table": "expenses", "rows": [{ "id": "case-1", "amount_cents": 380, "status": "approved" }] }\`
   (columns by their names in the database; one left out takes its default; only Twinfork's own copies of the database get
   them) —, an \`answer\` step gives the server's answer it needs, and it ends on the page where the two versions differ.
+  A case the app's own form does not let through — what another client sends, a value the form refuses, an endpoint no page
+  calls — takes a \`request\` step: \`{ "type": "request", "method": "POST", "path": "/api/expenses", "body": { "amount_cents": -5 } }\`
+  goes to the server of each version past the page, and Twinfork shows how the two answers differ. \`"method"\` is GET when
+  absent; \`"body"\` is sent as JSON, a string as it is; it goes with the test user's cookie session and only to the app itself
+  (the path starts with \`/\`). Use it only when no click or input makes the server do the same; if a page shows its result,
+  add a \`goto\` to that page after it.
   A scenario whose steps never run the changed code proves nothing: Twinfork says so and asks for another.
+- “Cannot be shown” is the last answer, never the short way: write the scenario first — the steps to the change, a \`data\` step
+  for the rows, an \`answer\` step for what the server says, a \`request\` step past the form — and say it only when one of these
+  stands in the way: \`clock\` (it depends on today's date or the time, and no date in a row brings it about), \`outside-answer\` (the
+  server needs a real answer of an outside service), \`not-a-person\` (a schedule or a command runs it, and no request starts it),
+  \`two-people\` (it takes two people at the same moment), \`goes-out\` (its result leaves the app: an email, a call to a
+  service), \`log\` (its only result is a line in a log), \`device\` (it needs another device or browser), \`production\` (it runs
+  only in production), \`load\` (it shows only under load).
+  There is no “other”: rows that are missing, a state that is long to reach, a refactoring are none of these.
+  With it say \`before\` — what the app did — and \`after\` — what it does now, both in the app's words, and name a \`test\` that
+  fails on the base version and passes on the branch (write it if there is none): Twinfork runs the tests on both and tells the
+  person whether yours holds. “Safe”, “small”, “only a refactoring” prove nothing. Each such change stands before the person in
+  a list of its own, with your words: they read it, and send it back when a scenario could have shown it.
 - A refactoring — code changed, nothing changes for anybody — is proved by tests, not by words: a test that reaches the
   changed code (imports its file) and gives the same results on the base version as on the branch. Twinfork runs the tests of
   both versions on both codes, test by test; a new test that fails on base pins a change of behaviour, and that one needs a
-  scenario. A line under \`## Refactoring\` in \`.twinfork/intent.md\` — the file and line, then why
+  scenario. Keep the two apart: a change of behaviour is not told inside a refactoring. A line under
+  \`## Refactoring\` in \`.twinfork/intent.md\` — the file and line, then why
   (\`\` - \`apps/api/src/money.ts:38\` — one rounding helper instead of three \`\`) — tells the person why; it proves nothing, and a
   difference Twinfork finds says it did not hold.
 - Review comments arrive as \`.twinfork/feedback.md\` in this branch. Work through it item by
@@ -133,6 +173,14 @@ ${reasons ? REASONS_ITEM : ""}- For every visible change that takes steps to rea
   already shell-quoted): \`${REPLY_COMMAND} <id> taken\` before the change,
   \`${REPLY_COMMAND} <id> done "what changed"\` after, for a question —
   \`${REPLY_COMMAND} <id> answer "the answer"\` (do not touch code). Leave “Accepted” alone.
+  The person asks to show or explain several changes with one press, and each comes as a comment of its own: answer every one by
+  its own id. Add the scenario (for a refactoring, the test) and answer \`done\`; when no scenario can show it —
+  \`${REPLY_COMMAND} <id> cannot outside-answer --before "a failed charge was dropped" --after "it is tried again" --test "payment.test.ts › failed charge"\`.${
+    reasons
+      ? `
+  A comment on a reason of \`.twinfork/reasons.json\` is answered there: put its \`scenario\` or its \`cannot\` into the reason, then \`done\`.`
+      : ""
+  }
   “Take it out” is an order: put exactly the lines it names back as in base, touch nothing else; if another change needs them,
   leave them and answer which one. Of a decision of yours it means: make that one thing as in base, the rest of the change stays.
   Commit your changes with \`.twinfork/state.json\`; do not edit that file by hand.

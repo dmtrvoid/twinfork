@@ -299,13 +299,15 @@ export function draftConfig(findings: Finding[], answers: Answers = {}, project 
     }
   }
 
+  writeOwnAddresses(findings, services, defaultPorts, sources);
+
   // A service whose port is nowhere: silence would send everything that talks to it to the
   // user's own instance (rule 3). Worth a question when another service or an address could point at it.
   const referenced =
     Object.keys(services).length > 1 || ofKind(findings, "local-url-env").length > 0;
   for (const name of referenced ? unknownPort : []) {
     const svc = services[name];
-    if (!svc) continue;
+    if (!svc || svc.userPort) continue;
     const id = `port:${name}`;
     const answer = answers[id];
     if (answer === undefined) {
@@ -424,12 +426,11 @@ function linkLocalUrls(
   for (const f of ofKind(findings, "local-url-env")) {
     // `NODE_ENV === "development" ? ["http://localhost:5173"]` is not an address of a service.
     if (!isLinkableAddressName(f.name)) continue;
-    const byPort = [...defaultPorts].find(([, port]) => port === f.port)?.[0];
-    const own = byPort ? undefined : ownServer(f, services);
-    const target = byPort ?? own;
+    const target = [...defaultPorts].find(([, port]) => port === f.port)?.[0];
+    const own = ownServer(f, services);
     const readers: string[] = [];
     for (const [name, svc] of Object.entries(services)) {
-      if (name === target && !own) continue;
+      if (name === target || name === own) continue;
       if (f.cwd !== "." && f.cwd !== svc.cwd) continue;
       readers.push(name);
       if (!target) continue;
@@ -445,9 +446,36 @@ function linkLocalUrls(
 }
 
 /**
- * An address the app knows itself by (`BASE_URL`,
- * `APP_URL`, `SITE_URL`, `NEXTAUTH_URL`…) in the folder of the one server found there, whose port is not known to be another,
- * is that server: it is linked to it (`{{app.url}}`), not asked — the answer would add a second service with the same command.
+ * The app's own address goes into the config as the person's (`http://localhost:3000`): a pair turns it into the address the
+ * browser has the page at, its proxy (src/env.ts). `{{app.url}}` is the server's port, and a sign-in that checks where the
+ * page is against it refuses. The address names the server's port where nothing else does.
+ */
+function writeOwnAddresses(
+  findings: Finding[],
+  services: Record<string, ServiceConfig>,
+  defaultPorts: Map<string, number>,
+  sources: Record<string, string[]>,
+) {
+  for (const f of ofKind(findings, "local-url-env")) {
+    const name = ownServer(f, services);
+    const svc = name && services[name];
+    // An env file, read first, says the path; the code's fallback after it does not.
+    if (!svc || svc.env[f.name] !== undefined) continue;
+    svc.env[f.name] = `http://localhost:${f.port}${f.path ?? ""}`;
+    svc.userPort = f.port;
+    defaultPorts.set(name, f.port);
+    addSource(
+      sources,
+      `services.${name}`,
+      `${f.name}, its own address, each version gets its own: ${f.source}`,
+    );
+  }
+}
+
+/**
+ * An address the app knows itself by (`BASE_URL`, `APP_URL`, `SITE_URL`, `NEXTAUTH_URL`…) in the folder of the one server
+ * found there, whose port is not known to be another, is that server: not asked — the answer would add a second service with
+ * the same command.
  */
 const OWN_ADDRESS =
   /^(?:NEXT_PUBLIC_|VITE_|PUBLIC_)?(?:BASE|APP|SITE|WEB|PUBLIC)_URL$|^(?:NEXTAUTH|AUTH)_URL$/;

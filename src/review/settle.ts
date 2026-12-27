@@ -2,7 +2,7 @@
 // (and in a copy of one the agent answers) the words stand on the differences: here they are taken over. A comment moves to
 // the edit with its answers. An accept stands on what the person looked at: an edit is taken as accepted only when everything
 // it was seen by was — in doubt it is left to decide, a question twice is better than a change nobody looked at. Pure.
-import { BLIND_ACCEPT_NOTE, CARRIED_NOTE } from "./by-eye.js";
+import { CARRIED_NOTE, isBlind } from "./by-eye.js";
 import { fileWait, rootsOf } from "./counting.js";
 import { signatureOf, valuesOf } from "./signature.js";
 import { describeSubject, isEdit } from "./subject.js";
@@ -78,15 +78,15 @@ export function carried(review: ReviewFile, round: number): ReviewFile {
     const s = i.subject;
     if (!isEdit(s) || s.tier === "basket" || i.thread.some((m) => m.from === "person")) return i;
     const by = standsOn(i.id, s, review.items);
-    const accepts = by.map((b) =>
-      verdictOf(b) === "accepted" && !uncheckedIn(b, round)
-        ? (acceptOf(b) ?? lastAccept(b))
-        : undefined,
-    );
+    const accepts = by.map((b) => {
+      if (verdictOf(b) === "accepted" && !uncheckedIn(b, round))
+        return acceptOf(b) ?? lastAccept(b);
+      return isBlind(b) ? lastAccept(b) : undefined;
+    });
     if (!accepts.length || accepts.some((a) => a === undefined)) return i;
     // What the server answers was no look at an element the edit draws (`EditSubject.answered`).
     const answered = new Set(s.answered?.map((a) => a.uid));
-    const looked = by.some((b, k) => !answered.has(b.id) && accepts[k]?.note !== BLIND_ACCEPT_NOTE);
+    const looked = by.some((b) => !answered.has(b.id) && !isBlind(b));
     return { ...i, thread: [...i.thread, acceptAs(i.id, s, accepts as PersonVerdict[], looked)] };
   });
   return { ...review, items };
@@ -134,7 +134,8 @@ function acceptAs(
     sig: signatureOf(s),
     vals: valuesOf(s),
     was: s.label,
-    // Its files were accepted without viewing, and nothing else of it was decided: nobody looked at it then either.
+    // Its files were accepted without viewing, and nothing else of it was decided: nobody looked at it then either — it is read as
+    // one accepted without a look (pile-rule.ts `wasBlind`).
     seen,
   };
 }

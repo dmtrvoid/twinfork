@@ -15,7 +15,7 @@ import type {
   PictureLook,
   Rect,
 } from "./protocol.js";
-import { isKeeperStep, type Step } from "./steps.js";
+import { isScenarioStep, type Step } from "./steps.js";
 
 export type FrameIntent =
   /** Files a document loaded on a page: data for the keeper, which keeps only what the proxy served. */
@@ -30,6 +30,7 @@ export type FrameIntent =
       components: DrawnComponent[];
       elements?: DrawnElement[];
       passing?: true;
+      cut?: true;
     }
   /** The proxy's own 502 page (no agent there): the version's server did not answer. */
   | { kind: "down"; status: number; error: string }
@@ -53,6 +54,7 @@ export type FrameIntent =
       kind: "snap";
       seq: number;
       url: string | null;
+      why?: string;
       w: number;
       h: number;
       look: PictureLook;
@@ -69,6 +71,9 @@ export type FrameIntent =
   | { kind: "stands"; seq: number; i: number; rect: Rect }
   /** What the frame saw and did: the session's to compare (src/compare/session.ts, onAgent). */
   | { kind: "session"; msg: AgentMessage };
+
+/** The longest «why» of a picture that did not draw is taken: it goes to the console. */
+const WHY_MAX = 200;
 
 type Route =
   | "loaded"
@@ -93,6 +98,8 @@ export const FRAME_MESSAGES: Record<AgentMessage["type"] | DownMessage["type"], 
   "place-look": "session",
   // Heard from the unseen frame alone (src/places/page/frames.ts).
   pressed: "session",
+  // The same: from the frame a way is walked in (src/places/page/way-check.ts).
+  withheld: "session",
   stored: "session",
   modules: "loaded",
   drawn: "drawn",
@@ -111,6 +118,8 @@ export const FRAME_MESSAGES: Record<AgentMessage["type"] | DownMessage["type"], 
   // The branch's code can say it: a run waits for the next document, STEP_REST_MAX_MS at most.
   leaving: "session",
   tint: "session",
+  // The branch's code can say it: a count in a note grows, nothing is let through by it.
+  "sheets-held": "session",
   focused: "session",
   snapped: "snap",
   step: "session",
@@ -165,10 +174,15 @@ export function componentsOf(said: unknown): DrawnComponent[] | null {
   if (!Array.isArray(said)) return null;
   const out: DrawnComponent[] = [];
   for (const c of said as unknown[]) {
-    const { file, name, line } = (c ?? {}) as Record<string, unknown>;
+    const { file, name, line, byLibrary } = (c ?? {}) as Record<string, unknown>;
     if (typeof file !== "string" || typeof name !== "string") return null;
     if (line !== undefined && !Number.isInteger(line)) return null;
-    out.push({ file, name, ...(line === undefined ? {} : { line: line as number }) });
+    out.push({
+      file,
+      name,
+      ...(line === undefined ? {} : { line: line as number }),
+      ...(byLibrary === true ? { byLibrary } : {}),
+    });
   }
   return out;
 }
@@ -207,9 +221,9 @@ const LAST_WORDS: ReadonlySet<string> = new Set<AgentMessage["type"]>([
 
 export const isLastWord = (type: string): boolean => LAST_WORDS.has(type);
 
-/** A message's `step` is one only the portal does — an answer, rows of data — whatever message carries it: a step, an action, a repeat. */
-const isPortals = (step: unknown): boolean =>
-  typeof step === "object" && step !== null && isKeeperStep(step as Step);
+/** A message's `step` is one only a scenario makes — an answer, rows of data, a request — whatever message carries it: a step, an action, a repeat. */
+const isScenarios = (step: unknown): boolean =>
+  typeof step === "object" && step !== null && isScenarioStep(step as Step);
 
 /**
  * What the portal itself knows of where the person's keys go: `holdsFocus` — the frame the message comes from holds the
@@ -263,6 +277,7 @@ export function frameIntent(
         components,
         ...(elements.length ? { elements } : {}),
         ...(data.passing === true ? { passing: true as const } : {}),
+        ...(data.cut === true ? { cut: true as const } : {}),
       };
     }
     case "down":
@@ -307,13 +322,14 @@ export function frameIntent(
       if (typeof seq !== "number" || typeof w !== "number" || typeof h !== "number") return null;
       if (url !== null && !(typeof url === "string" && url.startsWith("data:image/jpeg;base64,")))
         return null;
+      const why = typeof data.why === "string" ? { why: data.why.slice(0, WHY_MAX) } : {};
       const look = lookOf(data.look);
-      return look && { kind: "snap", seq, url, w, h, look };
+      return look && { kind: "snap", seq, url, ...why, w, h, look };
     }
     default:
-      // An answer step is the scenario player's alone (it sets the pair's answer rules through the
-      // keeper). No agent records one; a frame saying it is the branch's code — repeated, it would set base's answers.
-      if (isPortals(data.step)) return null;
+      // Such a step is the scenario player's alone. No agent records one; a frame saying it is the branch's code —
+      // repeated, it would set base's answers, or ask base's server what the branch wants.
+      if (isScenarios(data.step)) return null;
       return { kind: "session", msg: data as unknown as AgentMessage };
   }
 }

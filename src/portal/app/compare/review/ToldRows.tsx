@@ -1,9 +1,8 @@
 // The changes of a branch told as such, by where the person stands on them, as the dialogs of the decision name them: what goes to
-// the agent with the comments (`ToldOutgoing`), what keeps the merge from being whole (`ToldOpen`). The lists are the keeper's
-// (`Readiness.told`) — the same the head counts and `feedback.md` says.
+// the agent with the comments (`ToldOutgoing`), what the merge would leave without an answer (`ToldWaiting`; what is left to the
+// person — MergeLeft.tsx). The lists are the keeper's (`Readiness.told`) — the same the head counts and `feedback.md` says.
 import { useState } from "react";
 import type { ToldRow, ToldStanding } from "../../../../review/types.js";
-import { withoutSeeing } from "../../../../text/hold-words.js";
 import { TOLD_COUNT } from "../../../../text/review-words.js";
 
 /** So many are named before «N more». */
@@ -57,34 +56,25 @@ const partsTaken = (r: ToldRow): string | undefined =>
 export function ToldOutgoing({ told }: { told: ToldStanding }) {
   return (
     <>
-      <Box
-        id="outgoing-accepted"
-        title={TOLD_COUNT.acceptedBox}
-        rows={told.accepted}
-        tail={(r) => (r.unseen ? ` — ${withoutSeeing(1)}` : undefined)}
-      />
+      <Box id="outgoing-accepted" title={TOLD_COUNT.acceptedBox} rows={told.accepted} />
       <Box id="outgoing-open" title={TOLD_COUNT.openBox} rows={told.open} tail={partsTaken} />
     </>
   );
 }
 
-/** The changes not accepted, in the merge's dialog: which wait for the person, which for the agent. */
-export function ToldOpen({ told }: { told: ToldStanding }) {
-  const rows = [
-    ...told.commented.map((r) => ({ r, glyph: "✎", why: TOLD_COUNT.waits })),
-    ...told.open.map((r) => ({ r, glyph: "○", why: TOLD_COUNT.notDecided })),
-  ].sort((a, b) => a.r.n - b.r.n);
-  if (!rows.length) return null;
+/** The changes with a comment that waits for the agent, in the merge's dialog. */
+export function ToldWaiting({ told }: { told: ToldStanding }) {
+  if (!told.commented.length) return null;
   return (
     <ul
       className="m-0 max-h-[38dvh] list-none space-y-0.5 overflow-y-auto p-0 text-left"
       data-testid="open-changes"
     >
-      {rows.map(({ r, glyph, why }) => (
+      {told.commented.map((r) => (
         <li key={r.n} className="flex gap-1.5" data-change={r.n}>
-          <span className="w-3.5 shrink-0 text-center">{glyph}</span>
+          <span className="w-3.5 shrink-0 text-center">✎</span>
           <span className="min-w-0 wrap-anywhere text-foreground">
-            {r.n} · {r.name} <span className="text-muted-foreground">— {why}</span>
+            {r.n} · {r.name} <span className="text-muted-foreground">— {TOLD_COUNT.waits}</span>
           </span>
         </li>
       ))}

@@ -7,12 +7,13 @@ import { type AgentConfig, MARK, type PortalMessage, type Pressed } from "../com
 import { DRAWN_MAX_MS, PAGE_QUIET_MS } from "../text/rules.js";
 import { watchShadowRoots } from "./capture.js";
 import { openChannel, type PortalHandlers } from "./channel.js";
+import { keepToItself } from "./keep-to-itself.js";
 import { Network } from "./network.js";
 import { setOwn } from "./own.js";
 import { keepBrowserToItself } from "./own-browser.js";
 import { Page } from "./page.js";
 import { Performer } from "./performer.js";
-import { ReactFacts } from "./react.js";
+import { clickedOf, ReactFacts } from "./react.js";
 import { keepApart } from "./second-look.js";
 
 /** How long one step may look for its target: the state it was found in is there by then, or it is not. */
@@ -62,6 +63,7 @@ export function startPressLook(cfg: AgentConfig) {
       };
       due = null;
       const visible = (i: number) => !!snapshot.nodes[i]?.visible;
+      const clicked = clickedOf(page.refs, visible);
       const places = react.written(page.refs, visible).catch(() => []);
       void react
         .collect(page.seq, page.refs)
@@ -73,6 +75,7 @@ export function startPressLook(cfg: AgentConfig) {
             ...said,
             snapshot,
             facts: facts?.seq === snapshot.seq ? facts : null,
+            ...(clicked.length ? { clicked } : {}),
           }),
         );
     },
@@ -136,52 +139,4 @@ export function startPressLook(cfg: AgentConfig) {
 
   listen({ press: (m: Press) => void press(m) } as unknown as PortalHandlers);
   post({ type: "hello", status: cfg.status, href: location.href, doc: cfg.doc, asked: cfg.asked });
-}
-
-/** What the app does besides requests stays in this page: said by `stop` where the person would have been asked, or sent away. */
-function keepToItself(stop: (why: NonNullable<Pressed["stopped"]>) => void) {
-  // What goes down a socket is not told a question from a word to keep: none of it goes. The dev server's own line is not the app's.
-  const { send } = WebSocket.prototype;
-  WebSocket.prototype.send = function (data) {
-    if (/hmr|hot/i.test(`${this.protocol} ${this.url}`)) return send.call(this, data);
-    stop("writes");
-  };
-  // `location.href = …`, `location.reload()`: the page would be gone, and another asked for — a «sign out» among them.
-  const { navigation } = window as {
-    navigation?: EventTarget;
-  };
-  navigation?.addEventListener("navigate", (e) => {
-    const to = e as Event & { destination: { sameDocument: boolean }; hashChange: boolean };
-    if (to.destination.sameDocument || to.hashChange) return;
-    if (e.cancelable) e.preventDefault();
-    stop("leaves");
-  });
-  window.alert = () => {};
-  window.confirm = () => {
-    stop("asks");
-    return false;
-  };
-  window.prompt = () => {
-    stop("asks");
-    return null;
-  };
-  window.open = () => {
-    stop("leaves");
-    return null;
-  };
-  HTMLFormElement.prototype.submit = () => stop("writes");
-  // After the app's own handlers: a form it takes on itself is its own business, and its requests are watched.
-  addEventListener("submit", (e) => {
-    if (e.defaultPrevented) return;
-    e.preventDefault();
-    stop("writes");
-  });
-  addEventListener("click", (e) => {
-    const link = e.target instanceof Element ? e.target.closest("a[href]") : null;
-    if (e.defaultPrevented || !(link instanceof HTMLAnchorElement)) return;
-    const to = new URL(link.href, location.href);
-    if (to.origin === location.origin && to.pathname === location.pathname && to.hash) return;
-    e.preventDefault();
-    stop("leaves");
-  });
 }

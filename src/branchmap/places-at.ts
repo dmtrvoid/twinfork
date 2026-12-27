@@ -19,10 +19,13 @@ import { type LinkVersion, visitOf } from "./link.js";
 import { MARKUP_FILE } from "./markup.js";
 import { besidePages, endpointRoutes, type RouteDef } from "./routes.js";
 import { JS_FILE } from "./scopes.js";
+import { addressesOf } from "./templates.js";
 import type { BranchMap, MapFile } from "./types.js";
 
 /** A component reads an edit's words from its file itself, or through one file more (an index). */
 const READS_NEAR = 2;
+
+const HTML_FILE = /\.html?$/i;
 
 const markOf = (p: BranchEdit["parts"][number]): string => `${p.file}:${p.start}-${p.end}`;
 
@@ -75,6 +78,8 @@ export interface BranchPlaces {
   marks: ReadonlyMap<string, readonly MarkedLines[]>;
   /** The person was led to this edit, and the page showed what came of it. */
   led(uid: string, by: LedBy): void;
+  /** Everything was looked through for these edits (uids) and no way found (places/sought.ts); `not` — that is not so. */
+  sought(uids: readonly string[], not?: readonly string[]): void;
   /** The edits (uids) written in the file of a served address. */
   writtenIn(served: string, app: string | null): Promise<string[]>;
 }
@@ -89,12 +94,15 @@ export function placesVersion(
 ): PlacesVersion {
   const root = realpathSync(dir);
   const drawn = new Set(v.routes.flatMap((r) => r.views?.map((x) => x.file) ?? []));
-  // A page written in a language of its own, not one of those a route is known to draw: who takes a file is not all known.
-  const foreign = webDirs.some((d) =>
-    listSources(root, d, (n) => MARKUP_FILE.test(n) && !/\.html?$/.test(n)).some(
-      (f) => !drawn.has(f),
-    ),
-  );
+  // A page written in a language of its own, not one of those a route is known to draw: who takes a file is not all known. An
+  // HTML file is one where it is a page itself: what its scripts and classes are, the walk does not read.
+  const foreign =
+    v.routes.some((r) => !r.server && r.files.some((f) => HTML_FILE.test(f))) ||
+    webDirs.some((d) =>
+      listSources(root, d, (n) => MARKUP_FILE.test(n) && !HTML_FILE.test(n)).some(
+        (f) => !drawn.has(f),
+      ),
+    );
   return {
     graph: v.graph,
     routes: [...v.routes, ...besidePages(root, v.graph, [...v.routes, ...(v.unread ?? [])])],
@@ -125,6 +133,7 @@ export function branchPlaces(known: {
   opened: readonly string[];
   texts: readonly EditedFile[];
   led(uid: string, by: LedBy): void;
+  sought: BranchPlaces["sought"];
   /** The changed files a page's report is of, with what of each it drew. */
   drewIn(
     look: DrawnReport,
@@ -160,7 +169,7 @@ export function branchPlaces(known: {
       ...new Set(
         known.routes
           .filter((r) => !r.layout && !r.api && (!app || known.appOf(r.definedIn) === app))
-          .map((r) => r.template),
+          .flatMap(addressesOf),
       ),
     ],
     opened: known.opened.map(visitOf).map(({ app, page }) => ({ app, page })),
@@ -192,6 +201,7 @@ export function branchPlaces(known: {
       ),
     marks: marksOf(map.edits ?? []),
     led: known.led,
+    sought: known.sought,
     writtenIn: async (served, app) => {
       const files = await known.drewIn(
         { components: [{ file: served, name: "" }], elements: [] },
@@ -218,7 +228,9 @@ export function branchPlaces(known: {
           ({ where: w }) =>
             w.everywhere ||
             w.untold.length > 0 ||
-            w.places.some((p) => p.template === template && (!app || !p.app || p.app === app)),
+            w.places.some(
+              (p) => addressesOf(p).includes(template) && (!app || !p.app || p.app === app),
+            ),
         );
         for (const { uid } of here) (here.length === 1 ? shows : maybe).add(uid);
       }

@@ -25,15 +25,19 @@ export const OWN_QUERY_MARKER = "/*twinfork-internal*/";
 // which says nothing about what an action did). Case-insensitive POSIX regex for `!~*`.
 const OWN_STATEMENTS = `pg_stat_|pg_catalog|information_schema|${OWN_QUERY_MARKER.replace(/[*/]/g, "\\$&")}`;
 
-const CALLS_SQL = `${OWN_QUERY_MARKER} SELECT coalesce(sum(s.calls), 0)::float8 AS calls
+const CALLS_SQL = `${OWN_QUERY_MARKER} SELECT coalesce(sum(s.calls), 0)::float8 AS calls,
+    (SELECT extract(epoch FROM stats_reset) * 1000 FROM pg_stat_statements_info)::float8 AS since
   FROM pg_stat_statements s JOIN pg_database d ON d.oid = s.dbid
   WHERE d.datname = $1 AND s.query !~* $2 AND s.query !~* $3`;
 
-// Candidates for the writes; writtenTable() decides what is really one.
-const WRITES_SQL = `${OWN_QUERY_MARKER} SELECT s.query, s.rows::float8 AS rows
+// Candidates for the writes; writtenTable() decides what is really one. What wrote WAL and names no table is `other`.
+const WRITES_SQL = `${OWN_QUERY_MARKER} SELECT s.query, s.rows::float8 AS rows, s.wal_records::float8 AS wal
   FROM pg_stat_statements s JOIN pg_database d ON d.oid = s.dbid
-  WHERE d.datname = $1 AND s.query !~* $2 AND s.rows > 0
-    AND s.query ~* '\\m(insert|update|delete|merge)\\M'`;
+  WHERE d.datname = $1 AND s.query !~* $2
+    AND (s.wal_records > 0 OR (s.rows > 0 AND s.query ~* '\\m(insert|update|delete|merge)\\M'))`;
+
+// The functions Postgres itself has: the maintenance database holds no other.
+const BUILT_IN_SQL = `${OWN_QUERY_MARKER} SELECT DISTINCT proname AS name FROM pg_catalog.pg_proc`;
 
 // The statements that read tables, by their text (`readTables` decides which).
 const READS_SQL = `${OWN_QUERY_MARKER} SELECT s.query, s.calls::float8 AS calls
@@ -207,6 +211,39 @@ function tableKey(parts: string[]): string | null {
   return schema === "public" ? table : `${schema}.${table}`;
 }
 
+/** Statements that wrote WAL and changed no data: a transaction's own words, a cursor's, upkeep. */
+const NO_DATA = new Set(
+  "begin start commit end rollback abort savepoint release set reset show discard listen unlisten notify declare fetch move close prepare deallocate lock analyze vacuum checkpoint explain reindex".split(
+    " ",
+  ),
+);
+/** Words of the grammar a bracket may follow; a name followed by one is a function's. */
+const NOT_FUNCTION = new Set(
+  "in any all some exists values and or not as on using by select from where when then else case having over filter within group order union intersect except limit offset distinct cast coalesce nullif greatest least row array grouping cube rollup sets extract overlay position substring trim lateral join inner left right full cross only materialized with recursive returning between like ilike is xmlelement xmlforest json_object json_array json_value json_query json_exists json_table numeric decimal varchar char character bit varying time timestamp interval float partition rows range groups".split(
+    " ",
+  ),
+);
+const WRITING_CTE =
+  /\b(insert\s+into|delete\s+from|merge\s+into|update\s+[^\s(]+\s+(as\s+\S+\s+)?set)\b/i;
+const CALL = /([A-Za-z_][\w$]*)"?\s*\(/g;
+
+/**
+ * Whether a statement that wrote WAL and names no table it writes to (`writeOf` — null) may have changed data all the same: a
+ * function of the project's under a SELECT (`builtIn` — Postgres's own), a writable CTE, COPY, TRUNCATE, CALL. A plain read writes
+ * WAL too, for the marks it leaves on the rows it looked at: it changed nothing.
+ */
+export function writesUnnamed(query: string, builtIn: ReadonlySet<string>): boolean {
+  const head = readWord(query, skipBlank(query, 0))?.word;
+  if (!head || NO_DATA.has(head)) return false;
+  if (!["select", "with", "values", "table"].includes(head)) return true;
+  if (WRITING_CTE.test(query)) return true;
+  const text = query.replace(/'(?:[^']|'')*'/g, "''");
+  return [...text.matchAll(CALL)].some(([, name = ""]) => {
+    const n = name.toLowerCase();
+    return !NOT_FUNCTION.has(n) && !builtIn.has(n);
+  });
+}
+
 /** Words that may follow a table's name in FROM and are not its alias. */
 const NOT_ALIAS = new Set([
   "where",
@@ -377,29 +414,62 @@ export function createCounterReader(url: string): CounterReader {
     connectionTimeoutMillis: 5_000,
   });
   const parsed = new Map<string, string[]>();
+  /** Postgres's own functions, asked once a statement needs them. */
+  let builtIn: Promise<ReadonlySet<string>> | null = null;
+  const builtInNames = () => {
+    builtIn ??= maintenance
+      .query<{ name: string }>(BUILT_IN_SQL)
+      .then((names) => new Set(names.map((n) => n.name)));
+    builtIn.catch(() => {
+      builtIn = null;
+    });
+    return builtIn;
+  };
+  /** What a statement writes, by its text; `unnamed` — one that names no table writes all the same, asked once it did. */
+  const judged = new Map<string, { write: ReturnType<typeof writeOf>; unnamed?: boolean }>();
+  const judge = (query: string) => {
+    let is = judged.get(query);
+    if (!is) {
+      if (judged.size >= MAX_PARSED) judged.clear();
+      is = { write: writeOf(query) };
+      judged.set(query, is);
+    }
+    return is;
+  };
 
   return {
     async read() {
       const [calls, writes] = await Promise.all([
-        maintenance.query<{ calls: number }>(CALLS_SQL, [
+        maintenance.query<{ calls: number; since: number }>(CALLS_SQL, [
           database,
           OWN_STATEMENTS,
           DRIVER_PING.source,
         ]),
-        maintenance.query<{ query: string; rows: number }>(WRITES_SQL, [database, OWN_STATEMENTS]),
+        maintenance.query<{ query: string; rows: number; wal: number }>(WRITES_SQL, [
+          database,
+          OWN_STATEMENTS,
+        ]),
       ]);
       const rows: Record<string, number> = {};
       const ops: NonNullable<DbCounters["ops"]> = {};
+      let other = 0;
       for (const w of writes) {
-        const write = writeOf(w.query);
-        if (write === null) continue;
+        const is = judge(w.query);
+        const { write } = is;
+        if (write === null) {
+          if (w.wal <= 0) continue;
+          is.unnamed ??= writesUnnamed(w.query, await builtInNames());
+          if (is.unnamed) other += w.wal;
+          continue;
+        }
+        if (!w.rows) continue;
         const { table, op } = write;
         rows[table] = (rows[table] ?? 0) + w.rows;
         const kinds = ops[table] ?? {};
         kinds[op] = (kinds[op] ?? 0) + w.rows;
         ops[table] = kinds;
       }
-      return { calls: calls[0]?.calls ?? 0, rows, ops };
+      return { calls: calls[0]?.calls ?? 0, rows, ops, other, since: calls[0]?.since };
     },
     async reads() {
       const statements = await maintenance.query<{ query: string; calls: number }>(READS_SQL, [

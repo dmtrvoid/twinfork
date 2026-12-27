@@ -14,7 +14,7 @@ import type { DiffFile, MapFile } from "./types.js";
 /**
  * `same` — its components drew the pages compared and nothing differs on them; `alone` — it was drawn on a screen only the branch
  * reaches: it is new there, with nothing in base to compare; `at` — the lines of the branch whose elements show it; `nowhere` — it is known not to have run: no page
- * opened shows its files, or none of its components was drawn; null — neither is known.
+ * opened shows its files, or none of its components was drawn, each one a page would have named; null — neither is known.
  */
 export type EditRan = { how: "same" | "nowhere" } | { how: "alone"; at: CodeLines[] } | null;
 
@@ -72,14 +72,58 @@ export function aloneAmong(
   mapped: readonly MapFile[],
   texts: readonly EditedFile[],
 ): number[] {
-  const at: MapFile["at"] = { group: "behind-action", on: [], lines: null, hint: null };
-  const shown = mapped.flatMap((f): MapFile[] => {
-    const now = drew.get(f.path);
-    return now ? [{ ...f, at, drew: now.drew ?? {}, elements: now.elements ?? {} }] : [];
-  });
+  const shown = onOnePage(drew, mapped);
   return edits.flatMap((e, i) =>
     ranOf(e, shown, texts, screenWordsOf([]))?.how === "alone" ? [i] : [],
   );
+}
+
+/**
+ * On one page that told what it drew (`drew` — of each changed file; a file it says nothing sure of is not there), none of the
+ * edit's code ran, neither what stands in the branch nor what stood in base: a page that ran it would have named its component.
+ * Of a module of functions, a style, code no page names (`Components.namedAsRun`) — never said.
+ */
+export function notRunOn(
+  parts: MapEdit["parts"],
+  drew: ReadonlyMap<string, Pick<MapFile, "drew" | "elements">>,
+  mapped: readonly MapFile[],
+  texts: readonly EditedFile[],
+): boolean {
+  // A component the page does not name counts as not run here: whether it would have been named, `namedAsRun` tells below.
+  const page = onOnePage(drew, mapped).map((f) => {
+    const text = texts.find((t) => t.path === f.path);
+    const { base, branch } = text ? versionsOf(text) : { base: null, branch: null };
+    return { ...f, absent: [...(base?.ids ?? []), ...(branch?.ids ?? [])] };
+  });
+  const nowhere = (of: MapEdit["parts"]) =>
+    ranOf({ parts: of, name: { kind: "code" } }, page, texts, screenWordsOf([]))?.how === "nowhere";
+  const stood = parts
+    .filter((p) => p.oldStart <= p.oldEnd)
+    .map((p) => ({ ...p, end: p.start - 1 }));
+  if (!nowhere(parts)) return false;
+  const named = () =>
+    parts.every((p) => {
+      const text = texts.find((t) => t.path === p.file);
+      if (!text) return false;
+      const { base, branch } = versionsOf(text);
+      return (
+        (p.start > p.end || !!branch?.namedAsRun(p.start, p.end)) &&
+        (p.oldStart > p.oldEnd || !!base?.namedAsRun(p.oldStart, p.oldEnd))
+      );
+    });
+  return named() && (!stood.length || nowhere(stood));
+}
+
+/** The files as that one page alone would have them: open, and drawn as it says. */
+function onOnePage(
+  drew: ReadonlyMap<string, Pick<MapFile, "drew" | "elements">>,
+  mapped: readonly MapFile[],
+): MapFile[] {
+  const at: MapFile["at"] = { group: "behind-action", on: [], lines: null, hint: null };
+  return mapped.flatMap((f): MapFile[] => {
+    const now = drew.get(f.path);
+    return now ? [{ ...f, at, drew: now.drew ?? {}, elements: now.elements ?? {} }] : [];
+  });
 }
 
 function fileRan(
@@ -130,7 +174,10 @@ function linesRan(
     const own = ids.size === 1 ? drawn : drawn.filter((d) => d === id);
     if (own.some((d) => drew[d] === "kept")) return "ran";
     if (own.some((d) => drew[d] === "alone")) return "alone";
-    return !own.length && !drawn.includes("") ? "not" : "untold";
+    if (own.length || drawn.includes("")) return "untold";
+    // One that may give no element of its own runs with no file told: only a page that names every component says it did not.
+    const told = [base, branch].every((v) => !v?.ids.includes(id) || v.alwaysHasElement(id));
+    return told || f.absent?.includes(id) ? "not" : "untold";
   };
   const ranBy = (side: Side, { id, by }: Runs): FileRan => {
     if (by === null) return componentRan(id);

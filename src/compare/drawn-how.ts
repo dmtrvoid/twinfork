@@ -111,8 +111,8 @@ function componentTops(
   return ({ file, name, line }) =>
     comps.flatMap((c, i) => {
       const node = first.get(i);
-      const same =
-        c.name === name && c.src?.file === file && (line === undefined || c.src.line === line);
+      const there = file ? c.src?.file === file : !c.src?.file.startsWith("/");
+      const same = c.name === name && there && (line === undefined || c.src?.line === line);
       return same && node !== undefined ? [node] : [];
     });
 }

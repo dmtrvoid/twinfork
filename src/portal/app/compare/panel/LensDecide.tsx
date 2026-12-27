@@ -5,19 +5,18 @@
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { CHANGE_WORDS } from "../../../../text/change-words.js";
-import { PAUSED_ACCEPT_HINT } from "../../../../text/unavailable-words.js";
 import { decides } from "../fresh-press";
-import { useCanAccept, useCanDecide, useCompare } from "../model";
+import { useCanDecide, useCompare } from "../model";
 import { ItemActions, usePointed } from "../review/ItemActions";
 import { CardButton } from "./CardButton";
 import { CommentBox } from "./CommentBox";
-import { CodeButton, WayButton } from "./ReasonCard";
+import { CodeButton, showsWhole, WayButton } from "./ReasonCard";
+import { ReasonMainButton } from "./ReasonMainButton";
 import { type SiteDecision, siteHandsNow, useReasonsOn, useSiteDecision } from "./reason-mode";
 
-/** The decision's own row: «✓ Accept» and «✎ Comment», or, accepted, «Undo accept». `at` — where it stands now, for one that moves. */
+/** The decision's own row: the main button (ReasonMainButton.tsx) and «✎ Comment», or, accepted, «Undo accept». `at` — where it stands now, for one that moves. */
 export function DecideButtons({ of, at }: { of: SiteDecision; at?: string }) {
   const can = useCanDecide();
-  const paused = !useCanAccept();
   const pointed = { accept: usePointed("accept", of.id), remark: usePointed("remark", of.id) };
   const { part } = of;
   // A button that moved under the pointer takes no press meant for what was there (fresh-press.ts).
@@ -53,23 +52,21 @@ export function DecideButtons({ of, at }: { of: SiteDecision; at?: string }) {
             </Button>
           )}
         </>
-      ) : can ? (
-        <CardButton
-          of="accept"
-          // Of a change nobody saw it is no main button, and says so: as in the card.
-          variant={of.unseen ? "ghost" : part?.listed ? "soft" : "pri"}
-          data-lens-accept
-          pointed={pointed.accept}
-          disabled={paused}
-          title={paused ? PAUSED_ACCEPT_HINT : undefined}
-          onClick={() => siteHandsNow()?.accept()}
-          {...decides(`accept ${what}`)}
-        >
-          {part
-            ? `✓ Accept ${part.listed ? "this" : "this part"}`
-            : CHANGE_WORDS[of.unseen ? "acceptUnseen" : "accept"](of.parts)}
-        </CardButton>
       ) : null}
+      {!(of.accepted && of.main.is !== "show") && (
+        <ReasonMainButton
+          at="lens"
+          main={of.main}
+          accept={
+            part ? `✓ Accept ${part.listed ? "this" : "this part"}` : CHANGE_WORDS.accept(of.parts)
+          }
+          what={what}
+          way={of.way}
+          soft={!!part?.listed}
+          pointed={pointed.accept}
+          onPress={() => siteHandsNow()?.main()}
+        />
+      )}
       {!part?.listed && comment("soft")}
     </>
   );
@@ -117,7 +114,9 @@ export function LensDecide({ id, className }: { id: string; className?: string }
         ) : (
           <DecideButtons of={of} />
         )}
-        {folded && of.way && <WayButton onClick={() => siteHandsNow()?.show()} />}
+        {folded && of.way && !showsWhole(of) && (
+          <WayButton words={of.way} onClick={() => siteHandsNow()?.show()} />
+        )}
         {folded && <CodeButton pressed={false} onClick={() => siteHandsNow()?.code()} />}
       </div>
       {folded && <Refused error={of.error} />}

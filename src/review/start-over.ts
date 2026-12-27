@@ -33,11 +33,14 @@ export function commentsIn(review: Pick<ReviewFile, "items" | "branchNotes">): n
 export const acceptedIn = (review: Pick<ReviewFile, "items">): number =>
   review.items.filter((i) => live(i) && acceptOf(i) !== undefined).length;
 
-/** The review has a word of the person's to take back (an accept, an undone accept, a remark): «Start over» is on. */
-export const hasWords = (review: Pick<ReviewFile, "items" | "branchNotes" | "changes">): boolean =>
+/** The review has a word of the person's to take back (an accept, an undone accept, a remark, a mark «read»): «Start over» is on. */
+export const hasWords = (
+  review: Pick<ReviewFile, "items" | "branchNotes" | "changes" | "reads">,
+): boolean =>
   review.items.some((i) => live(i) && said(i).length > 0) ||
   !!review.branchNotes?.length ||
-  !!review.changes?.length;
+  !!review.changes?.length ||
+  !!review.reads?.length;
 
 /** As before any page was opened: a task is linked to nothing on its page, a change of the branch was shown by nothing. */
 function unopened(s: Subject): Subject {
@@ -56,9 +59,11 @@ function unseen({
   led: _led,
   checks: _checks,
   looked: _looked,
+  sought: _sought,
   unread: _unread,
   lines: _lines,
   byDefault: _byDefault,
+  guessedOn: _guessedOn,
   change: _change,
   ...edit
 }: EditSubject): EditSubject {
@@ -66,7 +71,7 @@ function unseen({
 }
 
 /**
- * The review after «Start over» at `at`: no accept and no remark of the person's — on any item, on a change of the branch, on
+ * The review after «Start over» at `at`: no accept, no remark and no mark «read» of the person's — on any item, on a change of the branch, on
  * the branch whole — and nothing the screen found — the page as it opens finds its changes again, what the person's clicks led
  * to does not come back by itself. The changed files, the tasks (their own words) and the rounds stay. `startedOverAt` is kept
  * so a copy that still has the old words does not bring them back (`mergeReviews`).
@@ -79,7 +84,7 @@ export function startedOver(review: ReviewFile, at: string): ReviewFile {
       subject: unopened(i.subject),
       thread: i.thread.filter((m) => isTaskText(i, m)),
     }));
-  const { branchNotes: _notes, changes: _changes, ...rest } = review;
+  const { branchNotes: _notes, changes: _changes, reads: _reads, ...rest } = review;
   return { ...rest, items, startedOverAt: at };
 }
 

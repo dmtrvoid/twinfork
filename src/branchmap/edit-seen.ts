@@ -2,7 +2,7 @@
 // difference is tied to it alone; one tied to several says of none of them that it was seen. A pure leaf: who asks brings
 // what the code says (`CodeFacts`).
 import type { ElementCode } from "../compare/one-change.js";
-import { escapeRe, wholeWordRe } from "../text/regex.js";
+import { escapeRe, wholeWordRe, writtenRe } from "../text/regex.js";
 import { keepsSchema } from "./edit-schema.js";
 import type { BranchEdit } from "./edits.js";
 import { answering } from "./templates.js";
@@ -17,6 +17,8 @@ export interface Difference {
   detail?: string;
   /** What the element itself says: its text in each version, what changed «was» and «is», its selector. */
   texts?: readonly string[];
+  /** Of a block one version alone has: what each element of it says (`DiffItem.says`); its name and `texts` tell of one of them. */
+  inside?: readonly string[];
   /** Of an element no component is known of: what finds it on the page, `#size`, `p.meta`, `select[name=status]`. */
   selector?: string;
   /**
@@ -43,8 +45,9 @@ export interface Difference {
     words: readonly string[];
     look?: { wears: readonly string[]; now: readonly string[] };
   }>;
-  /** The page it stands on. */
+  /** The page it stands on, and the web app that showed it. */
   page: string;
+  app?: string;
   /** Of a new page: the files its address leads to — `own`, those its route names; `rest`, those that may be on it beside them. */
   led?: { own: readonly string[]; rest: readonly string[] };
   /** The component an element is drawn by, or the lines of a data item's root; absent — none is known. */
@@ -94,7 +97,11 @@ export interface CodeFacts {
   onPage(file: string, page: string): boolean;
   /** The file is of other pages alone, as far as the imports tell. */
   elsewhere(file: string, page: string): boolean;
+  /** The page told what it drew, and none of the edit's code ran there. Absent — no page is asked. */
+  notRun?: NotRun;
 }
+
+export type NotRun = (edit: Pick<BranchEdit, "parts">, page: string, app?: string) => boolean;
 
 /** From the surest: the code that draws it, its request, the database, the only edit there is, its words, its page. */
 export type TiedBy =
@@ -239,9 +246,7 @@ function wornBy(
           .flatMap((f) => numbers(f.from, f.to).map((n) => facts.line(file, side, n))),
       )
       .join("\n");
-    const worn = styles.filter((s) =>
-      s.classes.some((name) => new RegExp(`(?<![\\w-])${escapeRe(name)}(?![\\w-])`).test(body)),
-    );
+    const worn = styles.filter((s) => s.classes.some((name) => writtenRe(name).test(body)));
     if (worn.length)
       out.set(
         d.uid,
@@ -330,7 +335,7 @@ function tieOf(
     for (const { key, names, gone, pair, words: shown, look } of said) {
       const pool = look ? styled : held;
       const naming = (these: readonly string[], from = pool) =>
-        most(from, (text) => these.filter((n) => writes(text, n)).length);
+        most(from, (text) => these.filter((n) => writtenRe(n).test(text)).length);
       const worded = (from: readonly number[]) =>
         most(from, (text) => shown.flatMap(words).filter((w) => wholeWordRe(w).test(text)).length);
       const linesOf = (i: number): EditLines => {
@@ -362,7 +367,7 @@ function tieOf(
         }
       }
       if (look && pool.length > 1) {
-        const wears = pool.filter((i) => look.wears.some((n) => writes(texts[i] ?? "", n)));
+        const wears = pool.filter((i) => look.wears.some((n) => writtenRe(n).test(texts[i] ?? "")));
         const made = most(
           wears,
           (text) => look.now.filter((v) => wholeWordRe(v).test(text)).length,
@@ -410,8 +415,14 @@ function tieOf(
     const c = d.code;
     if (!c?.file) return null;
     const { file } = c;
-    if (c.of === "data")
-      return among("code", holding(file, c.side, { from: c.line, to: c.endLine ?? c.line }));
+    if (c.of === "data") {
+      // The root of a value may be laid to a changed file its component only imports: code the page did not run gave it nothing.
+      const held = holding(file, c.side, { from: c.line, to: c.endLine ?? c.line });
+      return among(
+        "code",
+        held.filter((i) => !facts.notRun?.(edits[i] as BranchEdit, d.page, d.app)),
+      );
+    }
     const bodies = (side: Side) => facts.functions(file, side).filter((f) => f.name === c.name);
     const own = bodies(c.side)
       .filter((f) => f.from <= c.line && c.line <= f.to)
@@ -474,6 +485,38 @@ function tieOf(
       );
     });
   };
+  /**
+   * A block that left is of the edit that took its words out of the code, one that came — of the edit that wrote them: the block is
+   * called by one element, and the words may stand on another. Shown by it — the one edit whose words are all an element
+   * says; words inside a longer line may be of data, and of several edits which made the block is not known.
+   */
+  const writesElement = (parts: BranchEdit["parts"], side: Side): boolean =>
+    parts.some((p) =>
+      (side === "branch" ? numbers(p.start, p.end) : numbers(p.oldStart, p.oldEnd)).some((n) =>
+        /<[A-Za-z]/.test(facts.line(p.file, side, n)),
+      ),
+    );
+  const byInside = (): Tie | null => {
+    const { inside } = d;
+    if (!d.selector || !inside) return null;
+    const wordsOf = (i: number) =>
+      (edits[i]?.words[d.kind === "removed" ? "was" : "now"] ?? []).filter((w) => w.length >= 3);
+    const found = items.filter(
+      (i) =>
+        !edits[i]?.parts.every((p) => facts.elsewhere(p.file, d.page)) &&
+        wordsOf(i).some((w) => inside.some((says) => wholeWordRe(w).test(says))),
+    );
+    const [one] = found;
+    if (one === undefined) return null;
+    // Elements written with no word of their own: what they say is of data, so the block may be theirs.
+    const side = d.kind === "removed" ? "base" : "branch";
+    const wordless = items.filter(
+      (i) => !wordsOf(i).length && writesElement(edits[i]?.parts ?? [], side) && ofPage(i),
+    );
+    return found.length === 1 && !wordless.length && wordsOf(one).some((w) => inside.includes(w))
+      ? { by: "text", edits: found }
+      : { by: "text", edits: [], maybe: [...found, ...wordless].sort((a, b) => a - b) };
+  };
   /** The style of a page's own element: one that names its id or a class of it. */
   const bySelector = (): Tie | null => {
     const marks = d.selector?.match(/[#.][\w-]+/g) ?? [];
@@ -519,7 +562,7 @@ function tieOf(
   };
 
   /** What of the code speaks of it: the address, the words, the look. */
-  const told = () => byAddress() ?? byText() ?? bySelector() ?? byWorn();
+  const told = () => byAddress() ?? byText() ?? byInside() ?? bySelector() ?? byWorn();
   /** Its lines write a class the element has in one version alone. */
   const byClass = (i: number) =>
     d.classes?.some((c) =>
@@ -531,22 +574,28 @@ function tieOf(
     const words = [...(edits[i]?.words.now ?? []), ...(edits[i]?.words.was ?? [])];
     return words.some((w) => w.length >= 3 && wholeWordRe(w.toLowerCase()).test(says));
   };
-  /** One edit in the whole branch: what else would it be. */
-  const byBeingOne = (): Tie => ({
-    by: "only",
-    edits: [...items],
-    ...(told()?.edits.length || items.some((i) => byClass(i) || bySound(i))
-      ? {}
-      : { byDefault: true as const }),
-  });
+  /**
+   * One edit in the whole branch: what else would it be. Not of what a page draws and nothing in its code speaks of, where the page drew none
+   * of its code: a time that ticked, a version still loading — of no edit, and no look at this one.
+   */
+  const byBeingOne = (one: number): Tie | null => {
+    const by = { by: "only" as const, edits: [one] };
+    if (told()?.edits.length || byClass(one) || bySound(one)) return by;
+    const isDrawn = PAGE.has(d.kind) || d.selector !== undefined || d.code?.of === "element";
+    const edit = edits[one] as BranchEdit;
+    return isDrawn && facts.notRun?.(edit, d.page, d.app) ? null : { ...by, byDefault: true };
+  };
 
-  return (
+  const byWhatItIs =
     (d.kind === "test" ? among("test", inFiles(TEST_FILE)) : null) ??
     (d.kind === "schema" ? among("schema", inFiles(keepsSchema)) : null) ??
     byCode() ??
-    (BACKEND.has(d.kind) ? byRequest() : null) ??
-    // Not a value whose way was followed and led to no line of the branch — a clock, a random number: it changes by itself.
-    (items.length === 1 && d.kind !== "data" ? byBeingOne() : null) ??
+    (BACKEND.has(d.kind) ? byRequest() : null);
+  if (byWhatItIs) return byWhatItIs;
+  const [one, ...others] = items;
+  // Not a value whose way was followed and led to no line of the branch — a clock, a random number: it changes by itself.
+  if (one !== undefined && !others.length && d.kind !== "data") return byBeingOne(one);
+  return (
     told() ??
     (PAGE.has(d.kind) ? among("page", items.filter(ofPage)) : null) ??
     (d.code?.of === "element" ? among("style", inFiles(STYLE_FILE)) : null) ??
@@ -644,13 +693,6 @@ function levelOf(selector: string, wears: readonly (readonly string[])[]): numbe
 
 const ofPageAtMost = (found: number[]): Tie | null =>
   found.length ? { by: "page", edits: [], maybe: found } : null;
-
-/** The code writes this name: whole, or the start of it before a value (`card--${on ? "on" : "off"}` writes `card--on`). */
-function writes(text: string, name: string): boolean {
-  if (new RegExp(`(?<![\\w-])${escapeRe(name)}(?![\\w-])`).test(text)) return true;
-  const stem = /^(.*[-_])[^-_]+$/.exec(name)?.[1];
-  return !!stem && new RegExp(`(?<![\\w-])${escapeRe(stem)}(?:\\$\\{|["'\`]\\s*\\+)`).test(text);
-}
 
 /** What a difference says of the edit: first the words of what changed in it, then those of its subject. */
 function saidBy(d: Difference): string[][] {

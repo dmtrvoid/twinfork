@@ -21,7 +21,7 @@ import {
   unavailableSides,
 } from "../../../compare/answering.js";
 import type { ChangesTold } from "../../../compare/change-numbers.js";
-import { type EditRow, editRows } from "../../../compare/edit-rows.js";
+import type { EditRow } from "../../../compare/edit-rows.js";
 import type { Command } from "../../../compare/engine.js";
 import type { PointedGroup } from "../../../compare/highlight.js";
 import { type FrameIntent, frameIntent, isLastWord } from "../../../compare/inbound.js";
@@ -53,8 +53,14 @@ import type { MergeAsk, SayInput, SeenUpdate } from "../../../review/types.js";
 import type { RoundKind } from "../../../round/slice.js";
 import { EDIT_WORDS } from "../../../text/edit-words.js";
 import { READ_ONLY_HINT } from "../../../text/older-words.js";
+import { GATE } from "../../../text/pile-words.js";
 import type { PanelPlace } from "../../../text/review-words.js";
-import { AGENT_STOPPED_AFTER_MS, AUTO_HIDE_MS } from "../../../text/rules.js";
+import {
+  AGENT_STOPPED_AFTER_MS,
+  AUTO_HIDE_MS,
+  RETRY_VIEW_MS,
+  WAIT_VIEW_MS,
+} from "../../../text/rules.js";
 import { PAUSED_ACCEPT_HINT } from "../../../text/unavailable-words.js";
 import { type Pair, reviewedCommit, SIDES, type Side, seededPoint } from "../../../types.js";
 import { type AgentHere, type KeeperClient, keeper, type ReviewState } from "../../keeper.js";
@@ -63,9 +69,11 @@ import { openChange } from "./auto-lens";
 import { DataProbe } from "./data-probe";
 import { DecideJournal } from "./decide-journal";
 import { aroundOf, takeWay, wayOf } from "./edit-way";
+import { FreshPlay } from "./fresh-play";
 import { keyPressed } from "./key-hint";
 import { navigate } from "./keys";
 import { onSnapSend, snapped } from "./lens-snap";
+import { blockRowOf, nextToDecide, rowOfEdit } from "./main-act";
 import {
   type ChangeCodeOf,
   type CompareStore,
@@ -84,7 +92,7 @@ import { withoutEdits } from "./older-review";
 import { changeDecided, isTold, openChangeNow, partHandsNow } from "./panel/reason-mode";
 import { type PlaceSearch, placeSearch } from "./place-search";
 import { placesOfEdit } from "./places-view";
-import { editsOf, nextUnseen, Opening, pageCompared } from "./review/state";
+import { editsOf, Opening, pageCompared } from "./review/state";
 import { unseenOf } from "./review/unseen";
 import { comparingNow } from "./screenSays";
 import { selfCheckSnap } from "./self-check-snap";
@@ -101,15 +109,9 @@ const claimedNow = (agent: AgentHere): AgentHere => {
 const shownCommit = (pair: Pair | null): string | undefined =>
   pair ? reviewedCommit(pair) : undefined;
 
-const RETRY_VIEW_MS = 2000;
 /** How often the tests of base are read again while they run, and how many times before a state comes. */
 const TESTS_POLL_MS = 1500;
 const TESTS_POLLS = 40;
-/**
- * How long the screen waits by itself for a web app to answer «/» (a first compile), asking for the
- * view every RETRY_VIEW_MS.
- */
-export const WAIT_VIEW_MS = 60_000;
 /** The session's clock: run timeouts, landings, entries missing past their grace. */
 const POLL_MS = 250;
 /** The search of a record waits this long after the person's last act: their next one may follow. */
@@ -126,6 +128,9 @@ const PERSON_ACTS: ReadonlySet<string> = new Set([
   "caret",
   "focused",
 ]);
+
+/** …and of their doing something that may write to its data. */
+const PERSON_WRITES: ReadonlySet<string> = new Set(["action", "step", "echo"]);
 
 // The iframes register here (Stage renders them, the controller talks to them).
 const frames: Record<Side, HTMLIFrameElement | null> = { base: null, branch: null };
@@ -222,6 +227,8 @@ export function createCompareController(
   let unsubscribe: () => void = () => {};
   let listen: () => () => void = () => () => {};
   let disposeProbe: () => void = () => {};
+  /** A way being prepared (fresh-play.ts) is not to be played any more. */
+  let dropPlay: () => void = () => {};
   /** The search of a record an edit shows on (place-search.ts): made as the screen comes up, it needs the page. */
   let searcher: PlaceSearch | null = null;
   /** When the person last acted in a version or on the screen: the search waits that long after. */
@@ -452,7 +459,7 @@ export function createCompareController(
       const told = drew;
       drew = [];
       for (const { side, app, said } of told) {
-        const { path, components, elements = [], passing } = said;
+        const { path, components, elements = [], passing, cut } = said;
         // Told of a page the person has left meanwhile: what it was beside is not known any more.
         const parts =
           passing || path !== get().path
@@ -468,6 +475,7 @@ export function createCompareController(
               app,
               how === "kept" ? undefined : how,
               of.elements.length ? [...of.elements] : undefined,
+              cut,
             ),
           );
       }
@@ -485,11 +493,14 @@ export function createCompareController(
       if (landed && by) void keeperClient.places.arrived(hash, landed).catch(() => {});
     };
 
+    /** Ways played from the data the review began with; made below, once `run` is. */
+    let fresh: FreshPlay;
     /** Carry out the session's commands and mirror its state into the screen's store. */
     const run = (cmds: Command[]) => {
       for (const { side, msg } of cmds) deliver(side, msg);
       const switched = session.state.top !== get().top;
       set(session.state);
+      fresh.tick();
       syncParted();
       tellDrawn();
       tellLanded();
@@ -522,6 +533,18 @@ export function createCompareController(
       probe?.tick();
       searcher?.tick();
     };
+    fresh = new FreshPlay({
+      get,
+      set,
+      subscribe: (fn) => store.subscribe(fn),
+      writer: () => session.writer,
+      stops: () => session.stops,
+      dataWas: (whose, settle) => keeperClient.dataWas(hash, whose, settle),
+      resetTo: (point) => keeperClient.pairs.resetTo(hash, point),
+      stop: () => run(session.stopRun()),
+      play: (items, mode) => run(session.playScenarios(items, mode)),
+    });
+    dropPlay = () => fresh.drop();
     probe = new DataProbe({
       hash,
       service: () => get().app ?? undefined,
@@ -570,17 +593,16 @@ export function createCompareController(
     const unseenInHand = () => {
       const s = get();
       const uid = pickedEdit(s.selection);
-      const index = editsOf(s.review);
-      if (!uid || !index || pickedEntry(s.selection)) return null;
-      const { here, next } = editRows(s.entries, index, s.path, undefined, s.alone, s.landed);
-      return [...here, ...next].find((r) => r.uid === uid) ?? null;
+      return (!pickedEntry(s.selection) && uid && rowOfEdit(s, uid)) || null;
     };
     /** Choosing an edit is going to look at it: nothing of it on screen — its way is taken, whichever input chose it. */
     const leadOn = () => {
       led = null;
       const row = unseenInHand();
       const s = get();
-      const way = row && !row.here ? wayOf(row, aroundOf(s)) : null;
+      // A row of a block is there to be read: no page has it, and none is opened for it.
+      const there = row && !row.here && !blockRowOf(s.review, row.uid);
+      const way = there ? wayOf(row, aroundOf(s)) : null;
       // While the person records their own way, or the versions cannot play a step, nothing takes the page from them.
       if (s.recording || !canPlay(s.answering)) return;
       if (!row || !takeWay(row.uid, way, s.path, actions)) return;
@@ -1015,11 +1037,16 @@ export function createCompareController(
       pointMember: (uid: string | null) => run(session.pointMember(uid)),
       hideOffTab: (uids: readonly string[], round?: Readonly<Record<string, RoundKind>>) =>
         run(session.hideOffTab(uids, round)),
-      stopRun: () => run(session.stopRun()),
+      stopRun: () => {
+        run(session.stopRun());
+      },
       nextStep: (rest?: boolean) => run(session.nextStep(rest)),
       stepTo: (target: number) => run(session.stepTo(target)),
-      playScenarios: (items: PlayItem[], mode: "all" | "step", auto?: boolean) =>
-        run(session.playScenarios(items, mode, auto)),
+      playScenarios: (items: PlayItem[], mode: "all" | "step", auto?: boolean) => {
+        run(session.playScenarios(items, mode, auto));
+      },
+      playAfresh: (items: PlayItem[], mode: "all" | "step", putBack?: boolean) =>
+        fresh.play(items, mode, putBack),
       showPlace: (place: Anchor) => run(session.showPlace(place)),
       placeParts: (asked: PartsAsked | null) => run(session.placeParts(asked)),
       tellChanges: (told: ChangesTold | null) => {
@@ -1032,7 +1059,9 @@ export function createCompareController(
       choosePart: (part: number | null, lens?: boolean) => run(session.choosePart(part, lens)),
       skipShow: () => run(session.skipShow()),
       liftShow: () => run(session.liftShow()),
-      startRecording: () => run(session.startRecording()),
+      startRecording: () => {
+        run(session.startRecording());
+      },
       stopRecording: () => {
         const r = session.stopRecording();
         run([]);
@@ -1045,9 +1074,9 @@ export function createCompareController(
         const item = own ? about : wordsGoTo(get().review?.review, get().selection, about);
         // Neither version answers — nothing is accepted, whatever input asked (a button, A, a group, the lens, a frame).
         if (input.type === "accept" && !canAccept(get())) throw new Error(PAUSED_ACCEPT_HINT);
-        // Its page is on the way: what it shows is looked at first (the buttons wait too).
-        if (input.type === "accept" && unseenOf(get(), item) === "on-the-way")
-          throw new Error(EDIT_WORDS.onTheWay);
+        // Only what was shown is accepted by itself, whatever input asked; its page is on the way — what it shows is looked at first.
+        const unseen = input.type === "accept" ? unseenOf(get(), item) : null;
+        if (unseen) throw new Error(unseen === "on-the-way" ? EDIT_WORDS.onTheWay : GATE.notShown);
         // A decision is written: the panel no longer points at a button.
         set({ decisionPoint: null });
         // A step done in one version stands under its element — accepted (or taken back) with it.
@@ -1055,14 +1084,26 @@ export function createCompareController(
           await keeperClient.review.say(hash, c.uid, c.input);
       },
       // The keeper's answer is the review after it: the screen has it by then, whenever the event comes.
-      acceptChanges: async (keys: readonly string[], on: boolean, unseen = false) => {
+      acceptChanges: async (keys: readonly string[], on: boolean) => {
         decides();
         if (on && !canAccept(get())) throw new Error(PAUSED_ACCEPT_HINT);
         set({ decisionPoint: null });
-        setReview(await keeperClient.review.acceptReason(hash, keys, on, unseen));
+        setReview(await keeperClient.review.acceptReason(hash, keys, on));
+      },
+      acceptSame: async (ids: readonly string[], on: boolean) => {
+        decides();
+        if (on && !canAccept(get())) throw new Error(PAUSED_ACCEPT_HINT);
+        set({ decisionPoint: null });
+        setReview(await keeperClient.review.acceptSame(hash, ids, on));
+      },
+      markRead: async (ids: readonly string[], on: boolean) => {
+        decides();
+        set({ decisionPoint: null });
+        setReview(await keeperClient.review.markRead(hash, ids, on));
       },
       startOver: async () => {
         decides();
+        fresh.drop();
         set({ decisionPoint: null });
         // The apps' own data first: should the databases not reset, the review is as it was.
         run(SIDES.map((side) => ({ side, msg: { type: "forget" as const } })));
@@ -1073,7 +1114,7 @@ export function createCompareController(
       accept: async (about: string) => {
         const item = wordsGoTo(get().review?.review, get().selection, about);
         await actions.say(item, { type: "accept" });
-        const next = nextUnseen(get().entries, get().review, item, get());
+        const next = nextToDecide(get(), item);
         if (next) actions.select(next);
       },
       returnWork: async (opts?: { updateFromMain?: boolean; commit?: boolean }) => {
@@ -1158,9 +1199,6 @@ export function createCompareController(
       // `committed` — «Back to the commit»: the tip without the folder's uncommitted work.
       reviewTip: (opts?: { committed?: boolean }) =>
         keeperClient.pairs.create({ branch: get().view?.branch ?? "", ...opts }),
-      followEdits: async (on: boolean) => {
-        await keeperClient.pairs.followEdits(hash, on);
-      },
       commits: () => keeperClient.pairs.commits(hash),
       hold: (sha: string | null) => keeperClient.pairs.hold(hash, sha),
       // The versions restart on their databases; the pair's events reload the frames.
@@ -1180,19 +1218,23 @@ export function createCompareController(
           () => {},
         );
       },
-      open: (path: string) =>
-        run(session.playScenarios([{ name: `Open ${path}`, start: path, steps: [] }], "all")),
-      openTab: (uid: string, path: string, tab: string) => run(session.openTab(uid, path, tab)),
+      open: (path: string) => {
+        run(session.playScenarios([{ name: `Open ${path}`, start: path, steps: [] }], "all"));
+      },
+      openTab: (uid: string, path: string, tab: string) => {
+        run(session.openTab(uid, path, tab));
+      },
       searchPlace: (key: string) => searcher?.search(key),
       stopSearch: () => searcher?.stop(),
-      walkTo: (uid: string, path: string, steps: readonly PressStep[]) =>
+      walkTo: (uid: string, path: string, steps: readonly PressStep[]) => {
         run(
           session.walkTo(
             uid,
             path,
             steps.map(({ step, alone }) => ({ step, ...(alone ? { alone: "branch" } : {}) })),
           ),
-        ),
+        );
+      },
     };
 
     onMessage = (e: MessageEvent) => {
@@ -1227,7 +1269,11 @@ export function createCompareController(
         document.activeElement === frames[side];
       // While a dialog, a sheet or a menu is open the person's keys are its own, from a frame too.
       const intent = frameIntent(e.data, { holdsFocus, layerOpen: modalLayerOpen() });
-      if (intent?.kind === "session" && PERSON_ACTS.has(intent.msg.type)) acted();
+      if (intent?.kind === "session") {
+        if (PERSON_ACTS.has(intent.msg.type)) acted();
+        // A step the agent does itself is no «step» of its own: these are the person's.
+        if (PERSON_WRITES.has(intent.msg.type)) fresh.acted();
+      }
       switch (intent?.kind) {
         // In the app whose frame it is — its paths are read by that app's module map; the
         // keeper keeps only the paths this version's proxy served.
@@ -1446,6 +1492,7 @@ export function createCompareController(
     window.removeEventListener("pointerdown", acted, true);
     window.removeEventListener("keydown", acted, true);
     // The screen went away: its search ends with it (what it found stays the keeper's).
+    dropPlay();
     searcher?.stop();
     searcher = null;
     loadListeners.delete(frameLoaded);

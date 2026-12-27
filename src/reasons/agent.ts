@@ -10,6 +10,10 @@
 //       "parts": [ { "name": "…", "what": "…", "code": [ … ], "look": { … } },              ← on the reason's screen
 //                  { "name": "…", "code": [ … ], "scenario": { "start": "/", … } } ] } ] }  ← on a screen of its own
 //
+// What no scenario can show has `cannot` in place of `scenario` (cannot.ts), a reason's or a part's:
+//       "cannot": { "why": "clock", "before": "…", "after": "…", "test": "due.test.ts › at midnight" }
+// A reason is shown or read, never both: one told as both is parted as it is read (`parted`).
+//
 // A new feature is one reason with parts: the person takes it whole as a first version, or part by part. Its own `code`
 // is then what no part owns (a shared type), optional.
 //
@@ -19,6 +23,7 @@ import { z } from "zod";
 import type { Anchor } from "../compare/anchor.js";
 import { parseScenario } from "../scenarios/format.js";
 import { formFault, jsonLine, OWN_WORDS, unreadable } from "../text/form-words.js";
+import { type Cannot, readCannot } from "./cannot.js";
 import { spanOf } from "./span.js";
 import type {
   Decision,
@@ -65,6 +70,7 @@ const PartSchema = z.object({
   decisions: z.unknown().optional(),
   look: z.record(z.string(), z.unknown()).optional(),
   scenario: ScenarioSchema.optional(),
+  cannot: z.unknown().optional(),
 });
 const ReasonSchema = z
   .object({
@@ -74,6 +80,7 @@ const ReasonSchema = z
     code: z.array(CodeSchema).default([]),
     decisions: z.unknown().optional(),
     scenario: ScenarioSchema.optional(),
+    cannot: z.unknown().optional(),
     parts: z.array(PartSchema).optional(),
   })
   .refine((r) => r.code.length > 0 || (r.parts?.length ?? 0) > 0, {
@@ -87,6 +94,8 @@ const AgentSchema = z.object({
 });
 
 type Code = z.infer<typeof CodeSchema>;
+type ToldReason = z.infer<typeof ReasonSchema>;
+type ToldPart = z.infer<typeof PartSchema>;
 
 export type AgentReasons =
   | { ok: true; file: ReasonsFile; errors: string[] }
@@ -145,7 +154,7 @@ function ownLines(
  * first of them by its place. One of a wrong form that the last round had word for word (`old`) was said then: it is left out.
  */
 function reasonsOf(told: readonly unknown[], old: ReturnType<typeof toldBefore>) {
-  const read: { r: z.infer<typeof ReasonSchema>; i: number }[] = [];
+  const read: { r: ToldReason; i: number }[] = [];
   const left: string[] = [];
   let first = "";
   for (const [i, one] of told.entries()) {
@@ -162,6 +171,82 @@ function reasonsOf(told: readonly unknown[], old: ReturnType<typeof toldBefore>)
     first ||= `.twinfork/reasons.json, ${formFault(issue, ["reasons", i])}`;
   }
   return { read, left, first };
+}
+
+/** A part as the review takes it; `said` — how its faults name it, by its place in the file; `id` — what its scenario is named by. */
+interface TakenPart {
+  p: ToldPart;
+  said: string;
+  id: string;
+  cannot?: Cannot | undefined;
+}
+interface Taken {
+  r: ToldReason;
+  said: string;
+  id: string;
+  cannot?: Cannot | undefined;
+  parts: TakenPart[];
+}
+
+/** The word «cannot be shown» of a reason or a part. A wrong one, or one its own telling speaks `against`, is said and not taken. */
+function wordOf(
+  { cannot }: { cannot?: unknown },
+  against: string | false | undefined,
+  wrong: (why: string) => void,
+): Cannot | undefined {
+  if (cannot === undefined || cannot === null) return undefined;
+  const read = readCannot(cannot);
+  if (against) wrong(`\`cannot\` is not taken — ${against}`);
+  else if (read.ok) return read.cannot;
+  else wrong(read.error);
+  return undefined;
+}
+
+/**
+ * The reasons, each either shown or read: a part that cannot be shown leaves the reason it is told in and stands last, a reason of
+ * its own, so the others keep their numbers. So does a part with no steps when the reason has none and another part has: nobody
+ * said where it is. By the telling alone — what Twinfork finds comes later, and the numbers would jump.
+ */
+function parted(read: readonly { r: ToldReason; i: number }[], errors: string[]): Taken[] {
+  const left: Taken[] = [];
+  const kept = read.map(({ r, i }): Taken => {
+    const id = `reason-${i + 1}`;
+    const said = `Reason ${i + 1} «${r.name}»`;
+    const led = !!r.parts?.some((p) => p.scenario);
+    const own = wordOf(
+      r,
+      (r.scenario || led) &&
+        "it has steps that show it: what cannot be shown is a reason of its own",
+      (why) => errors.push(`${said}: ${why}`),
+    );
+    const parts = (r.parts ?? []).map((p, j): TakenPart => {
+      const part = `${said}, part ${j + 1} «${p.name}»`;
+      const seen = p.scenario || (r.scenario && p.look);
+      const against = own
+        ? "the reason has one for all of it"
+        : seen && "it has a place where it is seen";
+      const cannot = wordOf(p, against, (why) => errors.push(`${part}: ${why}`));
+      return { p, said: part, id: `${id}-part-${j + 1}`, cannot };
+    });
+    const leaves = ({ p, cannot }: TakenPart) => !!cannot || (!r.scenario && led && !p.scenario);
+    const stay = parts.filter((x) => !leaves(x));
+    const [first, ...rest] = parts.filter(leaves);
+    const whole = { r, said, id, cannot: own, parts };
+    if (!first) return whole;
+    if (!stay.length && r.scenario && !r.code.length) {
+      errors.push(`${said}: its steps show none of its code — every part of it has \`cannot\``);
+      return whole;
+    }
+    const leave = ({ p, said, id, cannot }: TakenPart) => {
+      const { name, what, code, decisions } = p;
+      left.push({ r: { name, what, where: "", code, decisions }, said, id, cannot, parts: [] });
+    };
+    // Nothing of it is shown: its first part stays, and keeps the reason's place in the list.
+    const none = !stay.length && !r.scenario;
+    for (const part of none ? rest : [first, ...rest]) leave(part);
+    return none ? { ...whole, cannot: first.cannot, parts: [first] } : { ...whole, parts: stay };
+  });
+  return [...kept, ...left];
 }
 
 /**
@@ -293,34 +378,29 @@ export function readAgentReasons(
       ...(s.note ? { note: s.note } : {}),
     };
   };
-  const reasons: Reason[] = read.map(({ r, i }) => {
-    const said = `Reason ${i + 1} «${r.name}»`;
-    const scenario = scenarioOf(r.scenario, `reason-${i + 1}`, said);
-    const parts: ReasonPart[] | undefined = r.parts?.map((p, j) => {
-      const own = scenarioOf(
-        p.scenario,
-        `reason-${i + 1}-part-${j + 1}`,
-        `${said}, part ${j + 1} «${p.name}»`,
-      );
+  const reasons = parted(read, errors).map(({ r, said, id, cannot, parts: told }): Reason => {
+    const scenario = scenarioOf(r.scenario, id, said);
+    const parts = told.map(({ p, said, id }): ReasonPart => {
+      const own = scenarioOf(p.scenario, id, said);
       return {
         name: p.name,
         what: p.what,
         fragments: piecesOf(p.code),
-        ...decisionsOf(p.decisions, `${said}, part ${j + 1} «${p.name}»`),
+        ...decisionsOf(p.decisions, said),
         ...(p.look ? { look: p.look as Anchor } : {}),
         ...(own ? { scenario: own } : {}),
       };
     });
-    // The reason is all its pieces: its own first, then each part's not yet named.
-    const all = piecesOf([...r.code, ...(r.parts ?? []).flatMap((p) => p.code)]);
     return {
       name: r.name,
       what: r.what,
       where: r.where,
-      fragments: all,
+      // The reason is all its pieces: its own first, then each part's not yet named.
+      fragments: piecesOf([...r.code, ...told.flatMap(({ p }) => p.code)]),
       ...decisionsOf(r.decisions, said),
       ...(scenario ? { scenario } : {}),
-      ...(parts?.length ? { parts } : {}),
+      ...(cannot ? { cannot } : {}),
+      ...(parts.length ? { parts } : {}),
     };
   });
   return {

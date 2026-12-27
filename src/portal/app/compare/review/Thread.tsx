@@ -7,8 +7,8 @@
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import type { DataEntry } from "../../../../compare/list.js";
-import { BLIND_ACCEPT_NOTE } from "../../../../review/by-eye.js";
 import { isQuestion } from "../../../../review/notes.js";
+import { wasBlind } from "../../../../review/piles.js";
 import { describeSubject, GONE } from "../../../../review/subject.js";
 import {
   type Fix,
@@ -18,7 +18,7 @@ import {
   sameEffect,
 } from "../../../../review/thread.js";
 import type { EffectRef, Message, ReviewItem } from "../../../../review/types.js";
-import { EDIT_WORDS } from "../../../../text/edit-words.js";
+import { READ } from "../../../../text/pile-words.js";
 import { AGENT_DID, BRANCH_NOTES, FIX_ROUND, OBJECTION } from "../../../../text/review-words.js";
 import { Change } from "../headline";
 import { useCompare } from "../model";
@@ -59,7 +59,7 @@ function Note({ words, at }: { words: string; at: string }) {
   );
 }
 
-function ItemMessage({ m }: { m: Message }) {
+function ItemMessage({ m, item }: { m: Message; item: ReviewItem }) {
   // Exhaustive: a new type of message is a compile error here, not drawn as something else.
   switch (m.type) {
     case "remark":
@@ -80,15 +80,14 @@ function ItemMessage({ m }: { m: Message }) {
       return (
         <Note
           words={
-            m.note === BLIND_ACCEPT_NOTE
-              ? `you accepted without viewing: ${m.note}`
-              : m.seen === false
-                ? `you ${EDIT_WORDS.acceptedUnseen}`
-                : m.note
-                  ? `you accepted: ${m.note}`
-                  : m.was
-                    ? `you accepted: ${m.was}`
-                    : "you accepted"
+            // Given without a look: it is worth a mark «read», whatever pile the change stands in now.
+            wasBlind(m, item.subject)
+              ? READ.marked
+              : m.note
+                ? `you accepted: ${m.note}`
+                : m.was
+                  ? `you accepted: ${m.was}`
+                  : "you accepted"
           }
           at={m.at}
         />
@@ -182,7 +181,7 @@ export function Thread({ id, className }: { id: string; className?: string }) {
   return (
     <div className={cn("flex flex-col gap-1.75 text-ui", className)} data-testid="thread">
       {shown(item).map((m) => (
-        <ItemMessage key={m.id} m={m} />
+        <ItemMessage key={m.id} m={m} item={item} />
       ))}
       {fix && item.seenIn > fix.remark.round ? (
         <FixRounds fix={fix} item={item} now={round} gone={gone} />

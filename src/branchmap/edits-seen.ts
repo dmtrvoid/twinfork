@@ -13,11 +13,17 @@ import type { AnsweredBy, EditMark, EditName, Nowhere } from "../review/types.js
 import { LOOK_COLOURS, LOOK_FONT } from "../text/rules.js";
 import { SIDES } from "../types.js";
 import type { DiffCode } from "./diff-code.js";
-import { type CodeFacts, type Difference, type EditLines, tiesOf } from "./edit-seen.js";
+import {
+  type CodeFacts,
+  type Difference,
+  type EditLines,
+  type NotRun,
+  tiesOf,
+} from "./edit-seen.js";
 import type { BranchEdit } from "./edits.js";
 import { codeOfEntry } from "./entry-code.js";
 import type { RouteDef } from "./routes.js";
-import { matches, routeOf } from "./templates.js";
+import { addressesOf, matches, routeOf } from "./templates.js";
 import type { MapFile } from "./types.js";
 
 /** An edit, what it is called by and the items (uids) it is seen by. */
@@ -60,12 +66,12 @@ export function pageFilesOf(
   ];
   return (address, app) => {
     const own = pages.filter((r) => !app || appOf(r.definedIn) === app);
-    const serving = routeOf([...new Set(own.map((r) => r.template))], address);
+    const serving = routeOf([...new Set(own.flatMap(addressesOf))], address);
     if (!serving) return [];
     const [here, others] = [new Set<string>(), new Set<string>()];
     for (const r of own)
       for (const f of filesOf(r))
-        (routeOf([r.template], address) === serving ? here : others).add(f);
+        (routeOf(addressesOf(r), address) === serving ? here : others).add(f);
     const alone = [...here].filter((f) => !others.has(f));
     return alone.length ? alone : [...here];
   };
@@ -77,6 +83,7 @@ export function seenEdits(
   code: DiffCode,
   mapped: readonly MapFile[],
   pageFiles: PageFiles,
+  notRun?: NotRun,
 ): { edits: MapEdit[]; loose: string[] } {
   const places = placesOf(mapped);
   /** Of a new page: its own files, and the rest that may be on it — a file of other pages alone was only loaded there. */
@@ -103,7 +110,9 @@ export function seenEdits(
         label: e.label,
         detail: e.detail,
         page: e.page,
+        ...(e.app ? { app: e.app } : {}),
         ...(isElement(e) ? { texts: textsOf(e), ...classesOf(e) } : {}),
+        ...(isElement(e) && e.item.says ? { inside: e.item.says } : {}),
         ...(e.kind === "reworked" ? { lines: linesToTell(explainOf(e)) } : {}),
         ...(code && "of" in code ? { code } : isElement(e) ? { selector: e.item.key } : {}),
         ...(isElement(e) && waits(e) ? { waits: true as const } : {}),
@@ -115,7 +124,7 @@ export function seenEdits(
       },
     ];
   });
-  const ties = tiesOf(differences, edits, { ...code, ...places });
+  const ties = tiesOf(differences, edits, { ...code, ...places, ...(notRun ? { notRun } : {}) });
   const out = edits.map((e): MapEdit => ({ ...e }));
   const offScreen = new Set(entries.filter(isOffScreen).map((e) => e.uid));
   const drawing = new Map<MapEdit, boolean>();

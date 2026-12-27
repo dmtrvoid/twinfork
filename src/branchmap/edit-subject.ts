@@ -24,7 +24,7 @@ import {
 } from "../text/edit-name-words.js";
 import { markOf, namedAgain } from "./edit-again.js";
 import { ranOf } from "./edit-ran.js";
-import type { EditLines } from "./edit-seen.js";
+import type { EditLines, NotRun } from "./edit-seen.js";
 import { screenWordsOf } from "./edit-touches.js";
 import type { EditedFile } from "./edits.js";
 import type { MapEdit } from "./edits-seen.js";
@@ -69,8 +69,12 @@ export interface AroundEdits {
   /** What the tests of both versions say of an edit in these files; absent — no tests are run. */
   tests?(files: readonly string[]): TestsProof;
   base: string;
+  /** The page told what it drew, and none of the edit's code ran there (edit-ran.ts `notRunOn`). */
+  notRun?: NotRun;
   /** The edits (uids) the person was led to on this commit. */
   led?: ReadonlyMap<string, LedBy>;
+  /** The edits (uids) looked for everywhere on this commit, with no way to them found (places/sought.ts). */
+  sought?: ReadonlySet<string>;
 }
 
 /** The edits as the review keeps them; `items` — the review's, for what they showed. */
@@ -115,12 +119,18 @@ export function editSubjects(
     const had = byId.get(e.uid)?.subject;
     // A review kept before answers were told apart has them in `shown`.
     const answered = new Set(e.answered?.map((a) => a.uid));
+    const before = had?.kind === "edit" && had.mark.content === e.mark.content ? had : null;
+    // All it was seen by was said to be its for want of another edit, and its code did not run there: it was no look at this one.
+    const wasNot =
+      !!before?.guessedOn && before.guessedOn.every((p) => around.notRun?.(e, p.page, p.app));
     const been =
-      had?.kind === "edit" &&
-      (had.shown.some((x) => !answered.has(x.uid)) ||
-        had.been === true ||
-        (!!had.led && !around.led?.has(e.uid))) &&
-      had.mark.content === e.mark.content;
+      !!before &&
+      ((!wasNot && (before.been === true || before.shown.some((x) => !answered.has(x.uid)))) ||
+        (!!before.led && !around.led?.has(e.uid)));
+    const guessedOn = seen.length
+      ? seen.every((x) => e.byDefault?.includes(x.uid)) &&
+        seen.map((x) => ({ page: x.page, ...(x.app ? { app: x.app } : {}) }))
+      : been && before?.guessedOn;
     const notes = notesOf(e, around.mapped);
     const ran = seen.length ? null : ranOf(e, around.mapped, around.texts, words);
     const led =
@@ -135,6 +145,8 @@ export function editSubjects(
     const answers = at.places.length ? [] : around.answers(e.parts);
     const refactoring = refactoringOf(e.parts, around.refactorings ?? []);
     const proof = around.tests?.([...new Set(e.parts.map((p) => p.file))]);
+    // Of an edit that was seen since, and of one whose tests still run, nothing is said yet to be impossible.
+    const sought = around.sought?.has(e.uid) && !seen.length && !been && proof?.kind !== "running";
     return [
       {
         kind: "edit",
@@ -169,16 +181,19 @@ export function editSubjects(
           : {}),
         ...(proof?.kind === "same" ? { tested: proof.tests } : {}),
         ...(proof?.kind === "differs" ? { testsDiffer: proof.tests } : {}),
+        ...(proof?.kind === "unclear" ? { testsUnclear: proof.tests } : {}),
         ...(proof?.kind === "running" ? { testsRunning: true as const } : {}),
         ...(!seen.length && !e.maybe?.length && ran?.how === "same"
           ? { drawn: true as const }
           : {}),
         ...(ran?.how === "alone" ? { alone: ran.at } : {}),
         ...(led ? { led } : {}),
+        ...(sought ? { sought: true as const } : {}),
         ...(!seen.length && looked.length ? { looked } : {}),
         ...(!seen.length && unread.length ? { unread } : {}),
         maybe: [...(e.maybe ?? [])],
         ...(e.byDefault ? { byDefault: e.byDefault } : {}),
+        ...(guessedOn ? { guessedOn } : {}),
         ...(e.lines ? { lines: e.lines } : {}),
         ...(notes.length ? { notes } : {}),
         ...(rows.length ? { rows } : {}),

@@ -163,10 +163,13 @@ class WriteNoise {
   }
 
   /** `rows` (keyed as `opRows`) less what no step writes: the expected writes of the requests `served`, the app's own tables. */
-  less(rows: Readonly<Record<string, number>>, served: readonly string[]): Record<string, number> {
+  less(
+    rows: Readonly<Record<string, number>>,
+    served: Iterable<readonly [request: string, times: number]>,
+  ): Record<string, number> {
     const expected: Record<string, number> = {};
-    for (const r of served)
-      for (const [k, n] of Object.entries(this.of(r))) expected[k] = (expected[k] ?? 0) + n;
+    for (const [r, times] of served)
+      for (const [k, n] of Object.entries(this.of(r))) expected[k] = (expected[k] ?? 0) + n * times;
     const out: Record<string, number> = {};
     for (const [k, n] of Object.entries(rows)) {
       const t = tableOf(k);
@@ -304,7 +307,23 @@ export class PartedTables {
     served: readonly { method: string; path: string }[],
     at: number,
   ): Record<string, number> | null {
-    return this.alive(at) ? this.noise.less(rows, served.map(requestName)) : null;
+    return this.alive(at)
+      ? this.noise.less(
+          rows,
+          served.map((r) => [requestName(r), 1] as const),
+        )
+      : null;
+  }
+
+  /**
+   * `rows` (keyed as `opRows`) that grew while a version served `served` (`requestName` → how many times), less what is learned
+   * by now that no step writes: what is left somebody wrote (data-ledger.ts).
+   */
+  written(
+    rows: Readonly<Record<string, number>>,
+    served: ReadonlyMap<string, number>,
+  ): Record<string, number> {
+    return this.noise.less(rows, served);
   }
 
   /** What of `rows` — the window's, measured from its start — an earlier measure of it did not count yet. */

@@ -12,7 +12,9 @@ import {
   PLACE_FRAME,
   type PortalMessage,
   PRESS_FRAME,
+  SIGN_IN_FRAME,
   VAULT_FRAME,
+  WALK_FRAME,
 } from "../compare/protocol.js";
 import { signInGate } from "../compare/sign-in.js";
 import { watchAsking } from "./asking.js";
@@ -44,23 +46,37 @@ import { startPressLook } from "./press-look.js";
 import { installSameRandom } from "./random.js";
 import { ReactFacts } from "./react.js";
 import { startSecondLook } from "./second-look.js";
+import { installSheetsFence } from "./sheets-fence.js";
 import { drawWindow } from "./snapshot.js";
 import { StatePreview } from "./state-preview.js";
 import { pageTint } from "./tint.js";
+import { watchUnserved } from "./unserved.js";
 import { giveStorage, startVault } from "./vault.js";
 import { forwardView } from "./view-keys.js";
 import { Viewport } from "./viewport.js";
+import { keepWalkApart, walkAround } from "./walk-apart.js";
 
 // The config rides on this script's own tag, so it needs no inline script.
 const cfg = readConfig(document.currentScript);
 
+// Before the app's requests can go out, in every document of a version — one opened in a tab of its own too.
+const sheets = cfg && installSheetsFence();
+
 if (cfg && window.parent !== window && !(window as { __twinforkAgent?: boolean }).__twinforkAgent) {
   (window as { __twinforkAgent?: boolean }).__twinforkAgent = true;
   isolateCookies(cfg.cookiePrefix);
+  // Each sign-in out of sight has a name of its own: the tab keeps what the one before came to.
+  const frame = window.name.startsWith(SIGN_IN_FRAME) ? SIGN_IN_FRAME : window.name;
   // Every frame of a version draws from its one sequence; only the one the person sees moves it on (random.ts).
-  const seen = ![LOOK_FRAME, DATA_FRAME, PLACE_FRAME, PRESS_FRAME, VAULT_FRAME].includes(
-    window.name,
-  );
+  const seen = ![
+    LOOK_FRAME,
+    DATA_FRAME,
+    PLACE_FRAME,
+    PRESS_FRAME,
+    VAULT_FRAME,
+    SIGN_IN_FRAME,
+    WALK_FRAME,
+  ].includes(frame);
   if (cfg.random) installSameRandom(window, cfg.random, seen);
   // Base's page opened once more out of sight only says what it shows.
   if (window.name === LOOK_FRAME) startSecondLook(cfg);
@@ -72,21 +88,31 @@ if (cfg && window.parent !== window && !(window as { __twinforkAgent?: boolean }
   else if (window.name === VAULT_FRAME) startVault(cfg);
   // A page pressed to find what its buttons lead to.
   else if (window.name === PRESS_FRAME) startPressLook(cfg);
-  else start(cfg);
+  // The test user signs in out of sight, by the agent and the rules of a version on screen.
+  else if (frame === SIGN_IN_FRAME) start({ ...cfg, login: cfg.signIn ?? null }, window.name);
+  else {
+    // A change's way walked out of sight: the same agent too, on a page nothing outlasts.
+    const walked = walkAround(window);
+    if (walked) keepWalkApart(cfg, walked);
+    start(cfg);
+  }
 }
 
-function start(cfg: AgentConfig) {
+/** `signIn` — the name of the sign-in out of sight this document is of. */
+function start(cfg: AgentConfig, signIn?: string) {
   // Before the app's modules define their web components: closed shadow roots are only counted.
   watchShadowRoots();
   // A native dialog's answer is the person's — a click that asked is no step of no effect; a page that failed after
   // a click broke, it did not part from the other version by a choice.
   watchAsking();
   watchFailing();
+  watchUnserved(() => page.schedule());
   watchBlocking();
   // What this version listens on and runs in, before the first snapshot is taken.
   setOwn(cfg.own);
   const channel = openChannel(cfg);
   const { post } = channel;
+  sheets?.listen((what) => post({ type: "sheets-held", what }));
   const overlay = new Overlay();
   // Before every other listener here: what opens a change is no press of the page.
   watchPicks(overlay, (i) => post({ type: "pick", seq: page.seq, i }));
@@ -128,8 +154,12 @@ function start(cfg: AgentConfig) {
       });
       page.schedule();
     },
-    pageEnv((path) => navigation.go(path)),
+    pageEnv(
+      (path) => navigation.go(path),
+      () => (unanswered() ? null : answered),
+    ),
     (on) => post({ type: "signs-in", on }),
+    signIn,
   );
   /** When every request of the page had its answer last (Date.now). */
   let answered = 0;
@@ -210,6 +240,7 @@ function start(cfg: AgentConfig) {
     const inPassing = passing.take();
     // Both read the tree now, while it is what the snapshot shows.
     const nodes = page.snapshot?.nodes;
+    const large = !!page.snapshot?.truncated;
     const written = react.written(page.refs, (i) => !!nodes?.[i]?.visible).catch(() => []);
     void react
       .collect(page.seq, page.refs)
@@ -218,7 +249,8 @@ function start(cfg: AgentConfig) {
         post({ type: "facts", facts: places.length ? { ...facts, places } : facts });
         // What the page drew, for the branch map.
         if (at === undefined) return;
-        const components = drawn.take(at, facts, inPassing);
+        const cut = large || !!facts.cut;
+        const components = drawn.take(at, facts, inPassing, cut);
         const elements = places.map(({ nodes: _nodes, ...at }) => at);
         const fresh = drawn.elements(at, elements, inPassing);
         if (components || fresh.length)
@@ -228,6 +260,7 @@ function start(cfg: AgentConfig) {
             components: components ?? [],
             ...(fresh.length ? { elements: fresh } : {}),
             ...(inPassing ? { passing: true } : {}),
+            ...(cut ? { cut: true } : {}),
           });
       })
       // An observer must never hurt the page: no facts this time.
@@ -349,8 +382,8 @@ function start(cfg: AgentConfig) {
         const taken = picture.during(copy, () => viewport.standsAt());
         look = taken.look;
         return taken.out;
-      }).then((url) =>
-        post({ type: "snapped", seq: m.seq, url, w: innerWidth, h: innerHeight, look }),
+      }).then((drawn) =>
+        post({ type: "snapped", seq: m.seq, ...drawn, w: innerWidth, h: innerHeight, look }),
       );
     },
     "login-retry": () => login.retry(),

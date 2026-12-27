@@ -5,8 +5,10 @@
 /** The review of a branch, ready to open. */
 export interface ReviewLink {
   branch: string;
-  /** The commit of the branch the review compares. */
+  /** The branch's code now: the commit the review compares, or the newer one it was not moved to (`waiting`). */
   tip: string;
+  /** The versions on screen stay on older code: the person moves to the newer. */
+  waiting?: true;
   /** The narrow window for an agent's built-in browser: `/review/<branch>?session=<id>`. */
   url: string;
   /** The full portal. */
@@ -20,21 +22,21 @@ export interface ReviewLink {
   signIn: SignInStop[];
 }
 
-/** No review: the folder is on the main branch and has work not committed outside `.twinfork/`. */
-export interface WorkOnMain {
-  /** The main branch, by its local name. */
-  main: string;
-  /** Changes whenever the work does (`FolderWork.sig`, src/git/snapshot.ts). */
-  work: string;
+/** What a chat changed that Twinfork could show. */
+export interface Showable {
+  /** The first files that change what a screen shows; empty — nothing to show. */
+  files: string[];
+  /** The folder as it was looked at: the next look counts from it. */
+  now: FolderState;
+  /** The main branch, when the folder is on it: the work needs a branch before a review. */
+  onMain?: string;
 }
 
-/** Counters for a status line. */
-export interface ReviewStatus {
+/** Counters for a status line; with what is left to the person, told apart (`Left`): each missing — none. */
+export interface ReviewStatus extends Left {
   branch: string;
   accepted: number;
   total: number;
-  /** Of `accepted`, what was never on screen; missing — none. */
-  unseen?: number;
   /** Answers the agent has yet to give: open remarks and open objections it has not answered (`unanswered`). */
   waiting: number;
   /** Of `waiting`: the open remarks. */
@@ -109,8 +111,11 @@ export interface AgentSession extends AgentSessionInfo {
 /** A session's turn: a prompt began it; a stop was held, the agent goes on; it ended. */
 export type TurnState = "began" | "goes-on" | "ended";
 
+import type { FolderState } from "../chat-work.js";
+import type { Left } from "../review/commit-words.js";
 import type { MergeNews } from "../review/merge-news.js";
 import type { Unreadable } from "../review/types.js";
+import type { EarlierWork } from "../text/new-branch-words.js";
 import type { SignInStop } from "../text/sign-in-words.js";
 import type { WakeState } from "../types.js";
 
@@ -153,6 +158,12 @@ export interface AgentAdapter {
    * opens a chat link only of the scheme the session's own adapter names. None — its sessions have no chat to go back to.
    */
   chatScheme?: string;
+  /**
+   * The person asked, in the chat `sessionId`, for a review of `branch` (the agent ran `twinfork review`, or answers its
+   * comments and tasks): from now on that chat follows this review, and no other one does. `dir` as in `wakeState`, `root` —
+   * the folder the chat works in. Never throws.
+   */
+  asked?(dir: string, sessionId: string, branch: string, root: string): Promise<void>;
   /** `twinfork <event>` called by the agent's hooks and status line; returns the exit code. */
   run(event: string, ctx: AdapterContext, io: AdapterIo, args?: readonly string[]): Promise<number>;
   /**
@@ -207,15 +218,33 @@ export interface AdapterContext {
    * browser, and tell the pair keeper which session works on it. Null when there is nothing to review:
    * no repository, no config, no main, no branch (detached), the main branch itself, or neither commits
    * ahead of main nor work not committed (its snapshot is reviewed); `nothingToCompare` (context.ts) says which.
-   * On the main branch with work not committed — that work (`WorkOnMain`): a hook tells the agent to move it.
    */
   ensureReview(
     cwd: string,
     session?: AgentSessionInfo,
     branch?: string,
-  ): Promise<ReviewLink | WorkOnMain | null>;
-  /** The work not committed in the folder of `cwd` when it is on the main branch of a reviewed repository; else null. */
-  workOnMain(cwd: string): Promise<WorkOnMain | null>;
+  ): Promise<ReviewLink | null>;
+  /**
+   * The same for a hook, which nobody asked for a review: it follows one that is there and never starts one — null when the
+   * branch of `cwd` has none, or the person stopped it (`opensRounds`).
+   */
+  followReview(cwd: string, session: AgentSessionInfo): Promise<ReviewLink | null>;
+  /**
+   * Is a review of one of these branches still open: not stopped by the person or by its merge, and not merged past Twinfork
+   * (the folder still on the branch — it may have new work). Read from Twinfork's files alone: every stop of a chat that asked asks it.
+   */
+  reviewOpen(cwd: string, branches: readonly string[]): Promise<boolean>;
+  /** The branch of `cwd`; null — on none. */
+  branch(cwd: string): Promise<string | null>;
+  /** The folder of `cwd` as it is now, for `showable` later. Starts nothing. */
+  folder(cwd: string): Promise<FolderState>;
+  /** What changed in the folder since `start` that a screen shows. Starts nothing. */
+  showable(cwd: string, start: FolderState): Promise<Showable>;
+  /**
+   * The work the branch of `cwd` already has that main does not: what a new request would be mixed with. Null — none, on main,
+   * or a repository not reviewed in Twinfork.
+   */
+  earlierWork(cwd: string): Promise<EarlierWork | null>;
   /** The review counters of `branch` — by default the one in `cwd`; null when it has no review. */
   status(cwd: string, branch?: string): Promise<ReviewStatus | null>;
   /** The folder the branch of `cwd` is checked out in: the agent may work in a folder inside it. */

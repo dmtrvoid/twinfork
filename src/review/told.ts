@@ -13,7 +13,8 @@ import {
 } from "./changes.js";
 import { range } from "./note-about.js";
 import { holdingNotes, saidOf } from "./notes.js";
-import type { ReviewFile, ToldRow, ToldStanding } from "./types.js";
+import { type Piles, pilesOf, proofFell } from "./piles.js";
+import type { Pile, ReviewFile, ToldRow, ToldStanding } from "./types.js";
 
 export type Stand = "accepted" | "commented" | "open";
 
@@ -64,30 +65,66 @@ export function commentedKeys(
   return new Set([...by].filter(([, n]) => saidOf(n, rounds)?.turn === "agent").map(([k]) => k));
 }
 
-export function toldStanding(kept: ReviewFile, told: Told): ToldStanding {
+/**
+ * The keys of the changes, and of their parts, accepted now: of those accepted with «Nothing differs» only while no difference was
+ * found since. `review` — with its words under the keys of now (`followed`).
+ */
+export function acceptedNow(review: ReviewFile, told: Told): Set<string> {
+  const accepted = acceptedChanges(review);
+  const proven = new Set(review.changes?.filter((w) => w.proof).map((w) => w.key));
+  for (const { key, reason } of proven.size ? changesOf(told) : [])
+    if (proven.has(key) && proofFell(reason, told, review.items)) accepted.delete(key);
+  return accepted;
+}
+
+/** Without the asks to show a change: they hold nothing — what is to be shown is not accepted, what is to be read is not read. */
+export const withoutAsks = (review: ReviewFile): ReviewFile =>
+  review.branchNotes?.some((n) => n.ask)
+    ? { ...review, branchNotes: review.branchNotes.filter((n) => !n.ask) }
+    : review;
+
+/**
+ * Each change in one of the lists: what cannot be shown is read, not decided — unless a comment on it waits for the agent; one
+ * that only asks to show it is no such comment there.
+ */
+export function toldStanding(
+  kept: ReviewFile,
+  told: Told,
+  piles: Piles = pilesOf(kept, told),
+): ToldStanding {
   const changes = changesOf(told);
   const review = followed(kept, changes);
-  const accepted = acceptedChanges(review);
+  const accepted = acceptedNow(review, told);
   const commented = commentedKeys(review, changes, review.rounds);
-  const unseen = new Set(
-    review.changes?.filter((w) => w.type === "accept" && w.unseen).map((w) => w.key),
-  );
-  const out: Record<Stand, ToldRow[]> = { accepted: [], commented: [], open: [] };
+  const spoken = commentedKeys(withoutAsks(review), changes, review.rounds);
+  const same = new Set(piles.same.map((r) => r.id));
+  const reads = new Set(piles.reads.map((r) => r.id));
+  const out = {
+    accepted: [] as ToldRow[],
+    commented: [] as ToldRow[],
+    open: [] as ToldRow[],
+    read: [] as ToldRow[],
+  };
   for (const c of changes) {
     if (c.part) continue;
+    const pile: Pile["pile"] = reads.has(c.key) ? "read" : same.has(c.key) ? "same" : "to-show";
     const parts = changes.flatMap((p) => (p.reason === c.reason && p.part ? [p] : []));
-    const stand = standOf({ key: c.key, parts: parts.map((p) => p.key) }, accepted, commented);
+    const keys = parts.map((p) => p.key);
+    const stand =
+      pile === "read"
+        ? [c.key, ...keys].some((k) => spoken.has(k))
+          ? "commented"
+          : "read"
+        : standOf({ key: c.key, parts: keys }, accepted, commented);
     const some = parts.filter((p) => accepted.has(p.key)).map((p) => p.part?.name ?? "");
     out[stand].push({
       n: c.n,
       name: c.reason.name,
-      ...(stand === "accepted" && [c, ...parts].some((x) => unseen.has(x.key))
-        ? { unseen: true as const }
-        : {}),
-      ...(stand !== "accepted" && some.length ? { parts: some } : {}),
+      ...(stand !== "accepted" && stand !== "read" && some.length ? { parts: some } : {}),
+      pile,
     });
   }
-  const held = holdingNotes(review.branchNotes, review.rounds).filter((n) => n.change);
+  const held = holdingNotes(withoutAsks(review).branchNotes, review.rounds).filter((n) => n.change);
   const here = [...notesByChange(held, changes).values()].flat().length;
   return { ...out, untold: untoldOf(told).map(placeOf), strays: held.length - here };
 }

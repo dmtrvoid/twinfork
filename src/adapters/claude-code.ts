@@ -6,13 +6,15 @@
 import { existsSync, readFileSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { delimiter, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
+import type { FolderState } from "../chat-work.js";
+import { offer } from "../text/offer-words.js";
 import { signInLines } from "../text/sign-in-words.js";
 import { UPDATE } from "../text/update-words.js";
 import { updateAvailable } from "../update/check.js";
 import { packageVersion } from "../version.js";
 import { OPEN_COMMAND_FILE } from "./agents-block.js";
-import { mergeToTell } from "./claude-code-merged.js";
+import { knownOf, mergeToTell } from "./claude-code-merged.js";
 import { openSessions, resumableSession } from "./claude-code-resume.js";
 import {
   rememberTold,
@@ -31,7 +33,6 @@ import {
   type ReviewLink,
   ReviewSnapshotError,
   type TurnState,
-  type WorkOnMain,
 } from "./types.js";
 
 const AGENT = "claude-code";
@@ -57,10 +58,14 @@ interface Remembered {
   tip: string | null;
   /** The snapshot failure it has already said. */
   failure: string | null;
-  /** The work not committed on main as the session started: not the session's (`WorkOnMain.work`). */
-  mainBefore: string | null;
-  /** The work on main it has already told the agent to move. */
-  mainSaid: string | null;
+  /** The branches whose review the person asked for in this chat: on any other the hooks do nothing. */
+  asked: string[];
+  /** The one question about Twinfork was put to this chat: before it asked, or since its last review was over. */
+  offered: boolean;
+  /** The review asked for here is over, and seen so by a hook: `start` and `offered` count from then. */
+  over: boolean;
+  /** The folder as the chat began: what it changed is told from here. */
+  start: FolderState | null;
 }
 
 async function remembered(file: string): Promise<Remembered> {
@@ -69,20 +74,18 @@ async function remembered(file: string): Promise<Remembered> {
     return {
       tip: str(state?.tip),
       failure: str(state?.failure),
-      mainBefore: str(state?.mainBefore),
-      mainSaid: str(state?.mainSaid),
+      asked: Array.isArray(state?.asked) ? state.asked.map(String) : [],
+      offered: state?.offered === true,
+      over: state?.over === true,
+      start: (state?.start as FolderState | undefined) ?? null,
     };
   } catch {
-    return { tip: null, failure: null, mainBefore: null, mainSaid: null };
+    return { tip: null, failure: null, asked: [], offered: false, over: false, start: null };
   }
 }
 
 /** Change some fields of a session's file and keep the rest; a null value removes the field. */
-async function note(
-  dir: string,
-  file: string,
-  patch: Record<string, string | number | null>,
-): Promise<void> {
+async function note(dir: string, file: string, patch: Record<string, unknown>): Promise<void> {
   await mkdir(dir, { recursive: true });
   let body: Record<string, unknown> = {};
   try {
@@ -99,13 +102,30 @@ async function note(
 
 /** The usual notice was said at `tip`: whatever was held against the session before it is closed. */
 const remember = (dir: string, file: string, tip: string) =>
-  note(dir, file, { tip, failure: null, mainSaid: null, limit: null });
+  note(dir, file, { tip, failure: null });
 
-/** Was the session's last word from this hook «put it right and finish again» — a snapshot not taken, or work on main? */
-async function toldToFinishAgain(ctx: AdapterContext, cwd: string, sessionId: string) {
-  const dir = await ctx.stateDir(cwd, AGENT);
-  const was = await remembered(sessionFile(dir, sessionId, "json"));
-  return was.failure !== null || was.mainSaid !== null;
+/** A session the keeper continued by itself (portal/wake.ts) works on the comments of a review: that is what it is for. */
+const continued = () => !!process.env.TWINFORK_HEADLESS;
+
+/** The person asked for a review in this chat, of whatever branch: Twinfork is no news to it. */
+const knowsReview = (was: Remembered) => continued() || was.asked.length > 0;
+
+/** The person asked for the review of the branch the folder is on, in this very chat. Another chat's review is not this one's. */
+const isAsked = (was: Remembered, branch: string | null) =>
+  continued() || (branch !== null && was.asked.includes(branch));
+
+/** `AgentAdapter.asked`: the command the agent ran at the person's word says so; the hooks only read it. */
+async function rememberAsked(dir: string, sessionId: string, branch: string, root: string) {
+  try {
+    const file = sessionFile(dir, sessionId, "json");
+    const { asked } = await remembered(file);
+    // The comments and the merges there now are not news to its watcher, what comes later is.
+    await rememberTold(root, dir, sessionId);
+    await knownOf(dir, sessionId);
+    if (!asked.includes(branch)) await note(dir, file, { asked: [...asked, branch] });
+  } catch {
+    // the memory is a convenience; the command it came with goes on
+  }
 }
 
 /**
@@ -160,7 +180,7 @@ export const SCENARIO_ASK = [
  */
 export const REASONS_ASK = [
   "Then bring `.twinfork/reasons.json` up to this commit (the format of the review block): every changed line in a reason,",
-  "each reason with the steps you walked to it in the running app, a new feature or a block replaced by another as one reason with parts;",
+  "each reason with the steps you walked to it in the running app (its `cannot` only when no step can show it), a new feature or a block replaced by another as one reason with parts;",
   "and in its `decisions` what you settled without the person: numbers, limits, defaults, an order, what is gone;",
   "check it with `npx --no-install twinfork replay --reasons`",
   "and fix what it reports, then commit it. Twinfork shows the branch by these reasons.",
@@ -175,7 +195,7 @@ export const REASONS_ASK = [
 export const NEXT_WORD = [
   "Then tell the person in one line that the change is in the review, and stop: change no code on your own.",
   "Their next word comes from the review (comments arrive in .twinfork/feedback.md) or right here in the chat:",
-  "a request in the chat is the next step on this same branch, and the review shows it as a new round.",
+  "a request in the chat is the next step on this same branch, and the review offers it to the person as a newer version.",
 ].join("\n");
 
 /** A session's first notice: where the review is, and that the person sees it before the agent goes on. */
@@ -184,6 +204,17 @@ export const OPEN_FIRST = (link: Pick<ReviewLink, "branch" | "url">): string[] =
   "Open it for the person now, before anything below, unless they have it open already: in the Claude desktop app call",
   "preview_start with this URL (the Browser pane); elsewhere show them the link in one line. The page shows what is being",
   "prepared, and how to open the review once it is ready: do not wait for the person, go on.",
+];
+
+/** The review was not moved to this code: the way to check the reasons there, and what the person sees. */
+const notMoved = (reasons: boolean): string[] => [
+  "The review still shows the version the person was looking at; a line over the pages offers them this one, and they move to",
+  "it with “Show latest”.",
+  ...(reasons
+    ? [
+        "Before you play your reasons in it, bring it to this code yourself, once a turn: `npx --no-install twinfork review --reasons-follow`.",
+      ]
+    : []),
 ];
 
 function blockReason(
@@ -201,9 +232,12 @@ function blockReason(
     SCENARIO_ASK,
     // The reasons mode off (`reasons: off`): the agent is not asked for `.twinfork/reasons.json`.
     ...(link.reasons ? [REASONS_ASK] : []),
+    ...(link.waiting ? notMoved(link.reasons) : []),
     ...(window === "shown"
       ? [
-          `The review of ${link.branch} now shows this change as a new round: ${link.url}`,
+          link.waiting
+            ? `The review of ${link.branch}: ${link.url}`
+            : `The review of ${link.branch} now shows this change as a new round: ${link.url}`,
           "It is open already; call preview_start with this URL again only if the person closed it.",
         ]
       : []),
@@ -241,34 +275,54 @@ async function sayFailure(
 }
 
 /**
- * The agent worked on the main branch: how to move the work to one of its own. The finish that follows is looked at
- * again (`toldToFinishAgain`), and the review comes up with its usual notice. The hook cannot tell whose an edit made
- * during the session is — the agent can, so the last line is its way out.
+ * No review goes on in this chat — none was asked for, or the one asked for is over: nothing is started, and it may be asked once — after a turn that changed what a
+ * screen shows. Not while the agent's own work still goes on, nor where nobody sits at the chat (`claude -p`, the SDK).
  */
-const mainReason = (main: string): string =>
-  [
-    `The uncommitted work in this folder is on ${main}. Twinfork reviews a branch against ${main}, so this work is in no review.`,
-    "Move it to a branch: `git switch -c <short-name-of-the-work>`. The uncommitted work moves with the folder, nothing is lost.",
-    "Then finish again: Twinfork brings the review of this work up and says what it needs from you.",
-    `If these changes are not yours, or the person asked for them to stay on ${main}, leave them as they are and stop.`,
-  ].join("\n");
-
-/**
- * The work this session left on main, said once per state of it. What was there as the session started is not its work;
- * a session with nothing remembered speaks of any: it started before the plugin was there, or on a clean folder.
- */
-async function sayOnMain(
+async function offerOnce(
   ctx: AdapterContext,
   cwd: string,
-  sessionId: string,
-  { main, work }: WorkOnMain,
+  file: string,
+  was: Remembered,
+  input: Record<string, unknown>,
 ): Promise<string> {
-  const dir = await ctx.stateDir(cwd, AGENT);
-  const file = sessionFile(dir, sessionId, "json");
-  const was = await remembered(file);
-  if (work === was.mainBefore || work === was.mainSaid) return "";
-  await note(dir, file, { mainSaid: work });
-  return JSON.stringify({ decision: "block", reason: mainReason(main) });
+  if (was.offered || hasWorkOfItsOwn(input)) return "";
+  if (process.env.CLAUDE_CODE_ENTRYPOINT?.startsWith("sdk")) return "";
+  const dir = dirname(file);
+  // A session older than the plugin: what it changed before is not known, so it is counted from now.
+  if (!was.start) {
+    await note(dir, file, { start: await ctx.folder(cwd) });
+    return "";
+  }
+  const showable = await ctx.showable(cwd, was.start);
+  if (!showable.files.length) {
+    // Looked at once: the next turn is counted from here.
+    await note(dir, file, { start: showable.now });
+    return "";
+  }
+  await note(dir, file, { offered: true });
+  return JSON.stringify({
+    decision: "block",
+    reason: offer({ ...showable, again: was.asked.length > 0 }),
+  });
+}
+
+/**
+ * The review this chat asked for is over — merged, stopped, removed: nothing of it goes on by itself. New work may be asked
+ * about once more (`offerOnce`), counted from the first hook that finds it over: a prompt, else the stop of the turn it ended in.
+ */
+async function reviewOver(
+  ctx: AdapterContext,
+  cwd: string,
+  file: string,
+  was: Remembered,
+): Promise<boolean> {
+  if (continued() || !was.asked.length || (await ctx.reviewOpen(cwd, was.asked))) return false;
+  // `tip` goes too: the next review is told with its window and its rules, as a first one is.
+  if (!was.over) {
+    const from = { over: true, offered: false, start: await ctx.folder(cwd), tip: null };
+    await note(dirname(file), file, from);
+  }
+  return true;
 }
 
 /**
@@ -280,13 +334,16 @@ async function askedAbout(ctx: AdapterContext, cwd: string, was: string, tip: st
   return was === tip || !(await ctx.codeMoved(cwd, was, tip).catch(() => true));
 }
 
-/** The session of a hook's input and its turn, told to the keeper; nothing here fails the session. */
+/** The session of a hook's input and its turn, told to the keeper when the chat asked for a review; nothing here fails the session. */
 async function sayTurn(stdin: string, ctx: AdapterContext, state: TurnState): Promise<void> {
   const input = parseObject(stdin);
   const cwd = str(input?.cwd);
   const sessionId = str(input?.session_id);
+  if (!cwd || !sessionId) return;
+  const dir = await ctx.stateDir(cwd, AGENT).catch(() => null);
+  if (!dir || !knowsReview(await remembered(sessionFile(dir, sessionId, "json")))) return;
   const waits = state === "ended" && hasWorkOfItsOwn(input);
-  if (cwd && sessionId) await ctx.turn(cwd, sessionOf(sessionId), state, waits).catch(() => {});
+  await ctx.turn(cwd, sessionOf(sessionId), state, waits).catch(() => {});
 }
 
 /**
@@ -306,11 +363,23 @@ function hasWorkOfItsOwn(input: Record<string, unknown> | null): boolean {
   );
 }
 
+/** A prompt of a chat whose review ended since its last turn (`reviewOver`). */
+async function lookOver(stdin: string, ctx: AdapterContext): Promise<void> {
+  const input = parseObject(stdin);
+  const cwd = str(input?.cwd);
+  const sessionId = str(input?.session_id);
+  if (!cwd || !sessionId) return;
+  const file = sessionFile(await ctx.stateDir(cwd, AGENT), sessionId, "json");
+  await reviewOver(ctx, cwd, file, await remembered(file));
+}
+
 /**
  * The UserPromptSubmit hook: a turn begins. It runs in the background (`async` in hooks.json) at every prompt of every
  * repository, and says nothing: what it printed would go to the model with the prompt.
  */
 export async function promptHook(stdin: string, ctx: AdapterContext): Promise<string> {
+  // First: what the turn is about to change is counted from the folder as it is now.
+  await lookOver(stdin, ctx).catch(() => {});
   await sayTurn(stdin, ctx, "began");
   return "";
 }
@@ -323,8 +392,8 @@ export async function stopHook(stdin: string, ctx: AdapterContext): Promise<stri
 }
 
 /**
- * Once per new code of the branch it makes the model tell the person where to
- * accept the work; otherwise it stays silent so it never gets in the way.
+ * In a chat that asked for a review of this branch: once per new code of the branch it makes the model tell the person where
+ * to accept the work. In any other chat it starts nothing (`offerOnce`).
  */
 async function stopWord(stdin: string, ctx: AdapterContext): Promise<string> {
   try {
@@ -333,43 +402,47 @@ async function stopWord(stdin: string, ctx: AdapterContext): Promise<string> {
     const sessionId = str(input.session_id);
     const cwd = str(input.cwd);
     if (!sessionId || !cwd) return "";
+    const dir = await ctx.stateDir(cwd, AGENT);
+    const file = sessionFile(dir, sessionId, "json");
+    const was = await remembered(file);
+    if (!knowsReview(was)) return await offerOnce(ctx, cwd, file, was, input);
+    if (await reviewOver(ctx, cwd, file, was))
+      return was.over ? await offerOnce(ctx, cwd, file, was, input) : "";
+    if (was.over) await note(dir, file, { over: null });
+    if (!isAsked(was, await ctx.branch(cwd))) return "";
     // The stop that follows a block arrives with `stop_hook_active`. After the usual notice it is the end of the turn:
-    // silence, the review is not asked. After a block that told the agent to put the state right and finish again (the
-    // snapshot not taken, work on main) it is the finish that was asked for, and the hook looks again. No loop: on such a
-    // finish work on main is not said again, a snapshot's failure is said once per reason, the notice once per tip.
-    if (input.stop_hook_active === true && !(await toldToFinishAgain(ctx, cwd, sessionId)))
-      return "";
+    // silence, the review is not asked. After the question (the person said «Show», no notice yet) and after a block that
+    // told the agent to put the snapshot right and finish again the hook looks. No loop: a snapshot's failure is said once
+    // per reason, the notice once per tip.
+    if (input.stop_hook_active === true && was.tip !== null && was.failure === null) return "";
 
     // A failure is silence, the full limit of live reviews (`ReviewLimitError`) too: the
     // README says the hook «stays silent» there; holding the agent's stop over a limit the person lifts was a block.
     // The one exception: the snapshot of uncommitted work not taken — without the work the review
     // would show something other than what the agent did, so the agent hears the reason, once.
-    const link = await ctx.ensureReview(cwd, sessionOf(sessionId)).catch((e: unknown) => {
+    const link = await ctx.followReview(cwd, sessionOf(sessionId)).catch((e: unknown) => {
       if (e instanceof ReviewSnapshotError) return e;
       throw e;
     });
     if (link instanceof ReviewSnapshotError)
       return await sayFailure(ctx, cwd, sessionId, link.message);
     if (!link) return "";
-    // Told once a turn: an agent that edits on and stays on main is not stopped a second time over its newer work.
-    if ("work" in link)
-      return input.stop_hook_active === true ? "" : await sayOnMain(ctx, cwd, sessionId, link);
 
-    const dir = await ctx.stateDir(cwd, AGENT);
-    const file = sessionFile(dir, sessionId, "json");
     await note(dir, file, facts(sessionId, cwd, link.branch, input));
-    const was = await remembered(file);
     if (was.tip !== null && (await askedAbout(ctx, cwd, was.tip, link.tip))) {
-      if (was.failure || was.mainSaid) await note(dir, file, { failure: null, mainSaid: null });
+      if (was.failure) await note(dir, file, { failure: null });
       return "";
     }
 
-    // A review that came up closes the failure and the work on main: the same later is news again.
+    // A review that came up closes the failure: the same later is news again.
     await remember(dir, file, link.tip);
     // An agent the keeper continued by itself (portal/wake.ts) has no one to show a review window to. Otherwise a session
     // that showed the review at an earlier tip has its window open: the new round is news, not a new window.
-    const window = process.env.TWINFORK_HEADLESS ? "headless" : was.tip === null ? "new" : "shown";
-    const reason = blockReason(link, sessionId, watching(dir, sessionId), window);
+    const window = continued() ? "headless" : was.tip === null ? "new" : "shown";
+    // The rules of a review come with it: no chat hears them before one is asked for in it.
+    const rules = was.tip === null ? await ctx.guide(cwd) : null;
+    const notice = blockReason(link, sessionId, watching(dir, sessionId), window);
+    const reason = rules ? `${notice}\n\n${rules}` : notice;
     return JSON.stringify({ decision: "block", reason });
   } catch {
     return "";
@@ -396,25 +469,28 @@ export async function statusLine(stdin: string, ctx: AdapterContext): Promise<st
 }
 
 /**
- * The SessionStart hook: in a repository reviewed in Twinfork the session gets the block for the
- * agent as its context — nobody pastes it into CLAUDE.md — and «Branches» shows the session on its
- * branch before any change. Elsewhere silence.
+ * The SessionStart hook. A new chat hears nothing of Twinfork and nothing is started for it: the hook only notes how the
+ * folder stands, to tell later what the chat changed. One that goes on (`resume`, `compact`) with a review asked for in it
+ * gets the review's rules again, and «Branches» shows it on its branch.
  */
 export async function sessionStart(stdin: string, ctx: AdapterContext): Promise<string> {
   try {
     const input = parseObject(stdin);
     const cwd = str(input?.cwd);
-    const guide = cwd ? await ctx.guide(cwd) : null;
-    if (!cwd || !guide) return "";
     const sessionId = str(input?.session_id);
-    let merged = "";
-    if (sessionId) {
+    const guide = cwd ? await ctx.guide(cwd) : null;
+    if (!cwd || !guide || !sessionId) return "";
+    const dir = await ctx.stateDir(cwd, AGENT);
+    const file = sessionFile(dir, sessionId, "json");
+    const was = await remembered(file);
+    if (!was.start) await note(dir, file, { start: await ctx.folder(cwd) });
+    if (!knowsReview(was)) return "";
+    // Its review may be merged and the folder on main by now: the news of that is still this chat's.
+    if (isAsked(was, await ctx.branch(cwd)))
       await ctx.connect(cwd, sessionOf(sessionId)).catch(() => {});
-      await endedAt(ctx, cwd, sessionId, null);
-      await told(ctx, cwd, sessionId);
-      merged = await mergedMeanwhile(ctx, cwd, sessionId);
-      if (NEW_SESSION.has(input?.source)) await rememberMain(ctx, cwd, sessionId);
-    }
+    await endedAt(ctx, cwd, sessionId, null);
+    await told(ctx, cwd, sessionId);
+    const merged = await mergedMeanwhile(ctx, cwd, sessionId);
     const context = [guide, merged, await updateParagraph()].filter(Boolean).join("\n\n");
     return JSON.stringify({
       hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: context },
@@ -461,7 +537,7 @@ async function markEnded(dir: string, sessionId: string, at: number | null): Pro
 async function told(ctx: AdapterContext, cwd: string, sessionId: string): Promise<void> {
   try {
     const dir = await ctx.stateDir(cwd, AGENT);
-    await rememberTold(await ctx.root(cwd), dir, sessionId, !!process.env.TWINFORK_HEADLESS);
+    await rememberTold(await ctx.root(cwd), dir, sessionId, continued());
   } catch {
     // the memory is a convenience; a hook never fails the session
   }
@@ -478,24 +554,6 @@ async function mergedMeanwhile(
     return (await mergeToTell(await ctx.merges(cwd), dir, sessionId, "started")) ?? "";
   } catch {
     return ""; // the memory is a convenience; a hook never fails the session
-  }
-}
-
-/**
- * The `source` of a SessionStart with no work of the session behind it. After the others (`resume`, `compact`, `fork`)
- * what is not committed may be the session's own, and must not be taken for the person's.
- */
-const NEW_SESSION: ReadonlySet<unknown> = new Set(["startup", "clear"]);
-
-/** The work not committed on main before the session's first edit: the Stop hook does not take it for the session's. */
-async function rememberMain(ctx: AdapterContext, cwd: string, sessionId: string): Promise<void> {
-  try {
-    const before = await ctx.workOnMain(cwd);
-    if (!before) return;
-    const dir = await ctx.stateDir(cwd, AGENT);
-    await note(dir, sessionFile(dir, sessionId, "json"), { mainBefore: before.work });
-  } catch {
-    // the memory is a convenience; a hook never fails the session
   }
 }
 
@@ -630,7 +688,7 @@ export function checkClaudeCode(
     return {
       ready: true,
       lines: [
-        "Claude Code: ready — an agent session in this repository shows on «Branches», its work after each turn.",
+        "Claude Code: ready — ask for a review in a chat (“show it in Twinfork” or /twinfork-open); no other chat is touched.",
       ],
     };
   }
@@ -653,6 +711,7 @@ export const claudeCodeAdapter: AgentAdapter = {
   // Not by `CLAUDECODE`: an editor's extension sets it in the person's own terminals too.
   shellSession: (env) => env.CLAUDE_CODE_SESSION_ID || null,
   chatScheme: "claude",
+  asked: rememberAsked,
   run: runClaudeCode,
   wakeState: wakeStateOf,
   openSessions,

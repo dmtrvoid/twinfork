@@ -34,6 +34,17 @@ export const savedDone = (name: string) => `Point “${name}” saved. Pages rel
 export const resetFailed = (error: string) => `Reset failed: ${error}`;
 export const saveFailed = (error: string) => `Point not saved: ${error}`;
 
+/** A change's way was played on data somebody has changed since the review began, and did not get to the change: its card. */
+export const OLD_DATA_WORDS = {
+  /** `what` — as the step names it: “Pay”. */
+  gone: (what: string) => `there is no ${what} to press any more.`,
+  changed: "The data has changed since the review began.",
+  unsure: "The data may have changed since the review began.",
+  takes:
+    "Both versions can go back to the data they began with. What you added or changed yourself goes too; your decisions stay.",
+  button: "↺ Put the data back and show",
+} as const;
+
 /** The journal of the version's step that starts it again after a reset or a save. */
 export const journalReset = (name: string) => `database reset to the point “${name}”`;
 export const journalSaved = (name: string) => `database saved as the point “${name}”`;

@@ -22,6 +22,8 @@ export interface RepeatsHost {
   /** A second ask starts / ended: the version's request in flight, as the proxy's are. */
   started(t0: number): void;
   ended(): void;
+  /** A request the page did not make is asked of the version. */
+  asked?(request: { method: string; path: string }): void;
   /** Base answered `trace`'s request `again` when asked once more. */
   learn(trace: Trace, again: Reanswer): void;
 }
@@ -105,6 +107,7 @@ export class Repeats {
     this.asked.push(span);
     if (this.asked.length > MAX_SPANS) this.asked.shift();
     this.host.started(span.t0);
+    this.host.asked?.({ method, path });
     return span;
   }
 

@@ -66,8 +66,8 @@ export const MARK_PRESS = {
   select: "Show this change",
   accept: "Accept",
   undo: "Undo accept",
-  /** Nothing of the change was on screen: its card has the button that accepts it so. */
-  unseen: "Not shown yet — its card accepts it without seeing",
+  /** Nothing of the change was on screen: only what was shown is accepted. */
+  unseen: "Not shown yet — look at it first",
 } as const;
 
 /** The glyph in front of a verdict in the callout. */
@@ -145,21 +145,37 @@ export const DECISION = {
 
 /**
  * The project's folder around a merge while main is open nowhere: the merge does not switch it. Before the press, after it,
- * and the button that takes the folder to main. The branch's name goes between `stays`/`still` and the rest.
+ * and the quiet button that takes the folder to main. The branch's name goes between `stays` and the rest.
  */
 export const FOLDER = {
   stays: "Your folder stays on",
-  staysWhere: "Your folder stays where it is.",
-  still: "Your folder is still on",
-  stillWhere: "Your folder is still where it was.",
-  /** The folder is on the reviewed branch: its agent works there. */
-  goOn: ": the agent can go on there.",
-  switch: (main: string) => `Switch folder to ${main}`,
+  staysWhere: "Your folder stays where it is",
+  /** After the merge, the folder on the reviewed branch: its agent works there. */
+  goOn: ", the agent goes on there",
+  switch: (main: string) => `Switch to ${main}`,
   switched: (main: string) => `Your folder is on ${main} now.`,
   notSwitched: (why: string) => `The folder was not switched. ${why}`,
   /** The command line, after «Merged …»; `quoted` — the path for a shell. */
   cli: (path: string, branch: string | null, main: string, quoted: string) =>
     `${path} is still ${branch ? `on ${branch}` : "where it was"}. To go to ${main} there: git -C ${quoted} switch ${main}`,
+} as const;
+
+/** Compare the branch with main again; `quoted` — its name for a shell. */
+export const wholeCommand = (quoted: string): string => `npx twinfork branch ${quoted} --whole`;
+
+/** The merge of a branch that stands on another one main does not have. */
+export const STANDS_ON = {
+  /** The head's word in place of «ready to merge», also of `twinfork status`. */
+  hold: "another branch goes first",
+  title: (from: string) => `${from} goes into main first`,
+  text: (branch: string, from: string) =>
+    `${branch} began on ${from}, and that work is not in main yet. A merge now would bring it along, looked at or not.`,
+  way: (from: string) => `Accept and merge ${from}, then merge this one.`,
+  open: (from: string) => `Open the review of ${from}`,
+  both: "Or review both together:",
+  /** The merge's own refusal; `left` — what it left behind, `both` — the command. */
+  refused: (branch: string, from: string, main: string, left: string, both: string) =>
+    `${branch} began on ${from}, and that work is not in ${main} yet: a merge would bring it along. ${left}: accept and merge ${from} first, or review both together — ${both}`,
 } as const;
 
 /**
@@ -227,18 +243,29 @@ export const END = {
   comments: {
     title: (k: number) => `Review finished · ${count(k, "comment", "comments")}`,
     more: (n: number) => `and ${n} more`,
-    text: "Send them back: the agent picks them up and commits to this branch. When it does, a new round opens here by itself — only what it changed is looked at again.",
+    text: "Send them back: the agent picks them up and commits to this branch. When it has, a line over the pages offers the new version — only what it changed is looked at again.",
   },
   sent: {
     title: (k: number) => `Sent to agent · ${count(k, "comment", "comments")}`,
     text: (branch: string) =>
-      `Waiting for a new commit on ${branch}. A new round opens here by itself — accepted items that did not change stay accepted.`,
+      `Waiting for a new commit on ${branch}. A line over the pages will offer the new version — accepted items that did not change stay accepted.`,
   },
+  /** The window of the merge and the card of the review opened again say the same: it is over, nothing is left to do. */
   merged: {
     title: DECISION.merged,
-    text: (branch: string) =>
-      `${branch} is in main and this review is closed — the list is its record. If the agent keeps working on this branch, its next commit opens a new round from the merge point; “Follow the branch” on the review's status page rebuilds it without a click.`,
-    stopped: "Environments are stopped.",
+    text: (branch: string) => `${branch} is in main, this review is its record.`,
+    /**
+     * `round` — the agent's next code on this branch opens here by itself (the review is up, or marked «Follow the branch»);
+     * else nothing is promised: the next review starts when the person asks for it.
+     */
+    over: (round: boolean) =>
+      `That is all. Ask the agent for the next thing${round ? " — its work opens here as a new round" : ""}.`,
+    stops: "Both versions stop by themselves.",
+    stopped: "Both versions are stopped.",
+    /** The status of the review whose versions stopped: the same, and the way back for whoever wants one. */
+    record: (branch: string) =>
+      `${branch} is in main, this review is its record. Both versions are stopped; “Start environments” brings them back.`,
+    done: "Done",
   },
   /**
    * The branch was set back to a main that moved on — git
@@ -320,7 +347,7 @@ export const NOT_TAKEN = {
   /** The end card, in place of «Sent to agent» while nobody has taken it. */
   cardTitle: (k: number) => `Saved in the branch · ${count(k, "comment", "comments")}`,
   cardText: (branch: string) =>
-    `Nobody has taken it yet — the head says how to bring the agent back. Waiting for a new commit on ${branch}; a new round opens here by itself.`,
+    `Nobody has taken it yet — the head says how to bring the agent back. Waiting for a new commit on ${branch}; a line over the pages will offer the new version.`,
 } as const;
 
 /**
@@ -426,10 +453,6 @@ export const TOLD_COUNT = {
   commented: (n: number) => `${n} commented`,
   /** Under the list, over the merge: nothing is left to decide. */
   allAccepted: (n: number) => (n === 1 ? "The change is accepted" : `All ${n} changes accepted`),
-  /** A row's mark, for a screen reader. */
-  unseenMark: "accepted without seeing it",
-  left: (n: number) => `${n} left`,
-  leftHint: "Open the next change to decide on",
   /** «Send back to agent» there: what goes, by number. */
   sendComments: (n: number) => `Send ${count(n, "comment", "comments")} to agent`,
   /** They went: the button opens who takes them. */
@@ -438,7 +461,6 @@ export const TOLD_COUNT = {
   openBox: "Not decided — you decide on them in the next round",
   partsTaken: (names: readonly string[]) => `accepted in part: ${names.join(", ")}`,
   waits: "comment waiting for agent",
-  notDecided: "not decided",
   more: (n: number) => `${n} more`,
   mergeTitle: (n: number) => `Merge with ${count(n, "change", "changes")} not accepted?`,
   mergeComments: "Merge with comments not answered?",
@@ -456,7 +478,7 @@ export const AGENT_WORK = {
         ? `${agent} is working on your comment`
         : `${agent} is working · ${answered} of ${count(sent, "comment", "comments")} done`,
   chat: (agent: string) => `${agent} is working · asked in its chat`,
-  chatNote: "Nothing was sent from here. A new round comes when it commits.",
+  chatNote: "Nothing was sent from here. The version you see stays until you press “Show latest”.",
 } as const;
 
 /** Twinfork's own list of a branch told as changes: a check under them, it holds the merge only where the person spoke. */
@@ -620,9 +642,6 @@ export const QUIET = {
   title: "Only code changed — no difference found by the comparison",
   sub: (files: number, pages: number) =>
     `${count(files, "file", "files")}${pages ? ` · ${count(pages, "page", "pages")} compared` : ""} · comments, whitespace, import order or types only`,
-  /** One edit made in many files (a moved import path): one line, `editShape` of src/branchmap/edit-shape.ts. */
-  sameEdit: (n: number) => `Same edit in ${n} files`,
-  otherEdits: (n: number) => `Other edits · ${count(n, "file", "files")}`,
   /** A file's edit the comparison does not read holds the merge until a person looks. */
   cannotSee: {
     title: "Comparison cannot see this edit",
@@ -718,23 +737,6 @@ export const FILE_CARD = {
   changesRows: (counts: ReadonlyArray<{ word: string; n: number; more?: true }>) =>
     `changes existing rows (${counts.map((c) => `${c.n} ${c.word}`).join(", ")}${counts.some((c) => c.more) ? " or more" : ""}), no item shows how`,
 } as const;
-
-/**
- * The pages of a route template in words: «/projects/:id» — «project pages», by the segment
- * before its first param; a template without a param is one page — «this page».
- */
-export function pagesWord(template: string): string {
-  const segs = template.split("/").filter(Boolean);
-  const at = segs.findIndex((s) => s.startsWith(":") || s.includes("*"));
-  const word = at > 0 ? segs[at - 1] : undefined;
-  if (!word || word.startsWith(":")) return "this page";
-  const one = /ies$/.test(word)
-    ? word.replace(/ies$/, "y")
-    : /[^s]s$/.test(word)
-      ? word.slice(0, -1)
-      : word;
-  return `${one.replace(/[-_]+/g, " ")} pages`;
-}
 
 /** The external tool a task was set in, by its name (the keys are `TaskSource`). */
 export const TASK_TOOL = { drawbridge: "Drawbridge", agentation: "Agentation" } as const;
@@ -864,9 +866,10 @@ export const HIDDEN = {
 
 /**
  * The merge refuses a branch whose merge-base with main is not
- * the base its review was done on — the agent took main in after the check; the keeper's next round is against it.
+ * the base its review was done on — the agent took main in after the check; the next round is against it.
  */
-export const BASE_MOVED = "The branch took in main after the check — wait for the new round";
+export const BASE_MOVED =
+  "The branch took in main after the check — bring the review to it with “Show latest” and check it";
 
 /**
  * The merge without --force refuses a round that is not checked — the
@@ -882,6 +885,11 @@ export const NOT_COMPARED = {
   here: "Not compared yet — this round's page has not been compared on screen. “Merge anyway” merges it unchecked.",
 } as const;
 
+const movedAfterCheck = (commit: string, back: boolean) =>
+  back
+    ? `The branch went back to ${commit} after the check`
+    : `New commit ${commit} on the branch after the check`;
+
 /**
  * Every refusal of a merge says its reason and the next
  * step, the same in the CLI and the portal, and says «nothing changed» only where nothing did. Paths come quoted for a
@@ -896,12 +904,12 @@ export const mergeRefusals = (left: string) => ({
     `${END.reset.text(branch, sha)} ${END.reset.restore(quoted, sha)}`,
   notReviewed:
     "The branch was not checked yet: the review never came up on its commit — start the review (twinfork review), check it and merge",
-  /** A live review: the keeper takes the new commit up by itself. */
-  newCommit: (commit: string) =>
-    `New commit ${commit} on the branch after the check — another round is needed. ${left}: the review comes up on the new commit by itself; check it and merge`,
-  /** A stopped review: no round comes by itself. */
-  stopped: (commit: string) =>
-    `New commit ${commit} on the branch after the check, and the review is stopped — it does not follow the branch. ${left}: start the review (“Start environments” on its page, or twinfork review), check the new commit and merge`,
+  /** A live review: the version on screen stays until the person moves to the new commit; `back` — to the one the branch was reset to. */
+  newCommit: (commit: string, back = false) =>
+    `${movedAfterCheck(commit, back)} — another round is needed. ${left}: press “Show latest” over the pages, check it and merge`,
+  /** A stopped review. */
+  stopped: (commit: string, back = false) =>
+    `${movedAfterCheck(commit, back)}, and the review is stopped — it does not follow the branch. ${left}: start the review (“Start environments” on its page, or twinfork review), check the new commit and merge`,
   /** The review looked at a snapshot; Twinfork does not merge a snapshot. */
   uncommitted:
     "The review looked at uncommitted changes — commit them, the review comes up on the commit",
@@ -932,6 +940,9 @@ export const mergeRefusals = (left: string) => ({
   /** A file main's folder keeps ignored (a `.env`, say) that the branch commits: git would overwrite it without a word. */
   ignoredInTheWay: (files: string[]) =>
     `${files.join(", ")} in the main folder ${files.length === 1 ? "is" : "are"} ignored by git and the branch commits ${files.length === 1 ? "it" : "them"}: the merge would overwrite ${files.length === 1 ? "it" : "them"}. ${left}: move ${files.length === 1 ? "it" : "them"} aside, or take ${files.length === 1 ? "it" : "them"} out of the branch, and merge again`,
+  /** The branch stands on `from`, not in main; `quoted` — the branch for a shell. */
+  earlier: (branch: string, quoted: string, from: string, main: string) =>
+    STANDS_ON.refused(branch, from, main, left, wholeCommand(quoted)),
   /** The files go in the list under it (`conflicts`), not in the sentence: the CLI prints them once. */
   conflict: (count: number, main: string) =>
     `Merge conflicts with ${main} in ${count} ${count === 1 ? "file" : "files"}. ${left}: send the branch back to the agent (“Send back to agent” in the review) — it merges ${main} and resolves them`,
@@ -956,6 +967,7 @@ export const MERGE_HOLD: Readonly<Record<string, string>> = {
   merged: "merged",
   uncommitted: "commit first",
   stopped: "stopped",
+  earlier: STANDS_ON.hold,
   // A merge that would conflict with main.
   conflict: "merge conflict",
 };
