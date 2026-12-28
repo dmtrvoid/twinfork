@@ -6,8 +6,8 @@ import { agentSourceNotices, thirdPartyNotices } from "./scripts/third-party-not
 
 const root = fileURLToPath(new URL(".", import.meta.url));
 
-/** `src/agent/sheets-fence-early.ts` as one script. */
-export async function sheetsFence(): Promise<string> {
+/** A part of the agent as one script of its own, for pages whose code runs before the agent. */
+async function early(entry: string, name: string): Promise<string> {
   const out = await build({
     configFile: false,
     logLevel: "warn",
@@ -15,17 +15,20 @@ export async function sheetsFence(): Promise<string> {
       write: false,
       minify: false,
       lib: {
-        entry: fileURLToPath(new URL("./src/agent/sheets-fence-early.ts", import.meta.url)),
+        entry: fileURLToPath(new URL(entry, import.meta.url)),
         formats: ["iife"],
-        name: "TwinforkSheetsFence",
+        name,
       },
     },
   });
   const [made] = [out].flat() as Array<{ output: Array<{ code?: string }> }>;
   const code = made?.output[0]?.code;
-  if (!code) throw new Error("the fence script was not built");
+  if (!code) throw new Error(`${entry} was not built`);
   return code;
 }
+
+export const sheetsFence = () => early("./src/agent/sheets-fence-early.ts", "TwinforkSheetsFence");
+export const pageClock = () => early("./src/agent/clock-early.ts", "TwinforkClock");
 
 export default defineConfig({
   plugins: [
@@ -45,10 +48,11 @@ export default defineConfig({
       },
     },
     {
-      // The fence of the person's Google Sheets, beside the agent: a script of its own for pages whose code runs first.
-      name: "twinfork-sheets-fence",
+      // The fence of the person's Google Sheets and the page's moved clock, beside the agent.
+      name: "twinfork-early",
       async generateBundle() {
         this.emitFile({ type: "asset", fileName: "sheets-fence.js", source: await sheetsFence() });
+        this.emitFile({ type: "asset", fileName: "clock.js", source: await pageClock() });
       },
     },
   ],

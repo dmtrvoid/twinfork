@@ -572,6 +572,10 @@ export function pinDatabaseAddresses(
   return notes;
 }
 
+/** Whether a value leads to a Postgres, wherever it is. */
+export const leadsToPostgres = (env: Record<string, string>): boolean =>
+  findAddresses(env, [5432]).some((a) => a.certain);
+
 /**
  * The config has no `database`, so there is nothing to turn the addresses to: nothing is rewritten
  * or removed, a Postgres on this machine stops the step (`no-database`), an address elsewhere — or

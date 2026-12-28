@@ -2,6 +2,7 @@
 // of them — a scenario file, a route attached to a list entry and a mirrored click are the
 // same steps, executed by the same engine in both versions.
 
+import { withoutFragment } from "../text/address.js";
 import { counted } from "../text/labels.js";
 import type { Side } from "../types.js";
 import { type Anchor, anchorKey, anchorName, type Point } from "./anchor.js";
@@ -23,6 +24,11 @@ export type Step =
        */
       count?: number;
     }
+  /**
+   * The pointer comes over the target and stays there until a later step takes it elsewhere or the person's own hand moves
+   * it: what the page draws under it is the state the step leads to.
+   */
+  | { type: "hover"; target: Anchor; at?: Point }
   /**
    * The final value of a field, not keystrokes. Checkbox / radio: "true" | "false"; select:
    * the option value. `enter` — then Enter in this field, in a form or not: the other version presses it there,
@@ -90,6 +96,19 @@ export type Step =
    */
   | { type: "data"; table: string; rows: Array<Record<string, unknown>> }
   /**
+   * The clock of the pages opened from the next `goto` on says this day, in both versions, and goes on from there, until the
+   * scenario ends: «2026-03-01» — that day at this time of it, «2026-03-01T23:55» — that very minute, as the person's own
+   * clock has it; `real` — the machine's again. The page's clock alone: the server and the database keep theirs. Done by no
+   * element, like an answer.
+   */
+  | { type: "date"; date: string }
+  /**
+   * A command of the project run in each version's own folder, on its own database: the nightly job whose change no page starts.
+   * `cwd` — from the root of the repository; `when` — when the app itself runs it, in words after «it runs». Only one the person
+   * allowed runs, and only as they press (src/config/commands.ts). What it wrote stays; the page shows it once it asks again.
+   */
+  | ({ type: "command"; when: string } & ProjectCommand)
+  /**
    * A request to each version's own server past the app's page: the case its form does not let through, as another client
    * sends it. `method` — GET when absent; `path` — with its query, an address of the app; `body` — a text as it is, anything
    * else as JSON. Sent from the version's page, so with its session and through its proxy: the answer is watched as that of
@@ -103,17 +122,39 @@ export type Step =
       body?: unknown;
     };
 
+/** A command of the project as a scenario names it and the config allows it. */
+export interface ProjectCommand {
+  run: string;
+  cwd?: string;
+}
+
 /** Steps the portal does itself through the keeper: the page of a version, the branch's code, can ask for neither. */
-export type KeeperStep = Extract<Step, { type: "answer" | "data" }>;
+export type KeeperStep = Extract<Step, { type: "answer" | "data" | "date" | "command" }>;
 export const isKeeperStep = (s: Pick<Step, "type">): s is KeeperStep =>
-  s.type === "answer" || s.type === "data";
+  s.type === "answer" || s.type === "data" || s.type === "date" || s.type === "command";
+
+export type CommandStep = Extract<Step, { type: "command" }>;
+/** The commands the steps run: a way that has one is played by the person's press alone. */
+export const commandsOf = (steps: readonly Step[]): CommandStep[] =>
+  steps.filter((s) => s.type === "command");
+export const sameCommand = (a: ProjectCommand, b: ProjectCommand): boolean =>
+  a.run === b.run && folderOf(a) === folderOf(b);
+/** The folder a command runs in, one spelling for each: `apps/api` of `./apps/api/`; «.» — the root. */
+export const folderOf = ({ cwd = "." }: ProjectCommand): string =>
+  cwd
+    .split("/")
+    .filter((x) => x && x !== ".")
+    .join("/") || ".";
+/** «pay:approved» of `npm run pay:approved`; any other command whole. */
+export const commandName = (run: string): string =>
+  /^(?:npm|pnpm|yarn|bun) run (\S+)$/.exec(run)?.[1] ?? run;
 
 /**
  * Steps nobody makes on a page: a scenario's alone. A version's page that tells one is not heard — its code is the branch's,
  * and base would be set, or asked, what the branch wants.
  */
 export const isScenarioStep = (s: Pick<Step, "type">): boolean =>
-  isKeeperStep(s) || s.type === "request";
+  isKeeperStep(s) || s.type === "request" || s.type === "hover";
 
 /** «POST /api/expenses»: a step that names a request, in words. */
 const requestOf = (s: { method?: string; path: string }): string =>
@@ -129,6 +170,23 @@ export type AnswerState = (typeof ANSWER_STATES)[number];
 export const ALL_ANSWERS = "*";
 /** Every rule lifted: what a scenario that set one ends with in both versions. */
 export const LIFT_ANSWERS: Step = { type: "answer", path: ALL_ANSWERS, state: "real" };
+
+/** The machine's clock again: what a scenario that set a date ends with in both versions. */
+export const LIFT_DATE: Step = { type: "date", date: "real" };
+
+const DATE_AT = /^(\d{4})-(\d\d)-(\d\d)(?:T([01]\d|2[0-3]):([0-5]\d))?$/;
+
+/** How far a `date` step moves the clock from `now`, ms; null — `date` is no day of the calendar. */
+export function dateShift(date: string, now: number): number | null {
+  const m = DATE_AT.exec(date);
+  if (!m) return null;
+  const [year, month, day] = [Number(m[1]), Number(m[2]) - 1, Number(m[3])];
+  const to = new Date(now);
+  to.setFullYear(year, month, day);
+  if (to.getMonth() !== month || to.getDate() !== day) return null;
+  if (m[4]) to.setHours(Number(m[4]), Number(m[5]), 0, 0);
+  return to.getTime() - now;
+}
 
 /** A state in the person's words: «empty», «500», «many rows». */
 const STATE_WORD: Record<AnswerState, string> = { empty: "empty", error: "500", many: "many rows" };
@@ -184,7 +242,7 @@ export const isInput = (s: Step): boolean => STEP_KINDS[s.type].input;
 
 /** A step done on an element of the page, as a person does it: what the slow show points at first (showing.ts). */
 export const isPointed = (s: Step): boolean =>
-  ["click", "input", "keys", "key", "drag"].includes(s.type);
+  ["click", "hover", "input", "keys", "key", "drag"].includes(s.type);
 
 /** Escape, Tab or an arrow: a key the engine always carried (`STEP_KEYS`). */
 export const isStepKey = (key: string): key is StepKey =>
@@ -263,6 +321,8 @@ const KIND = { soft: false, untargeted: null, input: false, judged: false } as c
 export const STEP_KINDS: Record<Step["type"], StepKind> = {
   goto: KIND,
   click: { ...KIND, judged: true },
+  // Nothing drawn under the pointer in one version is what the versions differ in, not a step it did not do.
+  hover: KIND,
   input: { ...KIND, input: true },
   scroll: { ...KIND, soft: true, untargeted: "top" },
   wait: { ...KIND, untargeted: "pause" },
@@ -272,6 +332,8 @@ export const STEP_KINDS: Record<Step["type"], StepKind> = {
   // The page is not touched: the proxy answers differently from the next request on.
   answer: { ...KIND, untargeted: "pause" },
   data: { ...KIND, untargeted: "pause" },
+  date: { ...KIND, untargeted: "pause" },
+  command: { ...KIND, untargeted: "pause" },
   request: { ...KIND, untargeted: "pause" },
 };
 
@@ -339,6 +401,8 @@ export type RouteStatus =
       phase?: "login";
       /** Step mode: waiting for «Step ▸» before `step`. */
       paused?: true;
+      /** The page the way starts from is drawn in both versions; it is not at rest yet. */
+      drawn?: true;
     }
   | {
       state: "done";
@@ -368,9 +432,10 @@ export type RouteStatus =
 
 // ---------- the step vocabulary ----------
 
+/** The address is opened whole, with its `#…`; the page it leads to is named without it, as a snapshot's `path` is. */
 export const gotoStep = (path: string): TrailStep => ({
   step: { type: "goto", path },
-  urlAfter: path,
+  urlAfter: withoutFragment(path),
 });
 
 /** The step's target as it was recorded (goto and a page-top scroll have none). */
@@ -435,6 +500,8 @@ export function describeStep(s: Step): string {
       return `go to ${s.path}`;
     case "click":
       return `${CLICK_WORD[s.count ?? 1] ?? "click"} ${anchorName(s.target)}`;
+    case "hover":
+      return `hover over ${anchorName(s.target)}`;
     case "input":
       return s.secret
         ? `type ${anchorName(s.target)} (password)`
@@ -460,6 +527,12 @@ export function describeStep(s: Step): string {
     }
     case "data":
       return `put ${counted(s.rows.length, "row", "rows")} into ${s.table}`;
+    case "date":
+      return s.date === "real"
+        ? "today's date again"
+        : `set the page's date to ${s.date.replace("T", " ")}`;
+    case "command":
+      return `run «${commandName(s.run)}»`;
     case "request":
       return `request ${requestOf(s)}`;
   }

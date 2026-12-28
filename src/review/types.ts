@@ -7,6 +7,7 @@ import type { Entry } from "../compare/list.js";
 import type { ValuePair } from "../data/types.js";
 import type { Cannot } from "../reasons/cannot.js";
 import type { TaskPage, TaskSource, TaskTarget } from "../tasks/types.js";
+import type { Blind } from "../text/uncompared-words.js";
 import type { FileWaits } from "./counting.js";
 
 /**
@@ -405,9 +406,11 @@ export interface EditSubject {
   sought?: true;
   /**
    * Of the pages it is on that were open, those the comparison does not read whole (a canvas, a value it masks): nothing of it
-   * was found there, and that says nothing — the person looks for themselves.
+   * was found there, and that says nothing — the agent is asked for the steps to it, and the person looks where they end.
    */
   unread?: string[];
+  /** Of `unread`, the pages with something the comparison reads nothing of, and what it is: a canvas, a frame. */
+  blind?: Array<{ page: string; has: Array<keyof Blind> }>;
   /** Differences (uids) that come from it or from another edit, and which is not known: it was not shown by them. */
   maybe: string[];
   /**

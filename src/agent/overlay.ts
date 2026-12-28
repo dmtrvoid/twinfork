@@ -4,7 +4,7 @@
 // any site background; beside it the item's number from the portal's list, dark once accepted.
 // The callout under the focused element knows the item's state from its mark. Colours — the
 // portal's kind tokens (palette.ts). No frames.
-import type { FocusDecor, Mark, Seam, TaskCard } from "../compare/protocol.js";
+import type { Clicks, FocusDecor, Mark, Seam, TaskCard } from "../compare/protocol.js";
 import {
   calloutWord,
   DECIDE_IN_PANEL,
@@ -15,7 +15,7 @@ import {
 import { ROUND_WORDS } from "../text/round-words.js";
 import { OVERLAY_ID } from "./capture.js";
 import { covered } from "./covered.js";
-import { parentOf } from "./dom.js";
+import { flatChain, parentOf } from "./dom.js";
 import { DATA_INK, KIND_LOOK, markColour, toneOf } from "./palette.js";
 import { adoptStyles } from "./sheet.js";
 
@@ -36,6 +36,7 @@ const CSS = `
 /* --u: the inverse of the scale the portal draws this page at (the split view, the lens): what the overlay draws is
    as large on the person's screen as at 100 %. Everything sized in px below is multiplied by it. */
 .layer { --u: 1; position: fixed; inset: 0; pointer-events: none; z-index: 2147483647; }
+.layer.soft { opacity: .4; }
 .m { position: fixed; border-radius: 7px; box-sizing: border-box; }
 /* A thin frame in the kind's colour round the element — no
    ring, no halo, no fill: the element is seen at once, its text is not covered. */
@@ -72,6 +73,10 @@ const CSS = `
    in code (\`dimsOf\`), no pointer. */
 .dims { position: fixed; inset: 0; overflow: visible; }
 .seam { position: fixed; height: calc(2px * var(--u)); border-radius: 2px; background: oklch(var(--c)); }
+/* Where an element only the other version has would stand. */
+.seam.gap { height: 0; background: none; border-top: calc(2px * var(--u)) dashed oklch(var(--c)); border-radius: 0; }
+.seam.gap span { top: calc(-11px * var(--u)); left: calc(50% + 14px * var(--u)); transform: none; background: #fff; color: oklch(var(--c));
+  box-shadow: 0 0 0 1.5px oklch(var(--c)); }
 .seam span { position: absolute; left: 50%; transform: translateX(-50%); white-space: nowrap;
   font: 600 11px -apple-system, system-ui, sans-serif; border-radius: 999px;
   top: calc(-9px * var(--u)); color: #fff; background: oklch(var(--c)); padding: 2px 8px; box-shadow: 0 0 0 2px #fff; }
@@ -105,6 +110,10 @@ const CSS = `
 .pin.accepted { background: #262626; }
 /* Under the pointer alone the number takes it: else it would stand between the page and what looks for an element at a point. */
 .pin.over { pointer-events: auto; cursor: pointer; box-shadow: 0 0 0 2px #fff, 0 0 0 4px oklch(var(--c)), 0 1px 4px rgba(0,0,0,.3); }
+/* What the change under the pointer is called, by its frame. */
+.name { position: fixed; scale: var(--u); transform-origin: 0 0; box-sizing: border-box; max-width: 320px; overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; padding: 3px 9px; border-radius: 6px; background: #171717; color: #fafafa;
+  font: 500 12px/18px -apple-system, system-ui, sans-serif; box-shadow: 0 4px 12px rgba(0,0,0,.3); }
 /* Under «Round N» the item's tag sits over its frame's top-left corner, in the kind's colour; an
    accepted one's frame is dashed — the round touched what was accepted. */
 .rtag { position: fixed; scale: var(--u); transform-origin: 0 0; height: 14px; padding: 0 5px; border-radius: 4px;
@@ -183,7 +192,7 @@ export class Overlay {
   /** The person pressed something in the page since the focus: it is no longer dimmed, the ring stays. */
   private lifted = false;
   /** The person's switch is off (H): nothing is drawn, the focus's decor included. */
-  private off = false;
+  off = false;
   private frame = 0;
   /** Modals and popovers seen at the last raise (the overlay itself included). */
   private modals = 0;
@@ -193,10 +202,18 @@ export class Overlay {
    * building the layer anew. The callouts and cards hold text and handlers: built per frame.
    */
   private pool: HTMLElement[] = [];
+  /** The mark each framed element carries (`markedAt`). */
+  private markOf = new Map<Element, Mark>();
   /** The numbers drawn now, in the window's px, and the nodes their marks are of; the last drawn is on top. */
-  private pins: Array<{ i: number; x: number; y: number; node: HTMLElement }> = [];
+  private pins: Array<{ i: number | null; n: number; x: number; y: number; node: HTMLElement }> =
+    [];
   /** Where the person's pointer is, and whether a number is under it. */
   private hand: { x: number; y: number } | null = null;
+  /** With every change framed: the mark a click under the pointer would open, and the number the other version's pointer is on. */
+  private under: Mark | null = null;
+  private told: number | null = null;
+  /** Whose a plain click is: Twinfork's, with the change in hand framed (`one`) or every one (`all`); null — the site's. */
+  clicks: Clicks | null = null;
   private over: HTMLElement | null = null;
   private taken = 0;
 
@@ -253,9 +270,46 @@ export class Overlay {
   ) {
     this.visible = visible;
     this.marks = marks;
+    this.markOf = new Map(
+      marks.flatMap(({ el, mark }) =>
+        mark.style === "ghost" || mark.data === "noise" ? [] : [[el, mark] as const],
+      ),
+    );
     this.seams = seams;
     this.note = note;
     this.schedule();
+  }
+
+  setClicks(clicks: Clicks | null) {
+    if (clicks === this.clicks) return;
+    this.clicks = clicks;
+    if (clicks !== "all") {
+      this.under = null;
+      this.told = null;
+    }
+    this.schedule();
+  }
+
+  /** The portal says something over the page: the frames step back. */
+  setSoft(on: boolean) {
+    this.layer.classList.toggle("soft", on);
+  }
+
+  /** The change the other version's pointer is on. */
+  setAimed(n: number | null) {
+    if (n === this.told) return;
+    this.told = n;
+    this.schedule();
+  }
+
+  /** The number of the change under the person's pointer, with every one framed. */
+  get aimed(): number | null {
+    return this.under ? numberOf(this.under) : null;
+  }
+
+  /** The frames are on the page now. */
+  get drawn(): boolean {
+    return this.visible && !this.off;
   }
 
   /** The person's highlight switch: off — the layer is empty, on — what is set is drawn again, the focus's card too. */
@@ -287,15 +341,54 @@ export class Overlay {
     this.schedule();
   }
 
-  /** The person's pointer moved: the number under it shows it can be pressed. */
-  point(x: number, y: number) {
-    this.hand = { x, y };
-    if ((this.pinUnder(x, y)?.node ?? null) !== this.over) this.schedule();
+  /**
+   * The person's pointer moved (null — out of the page), over `el`: the number under it shows it can be pressed, and with every
+   * change framed the one a click would open stands out.
+   */
+  point(x: number, y: number, el: Element | null): void;
+  point(out: null): void;
+  point(x: number | null, y = 0, el: Element | null = null) {
+    this.hand = x === null ? null : { x, y };
+    const pin = x === null ? null : this.pinUnder(x, y);
+    const was = this.under;
+    this.under =
+      this.clicks !== "all" || x === null
+        ? null
+        : pin
+          ? (this.marks.find((m) => m.mark.n === pin.n)?.mark ?? null)
+          : this.markedAt(el);
+    if ((pin?.node ?? null) !== this.over || this.under !== was) this.schedule();
   }
 
-  /** The node whose number is at this point of the window; null — none is. */
-  pinAt(x: number, y: number): number | null {
-    return this.pinUnder(x, y)?.i ?? null;
+  /** The change whose number is at this point of the window; null — none is. */
+  pinAt(x: number, y: number): { i: number | null; n: number } | null {
+    const pin = this.pinUnder(x, y);
+    return pin && { i: pin.i, n: pin.n };
+  }
+
+  /**
+   * Where the number of `el` stands: left of its frame, else right of it — where neither something else of the page nor another
+   * number is —, else on the frame's corner: the lower right one, at the page's edge the upper left. Not looked for (`look`), left.
+   */
+  private pinPlace(el: Element, r: DOMRect, look: boolean): { x: number; y: number } {
+    const u = this.u;
+    const edge = r.left < 28 * u;
+    const y = r.top + r.height / 2 - 8 * u;
+    const left = { x: r.left - 26 * u, y };
+    if (!edge && (!look || this.freeAt(el, left))) return left;
+    const right = { x: r.right + 10 * u, y };
+    if (look && right.x + 18 * u < innerWidth && this.freeAt(el, right)) return right;
+    if (edge) return { x: Math.max(2, r.left - 6 * u), y: r.top - 12 * u };
+    return { x: r.right - 4 * u, y: r.bottom - 6 * u };
+  }
+
+  /** A number at this place covers no element but those `el` is in, and no other number. */
+  private freeAt(el: Element, { x, y }: { x: number; y: number }): boolean {
+    const u = this.u;
+    if (this.pins.some((p) => Math.abs(p.x - x) < 16 * u && Math.abs(p.y - y) < 16 * u))
+      return false;
+    const at = document.elementsFromPoint(x + 8 * u, y + 8 * u).find((e) => e !== this.host);
+    return !at || flatChain(el).includes(at);
   }
 
   private pinUnder(x: number, y: number) {
@@ -307,16 +400,11 @@ export class Overlay {
   }
 
   /** The innermost drawn mark the element is in; null — none, or nothing is drawn. */
-  markedAt(el: Element | null): number | null {
+  markedAt(el: Element | null): Mark | null {
     if (this.off || !this.visible) return null;
-    const own = new Map(
-      this.marks.flatMap(({ el, mark }) =>
-        mark.style === "ghost" || mark.data === "noise" ? [] : [[el, mark.i] as const],
-      ),
-    );
     for (let e = el; e; e = parentOf(e)) {
-      const i = own.get(e);
-      if (i !== undefined) return i;
+      const mark = this.markOf.get(e);
+      if (mark) return mark;
     }
     return null;
   }
@@ -391,7 +479,8 @@ export class Overlay {
       } else place(d, r, 3 * u);
       out.push(d);
     };
-    const f = this.focused();
+    // Every change of the page is framed: none of them is the one the page is dimmed for.
+    const f = this.clicks === "all" ? null : this.focused();
     const fr = f ? f.el.getBoundingClientRect() : null;
     const spot =
       f?.decor.kind === "entry" && f.decor.spotlight && fr ? this.spotOf(f.el, fr) : null;
@@ -399,11 +488,16 @@ export class Overlay {
     if ((spot || dim) && !this.lifted) out.push(this.veil(spot ?? []));
     if (this.visible) {
       const ghosts: Array<{ mark: Mark; r: DOMRect; ar: DOMRect }> = [];
+      let name: { r: DOMRect; words: string } | null = null;
       // A frame round what something else covers is a frame round that something.
       const look = this.marks.length <= COVER_MAX;
-      for (const { el, mark, at } of this.marks) {
+      const aimed = this.aimed ?? this.told;
+      for (const { el, mark: m, at } of this.marks) {
         if (!el.isConnected) continue;
+        const pointed = m === this.under || (aimed !== null && numberOf(m) === aimed);
+        const mark: Mark = pointed ? { ...m, strong: true, lit: true } : m;
         const r = el.getBoundingClientRect();
+        if (m === this.under && m.name) name = { r, words: m.name };
         if (look && onScreen(r) && covered(el, r)) continue;
         // A ghost stands where the element stood in the other version, from its anchor's live box.
         if (mark.style === "ghost") {
@@ -442,7 +536,7 @@ export class Overlay {
             `${lookOf(mark.style, mark)}${mark.round && mark.verdict === "accepted" ? " rdash" : ""}`,
             colour,
           );
-        // Left of the element; one flush with the page's edge gets its number on its top-left corner.
+        // Flush with the page's edge, the number may be on its top-left corner (`pinPlace`).
         const room = r.left >= 28 * u;
         if (mark.round) {
           const t = this.node(`rtag${dim}`);
@@ -458,12 +552,10 @@ export class Overlay {
           const p = this.node(`${mark.verdict === "accepted" ? "pin accepted" : "pin"}${dim}`);
           p.style.setProperty("--c", colour);
           p.textContent = String(mark.n);
-          const x = room ? r.left - 26 * u : Math.max(2, r.left - 6 * u);
-          const y = room ? r.top + r.height / 2 - 8 * u : r.top - 12 * u;
+          const { x, y } = this.pinPlace(el, r, look);
           p.style.left = `${x}px`;
           p.style.top = `${y}px`;
-          this.pins.push({ i: mark.i, x, y, node: p });
-          out.push(p);
+          this.pins.push({ i: mark.i, n: mark.n, x, y, node: p });
         }
         if (mark.verdict === "remark" || (mark.verdict === "accepted" && mark.n === undefined)) {
           const b = this.node(`badge ${mark.verdict}${dim}`);
@@ -483,14 +575,36 @@ export class Overlay {
         const r = ref.getBoundingClientRect();
         const y = after ? r.bottom + 4 * u : r.top - 6 * u;
         if (y < -20 || y > vh + 20) continue;
-        const d = this.node("seam");
+        const d = this.node(seam.gap ? "seam gap" : "seam");
         d.style.setProperty("--c", toneOf(seam.kind));
         d.style.left = `${r.left - 4 * u}px`;
         d.style.width = `${r.width + 8 * u}px`;
         d.style.top = `${y}px`;
-        const label = document.createElement("span");
-        label.textContent = seam.label;
-        d.append(label);
+        if (seam.label) {
+          const label = document.createElement("span");
+          label.textContent = seam.label;
+          d.append(label);
+        }
+        out.push(d);
+        if (!seam.gap) continue;
+        const { n } = seam.gap;
+        const p = this.node("pin");
+        p.style.setProperty("--c", toneOf(seam.kind));
+        p.textContent = String(n);
+        const [px, py] = [r.left + r.width / 2 - 8 * u, y - 7 * u];
+        p.style.left = `${px}px`;
+        p.style.top = `${py}px`;
+        this.pins.push({ i: null, n, x: px, y: py, node: p });
+      }
+      // Over every frame: a number a neighbour's frame crosses cannot be read.
+      out.push(...this.pins.map((p) => p.node));
+      if (name) {
+        const d = this.node("name");
+        d.textContent = name.words;
+        d.style.left = `${Math.max(2, Math.min(name.r.left, innerWidth - 322 * u))}px`;
+        // Over the frame; with no room there — under it.
+        const over = name.r.top - 32 * u;
+        d.style.top = `${over >= 2 ? over : name.r.bottom + 8 * u}px`;
         out.push(d);
       }
     }
@@ -846,6 +960,9 @@ const SPOT_PAD = 4;
 const ALIKE_MAX = 60;
 /** With more marks than this on a page what covers each is not looked at: every frame drawn costs five looks. */
 const COVER_MAX = 80;
+
+/** The change the mark is of: its own number, or that of the element it repeats. */
+const numberOf = (m: Mark): number | null => m.n ?? m.of ?? null;
 
 const holds = (a: DOMRect, b: DOMRect): boolean =>
   b.left >= a.left - 1 && b.right <= a.right + 1 && b.top >= a.top - 1 && b.bottom <= a.bottom + 1;

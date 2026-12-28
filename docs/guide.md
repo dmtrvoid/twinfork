@@ -3,8 +3,8 @@
 The whole of what the [README](../README.md) only outlines: installation in detail, every step of a review, the review screen, the commands, `config.yml`, tasks from other tools and the agents.
 
 ## Requirements and installation
-Two ways to install: **from npm** (the main one) — `npm install -g twinfork@0.1.0-beta.6`, or without
-installing, `npx twinfork@0.1.0-beta.6`; **from a clone** (for development) — see “Development” in the [README](../README.md#development)
+Two ways to install: **from npm** (the main one) — `npm install -g twinfork@0.1.0-beta.7`, or without
+installing, `npx twinfork@0.1.0-beta.7`; **from a clone** (for development) — see “Development” in the [README](../README.md#development)
 (`npm ci`, `npm run build`, `npm link`).
 
 - macOS, Node 22+ and git. macOS is the only platform the first version is built and checked on.
@@ -16,7 +16,7 @@ installing, `npx twinfork@0.1.0-beta.6`; **from a clone** (for development) — 
 
 The commands below write `npx twinfork`. After a global install or `npm link` that finds the installed
 copy (and the Claude Code hooks need such an install: they call `npx --no-install twinfork`). Without
-one, name the version, as above: `npx twinfork@0.1.0-beta.6`. A pre-release version is not picked by a
+one, name the version, as above: `npx twinfork@0.1.0-beta.7`. A pre-release version is not picked by a
 range such as `twinfork@^0.1.0`; the exact version always is.
 
 ```bash
@@ -244,8 +244,10 @@ changed, gone, the code it touched) and **All**.
   the page, its decision on a line under the site (Z, or its “Lens” button, closes it and opens it again): the element in both
   versions in a band under the site — side by side, swipe or stacked, with zoom; its rows are the changes inside the element.
   While it is open, the page above is a picture of itself; the wheel scrolls it, a click there closes the lens and
-  brings the live page back. To open a change from the page, click its number or ⌘ + click (Ctrl + click off a Mac) the outlined place;
-  a plain click goes to the site.
+  brings the live page back. The page frames the one change you are on. Click past it, or press
+  J and K together, and every change of the page is framed: click one to open it, Esc or a click past goes back. To press the site itself,
+  hold ⌘ (Ctrl off a Mac) as you click, or take the site with “Use the site” over the versions; “Back to changes”, Esc or a change of
+  the list gives the clicks back.
 - **A value item in several rows of a list** (the same field changed on two cards) reads as a group inside the item: one
   sentence made from its chain, the exemplar row with its own cause and what follows in it, a chip per row (“like it”,
   or what follows there instead; the rows the answer kept — “same”), a row entered by its chip or J (back — the crumb or
@@ -260,9 +262,9 @@ changed, gone, the code it touched) and **All**.
   comment” writes a comment (“comment saved · not sent yet”), which goes to the agent with “Send
   back to agent”.
 - **“No visible trace”** — the tests, comments and types of the branch, folded (step 3 above).
-- **Keys** (“?” lists them all): ` switches the version, S overlay or side by side, H highlights, M
+- **Keys** (“?” lists them all): ` switches the version, S overlay or side by side, H uses the site and back, M
   mirroring, R records a scenario, J / K or ↓ / ↑ walk what the open tab lists (and the members of
-  an expanded group), Z the lens, L the panel (Shift+L moves it), B / T / F fold the sidebar, the
+  an expanded group), J and K together frame every change of the page, Z the lens, L the panel (Shift+L moves it), B / T / F fold the sidebar, the
   toolbar, everything. A accepts and C comments on the selected item **in the portal** (no key does
   anything under an open dialog); pressed in the page they only outline the button in the panel —
   the decision is made there, never from the page, which does not move the focus to it either.
@@ -334,7 +336,8 @@ database:                          # or null
   url: postgres://app@localhost:5432/app   # a sample: name and user are reused, no password
 migrate: npx prisma migrate deploy # or null
 seed: npm run seed                 # or null
-test:                              # optional: base's tests on the branch's code
+test:                              # optional: base's tests on the branch's code; no line — the `test` script
+                                   # of package.json runs by itself, null — no tests are run
   command: npm test --
   report: junit.xml                # optional: JUnit XML, so items name the failing tests
   exclude: ["e2e/**"]              # optional: e2e specs and the like — unit tests only are run
@@ -360,6 +363,9 @@ login:                             # REQUIRED key: the test user, or null when t
   create: npx --no-install tsx .twinfork/test-user.ts   # optional: makes this user in the review's databases, after the seed
 random: same                       # optional; both versions draw one randomness (ids match), `native` — each its own
 reasons: on                        # optional, on by default; `off` — the agent is not asked to tell the branch as reasons
+commands:                          # written by Twinfork when you allow a command in the card of a change that runs one
+  - run: npm run pay:approved
+    cwd: apps/api
 serverSheets: allow                # optional; the app's server may work with its Google Sheets in both versions (see below)
 ```
 
@@ -370,6 +376,14 @@ serverSheets: allow                # optional; the app's server may work with it
 - `login.create` runs after the seed, in the folder of the version that fills its database, with the database's address in the environment. The files of
   `.twinfork/` it names are brought there. It needs `database`: a user is made only in the databases Twinfork makes. Databases kept from
   an earlier review do not have the user: `npx twinfork review --recreate`.
+- An app no form signs in to — Google, a link or a code by mail, a second factor: the script of `login.create` makes the user's session
+  as well and writes it to the file named in `TWINFORK_SESSION`, `{"cookies": [{"name", "value", "path"?, "script"?}], "localStorage": {…},
+  "sessionStorage": {…}}`. Both versions sign in with it, and `password` is left out. A session kept only in the server's memory cannot be
+  made this way.
+- Where no user can be made either, sign in yourself: with `login: null`, when both versions ask to sign in, the review's screen has “Sign in
+  myself”. A browser window opens on Before, then on After; you sign in there as you always do, and the change behind the sign-in opens. The
+  sign-in lasts until the review ends, so Twinfork does not put the databases back before a show by itself: a change that uses its record
+  up offers it as a button. “Start over” signs you out. A provider that accepts only listed addresses (Google) must know the version's port.
 - With `login: null`, when the first page of both versions is a sign-in form, `npx twinfork review` says so once they are up and tells
   the agent how to make that user; the `Stop` hook repeats it when it already knows. A sign-in the app goes to in the browser (a
   client-side router) is not seen this early: the review's screen says it.
@@ -421,9 +435,9 @@ review the branch as usual: the tasks are items of its review, a task the agent 
 goes back in `feedback.md`, and `tasks.md`, like the other review files, never gets into main.
 On the comparison screen the tasks head the list, each with the changes at its element:
 Twinfork finds the element on the base version by the tool's selector and links the task to what changed
-there. A task whose element did not change in the markup says “No change in markup · styles not compared”
-(and “agent done”, if the agent claimed it): Twinfork compares markup and the size and place of elements, not
-styles or pictures, so a task the agent answered with a change of styles that moves nothing is for the eye. A task on a page Twinfork did not compare element
+there. A task with no change found at its element says “No change found — shadows, gradients, opacity and pictures are not compared”
+(and “agent done”, if the agent claimed it): Twinfork compares markup, the size and place of elements, their colours and fonts,
+so a task the agent answered with a shadow or another picture is for the eye. A task on a page Twinfork did not compare element
 by element (rewritten) says “Page rewritten — compare by eye”. In both, “Accept anyway” replaces “Accept”. Clicking a task frames its element with “✎ Task 1 · Drawbridge” (opening its page
 first if it is not on screen); a task and the changes under it are rows of the list — J / K, the item
 numbers and the collapsed panel go through them in that order. A task
@@ -512,15 +526,35 @@ Once they asked, to keep the list of changes accurate:
   also another element's there (a tab and a heading, a button and a title), name it by its `testid` or inside its block
   (`within`). Name an element in a step or a `look` only by words that stay as they are when the app is used — never a
   counter, a score, a progress, a time or a date: if its whole name carries them, name it by a heading inside it
-  (`within`) or by its `testid`:
+  (`within`) or by its `testid`. `"screen"` in every `scenario`, a part's too, says whose screen the steps end on, by the diff: `"new"` — the diff
+  adds that page or screen whole; `"changed"` — the app had it, even when everything on it is different now (a search, a filter,
+  a default, other data): the person sees both versions side by side, and a new screen alone. The review is signed in as a user
+  made for it. Where only somebody who is not signed in sees the change (the first screen, a registration, a sign-in, a greeting
+  of guests), put `"signedOut": true` in that `scenario`: it is shown logged out, on data without that user.
+  Where the change is a line a service prints (its stdout or stderr) and no page shows it, end the steps at the one that makes it print, and put
+  `"log": "Payment sent"` in that `scenario` in place of `look`: words of the line, the same in every run — no number, id or time.
+  Twinfork reads what both versions printed at the last step and shows it under the pages, if they differ in the lines with these words:
   `{ "version": 1, "reasons": [{ "name": "<in the app's words>", "what": "<one sentence>", "where": "<how to get there>",
-  "code": [{ "file": "src/a.ts", "lines": "12-30", "role": "main" }], "scenario": { "start": "/", "steps": [...], "look": {...} } }] }`;
+  "code": [{ "file": "src/a.ts", "lines": "12-30", "role": "main" }], "scenario": { "start": "/", "steps": [...], "look": {...}, "screen": "changed" } }] }`;
   a reason with parts: `"parts": [{ "name": "…", "what": "…", "code": [...], "look": {...} }, { "name": "…", "code": [...],
-  "scenario": { "start": "/", "steps": [...], "look": {...} } }]` — its own `code` then only what no part owns.
+  "scenario": { "start": "/", "steps": [...], "look": {...}, "screen": "new" } }]` — its own `code` then only what no part owns.
+  Where the two versions do not say by themselves which element is which — a heading that got other words; several alike (a menu
+  button in every row) when the branch added, moved or took out one of them — say it beside `reasons`, once for the branch:
+  `"same": [{ "base": { "role": "heading", "text": "By day" }, "branch": { "role": "heading", "text": "By category" } }]`. Name both
+  as in a step, one of several alike inside its block (`within`) or by its place among them (`nth`, from 0). A click is repeated
+  on, and the change is shown beside, the element you named. One and the same name in both versions needs no pair.
   A reason is either seen or read, never both. What no scenario can show (“Cannot be shown” below says when that is) is a
   reason of its own — not a part of a reason with steps, nor lines among its `code` — with `cannot` in place of `scenario`:
   `"cannot": { "why": "outside-answer", "before": "a failed charge was dropped", "after": "it is tried again, three times at most",
   "test": "payment.test.ts › failed charge" }`.
+  One change often has both: a message that comes up is seen, the timer that takes it away is not. The lines nobody can see are such
+  a reason, the rest stays with its steps.
+  Every part has a way to it. When the reason has no steps of its own, each part needs a `scenario`; a part with neither `look` nor
+  steps opens nothing, and the person is offered to ask you for them.
+  Twinfork compares words, places, sizes, colours and fonts. A shadow, a gradient, opacity, a picture, `::before` and `::after` it
+  does not: of such a change say in `what` what looks otherwise, and name in `look` the very element that has it — the person sees
+  it there in both versions, side by side and enlarged. What is drawn in a canvas or a frame it does not read either: name the
+  canvas or the frame, and end the steps where the change is in view.
   A refactoring is a reason of its own too, with neither steps nor `cannot`: its tests speak for it.
   Twinfork checks that every piece of the diff is in a reason and plays each scenario in both versions; past the step whose
   element base lacks, it goes on in the branch alone. Before you commit it, run `npx --no-install twinfork replay --reasons`
@@ -538,6 +572,8 @@ Once they asked, to keep the list of changes accurate:
   option's value or label), `{ "type": "keys", "target": {...}, "keys": [{ "text": "…" }, { "key": "ArrowLeft", "shift": true }] }`
   (an editor — CodeMirror, ProseMirror, a contenteditable block — takes `keys`, never `input`; Shift with arrows selects),
   `{ "type": "key", "key": "Escape" }`, `{ "type": "drag", "target": {...}, "to": {...} }`,
+  `{ "type": "hover", "target": {...} }` (the pointer comes over the element and stays: a hint, a menu or a look the app
+  draws only under it; when the app draws it after a delay, add a `wait` for it),
   `{ "type": "scroll", "target": {...}, "offset": 0 }`, `{ "type": "goto", "path": "/…" }`,
   `{ "type": "wait", "target": {...} }` or `{ "type": "wait", "ms": 500 }`,
   `{ "type": "answer", "path": "/api/projects", "state": "empty" }` — to reach a state that is hard
@@ -565,13 +601,22 @@ Once they asked, to keep the list of changes accurate:
   absent; `"body"` is sent as JSON, a string as it is; it goes with the test user's cookie session and only to the app itself
   (the path starts with `/`). Use it only when no click or input makes the server do the same; if a page shows its result,
   add a `goto` to that page after it.
+  A page that shows something by today's date (a deadline that has passed, “Upcoming”) takes a `date` step and a `goto` after it:
+  `{ "type": "date", "date": "2026-03-01" }` (or `"2026-03-01T23:55"`) — the pages of both versions opened from then on live on
+  that day. Only the page's own clock moves: what the server or the database counts by today's date does not. For those put a
+  date into the rows of a `data` step.
+  A job a schedule or a terminal starts takes a `command` step in the `scenario` of its reason in `.twinfork/reasons.json`, and a `goto` after it to a
+  page that shows what the job did: `{ "type": "command", "run": "npm run pay:approved", "cwd": "apps/api", "when": "every night at 3:00" }`.
+  Twinfork runs it in the folder of each version, on that version's own database, once the person allowed it in the card; `when` — when
+  the app itself runs it, in plain words after “it runs”. Name a command the project has: one that does the job once and ends within a
+  minute. Give `look`: the place that differs after it. Rows the job needs go into a `data` step before it. `twinfork replay` does not play such a way: check it by running the command yourself.
   A scenario whose steps never run the changed code proves nothing: Twinfork says so and asks for another.
 - “Cannot be shown” is the last answer, never the short way: write the scenario first — the steps to the change, a `data` step
-  for the rows, an `answer` step for what the server says, a `request` step past the form — and say it only when one of these
-  stands in the way: `clock` (it depends on today's date or the time, and no date in a row brings it about), `outside-answer` (the
-  server needs a real answer of an outside service), `not-a-person` (a schedule or a command runs it, and no request starts it),
+  for the rows, an `answer` step for what the server says, a `request` step past the form, a `command` step for a job — and say it only when one of these
+  stands in the way: `clock` (the server or the database reads today's date or the time itself, or it waits for a long timer, and neither a step that sets the date nor a date in a row brings it about), `outside-answer` (the
+  server needs a real answer of an outside service), `not-a-person` (nobody can start it by hand: no request and no command of the project runs it, or its command does not end),
   `two-people` (it takes two people at the same moment), `goes-out` (its result leaves the app: an email, a call to a
-  service), `log` (its only result is a line in a log), `device` (it needs another device or browser), `production` (it runs
+  service), `log` (its only result is a line in a log that no service prints: a file, an outside service, the output of a command), `device` (it needs another device or browser), `production` (it runs
   only in production), `load` (it shows only under load).
   There is no “other”: rows that are missing, a state that is long to reach, a refactoring are none of these.
   With it say `before` — what the app did — and `after` — what it does now, both in the app's words, and name a `test` that

@@ -9,10 +9,15 @@ import type { PairManager } from "../pairs/manager.js";
 import { type PairCtx, type Route, readJson, send } from "../router.js";
 import { DataStepSchema } from "../scenarios/format.js";
 import { POINT_NAME_MAX as NAME_MAX } from "../text/points-words.js";
+import type { Side } from "../types.js";
 import { PAIR_PATH } from "./pair-route.js";
+
+/** The keeper is about to write to a version's database itself; the result — it is done (`PairObserver.onWriting`). */
+export type Writing = (hash: string, side: Side) => () => void;
 
 export function pointRoutes(
   manager: Pick<PairManager, "savePoint" | "resetTo" | "putRows">,
+  writing: Writing,
 ): Route<PairCtx>[] {
   return [
     {
@@ -46,7 +51,10 @@ export function pointRoutes(
           return send(res, 400, { error: "side — base or branch" });
         if (!step.success)
           return send(res, 400, { error: step.error.issues[0]?.message ?? "not a data step" });
-        const put = await manager.putRows(pair.hash, side, step.data.table, step.data.rows);
+        const wrote = writing(pair.hash, side);
+        const put = await manager
+          .putRows(pair.hash, side, step.data.table, step.data.rows)
+          .finally(wrote);
         send(res, 200, { put });
       },
     },

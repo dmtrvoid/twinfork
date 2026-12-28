@@ -35,8 +35,11 @@ export interface PairView {
   waiting: WaitingService[];
   /** Start routes from config.yml. */
   routes: string[];
-  /** The test user from config.yml and whether the versions are signed in with it; null — none. */
-  login: { user: string; on: boolean; path?: string } | null;
+  /**
+   * The test user from config.yml and whether the versions are signed in with it; null — none. `guest` — they are not for the
+   * time of a change only a guest sees (`ReasonScenario.signedOut`): the next one is shown signed in.
+   */
+  login: { user: string; on: boolean; path?: string; guest?: true } | null;
   sides: Record<Side, SideView>;
   /** The pair's proxies tell the requests of base's second open from the page's (`LOOK_HEADER`); absent — no. */
   secondLook?: true;

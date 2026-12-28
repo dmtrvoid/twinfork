@@ -10,7 +10,7 @@ import {
 } from "../compare/list.js";
 import { linesToTell } from "../compare/rework-words.js";
 import type { AnsweredBy, EditMark, EditName, Nowhere } from "../review/types.js";
-import { LOOK_COLOURS, LOOK_FONT } from "../text/rules.js";
+import { LOOK_COLOURS, LOOK_FONT, LOOK_LAYOUT } from "../text/rules.js";
 import { SIDES } from "../types.js";
 import type { DiffCode } from "./diff-code.js";
 import {
@@ -165,6 +165,7 @@ function lookOf({ item }: ElementEntry): Difference["look"] {
   const kinds = item.changes.map((c) => {
     if (c.field === "size" || c.field === "place") return "place";
     if (c.name === LOOK_COLOURS) return "paint";
+    if (c.name === LOOK_LAYOUT) return "place";
     return c.field === "class" || c.field === "visible" || c.name === LOOK_FONT ? "any" : null;
   });
   const [first, ...more] = new Set(kinds);

@@ -4,6 +4,7 @@ import { parse as parseYaml } from "yaml";
 import type { OtherDatabase } from "../../envvars.js";
 import { topLevelApps } from "../dirs.js";
 import type { Confidence, Detector, Finding, ProjectFiles } from "../types.js";
+import { inFolder, reportAt, testCommand } from "./test-command.js";
 
 type PmName = "npm" | "pnpm" | "yarn" | "bun";
 
@@ -432,16 +433,77 @@ export function serviceOfScriptRun(
   project: ProjectFiles,
   command: string,
 ): ServiceFinding | undefined {
+  const run = scriptRunIn(project, command);
+  if (!run?.entry || run.line === undefined) return undefined;
+  return scriptAsService(run.entry, run.script, run.line, "sure", detectPm(project));
+}
+
+/** The script of a package a line runs, and its text there; undefined — the line is not one plain script. */
+function scriptRunIn(project: ProjectFiles, command: string) {
   const run = plainScriptRun(command);
   if (!run) return undefined;
   const at = run.at?.replace(/^\.\//, "").replace(/\/$/, "") ?? ".";
   const entry = packagesOf(project, safeParseJson(project.read("package.json"))).find(
     (e) => e.cwd === at || (at !== "." && e.pkg?.name === at),
   );
-  const script = entry?.pkg?.scripts?.[run.script];
-  if (!entry || typeof script !== "string") return undefined;
-  return scriptAsService(entry, run.script, script, "sure", detectPm(project));
+  const line = entry?.pkg?.scripts?.[run.script];
+  return { entry, script: run.script, line: typeof line === "string" ? line : undefined };
 }
+
+/** Whether the script a line runs is in the project; null — the line runs no plain script. What goes after `--` is the script's. */
+export function hasScriptOf(project: ProjectFiles, command: string): boolean | null {
+  const run = scriptRunIn(project, command.split(/\s--(?:\s|$)/)[0] as string);
+  return run ? run.line !== undefined : null;
+}
+
+/**
+ * The test script of a package; the files go after it (`--` where the package manager needs it to pass them on). A script that
+ * a `pretest` prepares is run by its name only: run past it, it would find nothing prepared.
+ */
+function testFinding(entry: Workspace, pm: PmInfo, past: boolean): TestFinding | undefined {
+  const scripts = entry.pkg?.scripts;
+  const script = scripts?.test;
+  if (typeof script !== "string" || NO_TESTS.test(script)) return undefined;
+  const read = testCommand(script, {
+    byName: `${pm.name} run test${pm.dashes ? " --" : ""}`,
+    ...(scripts.pretest === undefined ? { exec: pm.exec } : {}),
+    past,
+  });
+  if (!read) return undefined;
+  const { command, report } = read;
+  return {
+    kind: "test",
+    command: inFolder(entry.cwd, command),
+    ...(report ? { report: reportAt(entry.cwd, report) } : {}),
+    source: scriptSource(entry.cwd, "test"),
+    confidence: "guess",
+  };
+}
+
+/**
+ * The root's test script only hands the run to packages that have their own (`npm run test -w apps/api`, `turbo run test`): the
+ * paths of the files, read from the root, and the runner's flags would not reach the runner behind it.
+ */
+function handsOverTests(entries: Workspace[]): boolean {
+  const script = entries.find((e) => e.cwd === ".")?.pkg?.scripts?.test;
+  if (typeof script !== "string") return false;
+  const others = entries.filter((e) => e.cwd !== "." && typeof e.pkg?.scripts?.test === "string");
+  const at = plainScriptRun(script)?.at?.replace(/^\.\//, "").replace(/\/$/, "");
+  if (at) return others.some((e) => e.cwd === at || e.pkg?.name === at);
+  return others.length > 0 && (ORCHESTRATOR_PATTERN.test(script) || ALL_WORKSPACES.test(script));
+}
+type TestFinding = Extract<Finding, { kind: "test" }>;
+
+/** `past` — a command that needs no script of that name (`ScriptRun.past`). */
+export function detectTests(project: ProjectFiles, { past = false } = {}): TestFinding[] {
+  const entries = packagesOf(project, safeParseJson(project.read("package.json")));
+  const handsOver = handsOverTests(entries);
+  const pm = detectPm(project);
+  return entries.flatMap((entry) =>
+    entry.cwd === "." && handsOver ? [] : (testFinding(entry, pm, past) ?? []),
+  );
+}
+const ALL_WORKSPACES = /(^|\s)(--workspaces|-ws|workspaces foreach)(\s|$)/;
 
 export const detectPackageJsonTasks: Detector = (project) => {
   const findings: Finding[] = [];
@@ -498,18 +560,9 @@ export const detectPackageJsonTasks: Detector = (project) => {
         });
       }
     }
-    // The test script; the files go after it (`--` where the package manager needs it to pass them on).
-    const testScript = scripts.test;
-    if (typeof testScript === "string" && !NO_TESTS.test(testScript)) {
-      const run = `${pmInfo.name} run test${pmInfo.dashes ? " --" : ""}`;
-      findings.push({
-        kind: "test",
-        command: entry.cwd === "." ? run : `cd ${entry.cwd} && ${run}`,
-        source: scriptSource(entry.cwd, "test"),
-        confidence: "guess",
-      });
-    }
   }
+
+  findings.push(...detectTests(project));
 
   const hasWorkspaceService = serviceFindings.some((s) => !s.isRoot);
   const rootDevScript = rootPkg?.scripts?.dev;

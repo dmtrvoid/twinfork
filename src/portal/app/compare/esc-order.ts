@@ -1,7 +1,7 @@
 // What Esc closes when the comment box and the lens are both open: the one opened last — it is on top. Each
 // says when it opens and closes; each Esc listener acts only while its own is the top one.
 
-export type EscLayer = "composer" | "lens" | "test-card" | "code" | "data" | "row";
+export type EscLayer = "composer" | "lens" | "test-card" | "code" | "data" | "row" | "page";
 
 const order: EscLayer[] = [];
 

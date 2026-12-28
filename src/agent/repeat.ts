@@ -3,9 +3,11 @@
 // them for the person's. A handler that checks `isTrusted` hears nothing: nothing tells that from a page that draws
 // nothing on hover. The browser's real pointer and focus stay where the person is. How long a step takes to go over is
 // not touched: this runs in the message of the ghost, and a step's own message waits for nothing of it.
+import type { Point } from "../compare/anchor.js";
 import type { AgentMessage } from "../compare/protocol.js";
-import { focusedElement, focusMove, pointerMove } from "./dom.js";
+import { focusedElement, focusMove, nodeUnder, pointerMove, pointIn } from "./dom.js";
 import { dragging } from "./drag.js";
+import { installPseudoStates } from "./pseudo.js";
 import { heldFocus, hold, standing } from "./stand-in.js";
 
 export interface RepeatHost {
@@ -14,6 +16,14 @@ export interface RepeatHost {
   touched(): void;
   /** The focus is about to be repeated onto `to`: the page as it is before that (`Page.noteFocusRepeat`). */
   focusing?(to: Element): void;
+}
+
+/** The page's pointer in the hands of the portal's steps. */
+export interface StepPointer {
+  /** A `hover` step puts it over `el` at `at`, and it stays there. */
+  hold(el: Element, at?: Point): void;
+  /** If a step holds it still, it goes on to the next step's element, as the hand would; null — the page goes. */
+  carry(el: Element | null, at?: Point): void;
 }
 
 export class Repeat {
@@ -35,10 +45,25 @@ export class Repeat {
       return;
     }
     if (to === this.hovered) return;
+    this.goTo(to, point);
+    this.moved();
+  }
+
+  private goTo(to: Element | null, point: { x: number; y: number }) {
     const from = this.hovered?.isConnected ? this.hovered : null;
     this.hovered = to;
-    pointerMove(from, to, point);
-    this.moved();
+    if (from || to) pointerMove(from, to, point);
+  }
+
+  /**
+   * A step of the portal's put the pointer over `el`, or took it off: what the page draws of that is the step's, no hover's.
+   * The node it came over.
+   */
+  step(el: Element | null, at?: Point): Element | null {
+    const point = el ? pointIn(el, at) : { x: 0, y: 0 };
+    const to = el && nodeUnder(el, point);
+    this.goTo(to, point);
+    return to;
   }
 
   private afterDrag() {
@@ -84,4 +109,15 @@ export class Repeat {
     this.settled = true;
     this.host.post({ type: "repeat", settled: true });
   }
+}
+
+/** The pointer of a page nobody's hand is on (a probe out of sight): a `hover` step puts it there, and its look with it. */
+export function probePointer(): StepPointer {
+  const repeat = new Repeat({ post: () => {}, touched: () => {} });
+  let held = false;
+  const put = (el: Element | null, at?: Point) => {
+    held = el !== null;
+    installPseudoStates().set({ hover: repeat.step(el, at) });
+  };
+  return { hold: put, carry: (el, at) => held && put(el, at) };
 }

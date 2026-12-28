@@ -578,6 +578,15 @@ export const ASKED_AGAIN = {
 } as const;
 
 /** A version nobody signed in: the config names a test user, and the auto login did not get through. */
+/** Beside the login mark while a change only a guest sees is shown. */
+export const AS_GUEST = {
+  title: "Shown logged out",
+  body: "Only a guest sees this change. The next one opens signed in again.",
+  /** Where the databases go back too. */
+  goes: "What you enter here is not kept.",
+  dismiss: "Dismiss",
+} as const;
+
 export const NOT_LOGGED_IN = {
   chip: "Not logged in",
   title: "Not logged in: auto-login failed",
@@ -648,7 +657,7 @@ export const QUIET = {
     /** By what its lines touch, each once (`cannotSeeWhy`). */
     why: {
       masked: "Moments a few seconds apart are taken as one.",
-      style: "Styles and pictures are not compared.",
+      style: "Shadows, gradients, opacity and pictures are not compared.",
       code: "It reads what a page draws, not the code behind it.",
     },
     /** The file's page has a value base says differently on every open. */
@@ -738,17 +747,20 @@ export const FILE_CARD = {
     `changes existing rows (${counts.map((c) => `${c.n} ${c.word}`).join(", ")}${counts.some((c) => c.more) ? " or more" : ""}), no item shows how`,
 } as const;
 
+/** What an element looks like that the comparison does not read: its colours, its font, its size and place it does. */
+const UNREAD_LOOK = "shadows, gradients, opacity and pictures";
+
 /** The external tool a task was set in, by its name (the keys are `TaskSource`). */
 export const TASK_TOOL = { drawbridge: "Drawbridge", agentation: "Agentation" } as const;
 
 /**
- * What the comparison found at a task's element, for the agent (`feedback.md`, `tasks.md`). The markup is compared, styles are not; a rewritten page is not
+ * What the comparison found at a task's element, for the agent (`feedback.md`, `tasks.md`). What it does not read is named: «no change» says nothing of it; a rewritten page is not
  * compared element by element at all.
  */
 export const TASK_CHECK = {
   notFound: "the element was not found on base",
   rewritten: "the page is rewritten, not compared element by element",
-  nothing: "no change in the markup at the element; styles are not compared",
+  nothing: `no change found at the element; ${UNREAD_LOOK} are not compared`,
   changed: (items: string) => `changed at the element — ${items}`,
 } as const;
 
@@ -760,7 +772,7 @@ export const TASK_WORD = {
   row: (n: number, label: string, tool: string) => `Task ${n} · ${label} · ${tool}`,
   /** What Twinfork compared, not «nothing changed». */
   rewritten: "Page rewritten — compare by eye",
-  nothing: "No change in markup · styles not compared",
+  nothing: `No change found — ${UNREAD_LOOK} are not compared`,
   agentDone: "the agent says done",
   notFound: "Element not found",
   unchecked: "Not checked yet",

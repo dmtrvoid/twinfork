@@ -16,11 +16,12 @@ import { pageAnswer, serviceSide } from "../compare/answering.js";
 import type { AppView, PairView, ProbeApp, SearchApp, WaitingService } from "../compare/view.js";
 import type { Config } from "../config/schema.js";
 import type { SwapVariant } from "../data/perturb.js";
+import { keptSession, type LoginSession } from "../login-session.js";
 import { decide, type ProxyCommand, type RoundMemory } from "../round/round.js";
 import { Serial } from "../serial.js";
 import { pairKey } from "../state.js";
 import { pagesFolder } from "../static-site/index.js";
-import { clusterName, type Pair, type Side } from "../types.js";
+import { clusterName, guestPoint, type Pair, type Side } from "../types.js";
 import { answersHtml, pageMark } from "../web-service.js";
 import { type AnswerRule, AnswerRules } from "./answers.js";
 import { DataSwap, keysOf, type SwapFile, servedAt, swapFilesOf } from "./data-swap.js";
@@ -53,7 +54,7 @@ interface Running {
   /** Read by the proxy on every request: changing it here changes the next page's agent. */
   agent: SideProxyOptions["agent"];
   /** The test user's password the proxy hands to the login page; null — none in this mode. */
-  secret: { password: string | null };
+  secret: { password: string | null; session: LoginSession | null };
 }
 
 /**
@@ -67,9 +68,14 @@ function asMode(
   loginOn: boolean,
 ) {
   // The page gets who and where; the password stays with the proxy (AGENT_LOGIN_PATH).
-  agent.login =
-    loginOn && config.login ? { path: config.login.path, user: config.login.user } : null;
-  secret.password = loginOn && config.login ? config.login.password : null;
+  const login = loginOn ? config.login : null;
+  secret.session = login?.create ? keptSession(pair.sides[agent.side]) : null;
+  agent.login = login && {
+    path: login.path,
+    user: login.user,
+    ...(secret.session ? { session: true as const } : {}),
+  };
+  secret.password = login?.password ?? null;
   // One seed for both sides of one run: a new run of the pair starts its sequence over.
   agent.random = config.random !== "native" ? `${pair.hash}:${pair.createdAt}` : undefined;
   // One jar for every port of `localhost`: another repository's review of a branch of the same name must not read it.
@@ -121,6 +127,8 @@ export class ProxyRegistry {
   private html = new Map<string, boolean>();
   /** Per pair: the versions open signed in (the default) or anonymous. Set by `setLogin`. */
   private loginModes = new Map<string, boolean>();
+  /** Per pair: opened logged out to show a change only a guest sees, whatever the mode (`setGuest`). */
+  private guests = new Map<string, boolean>();
   /** Per pair: the portal origin its proxies were made for — after a restart they come back for it. */
   private framedBy = new Map<string, string>();
   /** Per pair: what the round remembers of it for its proxies (`follow`). */
@@ -217,7 +225,7 @@ export class ProxyRegistry {
     config: Config,
     portalOrigin: string,
   ): Promise<SideProxy> {
-    const loginOn = this.loginOn(pair.hash);
+    const loginOn = this.loginOn(pair);
     const upstream = pair.sides[side].ports[service];
     if (upstream === undefined) throw new NotReadyError(`no port for ${service}`);
     const absent = pair.sides[side].absent?.includes(service) ?? false;
@@ -244,7 +252,7 @@ export class ProxyRegistry {
       cookiePrefix: "",
       login: null,
     };
-    const secret: Running["secret"] = { password: null };
+    const secret: Running["secret"] = { password: null, session: null };
     asMode({ agent, secret }, pair, config, loginOn);
     const hooks = this.backend.hooksFor(pair, config);
     // The page's first request must find a baseline sample read back before it.
@@ -258,6 +266,7 @@ export class ProxyRegistry {
       service,
       root: pair.sides[side].dir,
       loginPassword: () => secret.password,
+      loginSession: () => secret.session,
       ...(absent ? { absent: { service, side } } : {}),
       answers: this.rulesOf(pair.hash),
       clearSite: () => this.clearSite?.(pair.hash, side, service) ?? false,
@@ -347,7 +356,11 @@ export class ProxyRegistry {
     return paths.filter((p) => proxies.some((proxy) => proxy.served(p)));
   }
 
-  private loginOn = (hash: string) => this.loginModes.get(hash) ?? true;
+  private loginOn = (pair: Pair) => !this.asGuest(pair) && (this.loginModes.get(pair.hash) ?? true);
+
+  /** Of a keeper started anew the databases say it: without the user nobody signs in. */
+  private asGuest = (pair: Pair) =>
+    this.guests.get(pair.hash) ?? (!!pair.onPoint && guestPoint(pair)?.id === pair.onPoint);
 
   /**
    * The login mode of the pair: the versions sign in with the test user (`on`, the default) or
@@ -357,8 +370,18 @@ export class ProxyRegistry {
    */
   setLogin(pair: Pair, config: Config, on: boolean) {
     this.loginModes.set(pair.hash, on);
+    this.reopen(pair, config);
+  }
+
+  /** The versions open logged out while a change only a guest sees is shown, and in the pair's own mode again after it. */
+  setGuest(pair: Pair, config: Config, on: boolean) {
+    this.guests.set(pair.hash, on);
+    this.reopen(pair, config);
+  }
+
+  private reopen(pair: Pair, config: Config) {
     for (const [k, r] of this.running)
-      if (k.startsWith(`${pair.hash}:`)) asMode(r, pair, config, on);
+      if (k.startsWith(`${pair.hash}:`)) asMode(r, pair, config, this.loginOn(pair));
   }
 
   /**
@@ -412,8 +435,9 @@ export class ProxyRegistry {
       routes: config.routes,
       login: config.login && {
         user: config.login.user,
-        on: this.loginOn(pair.hash),
+        on: this.loginOn(pair),
         path: config.login.path,
+        ...(this.asGuest(pair) ? { guest: true as const } : {}),
       },
       sides: { base: sideView("base"), branch: sideView("branch") },
       secondLook: true,
@@ -469,6 +493,7 @@ export class ProxyRegistry {
             // The branch's page config, read per request as the branch's proxy reads it: the same login and cookies.
             agent: running.agent,
             loginPassword: () => running.secret.password,
+            loginSession: () => running.secret.session,
             answers: this.rulesOf(pair.hash),
             swap,
             // A page nobody sees: the database's work for it is no step of the person's.
@@ -526,6 +551,7 @@ export class ProxyRegistry {
             agent,
             // Only its page that signs in asks for it (`AgentConfig.signIn`): the person's screen may be none.
             loginPassword: () => running.secret.password,
+            loginSession: () => running.secret.session,
             answers: this.rulesOf(pair.hash),
             onHidden: (method, path) => hooks.onSearch(side, method, path),
             marks: (path) => marks.get(path),
@@ -585,8 +611,17 @@ export class ProxyRegistry {
    * way a rule reaches the pair's proxies. False — the pair has no proxies running: nothing a rule would hold in.
    */
   setAnswer(hash: string, rule: AnswerRule): boolean {
+    return this.ruled(hash, (rules) => rules.set(rule));
+  }
+
+  /** A scenario's date step, on the same terms (`AnswerRules.setClock`). */
+  setClock(hash: string, shift: number | null): boolean {
+    return this.ruled(hash, (rules) => rules.setClock(shift));
+  }
+
+  private ruled(hash: string, set: (rules: AnswerRules) => void): boolean {
     if (![...this.running.keys()].some((k) => k.startsWith(`${hash}:`))) return false;
-    this.rulesOf(hash).set(rule);
+    set(this.rulesOf(hash));
     return true;
   }
 
@@ -666,6 +701,7 @@ export class ProxyRegistry {
   /** The pair is removed: a new pair of the same branch (the same hash) starts with nothing of it. */
   private async forget(hash: string): Promise<void> {
     this.loginModes.delete(hash);
+    this.guests.delete(hash);
     this.framedBy.delete(hash);
     try {
       await this.down(hash, true);

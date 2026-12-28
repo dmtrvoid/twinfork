@@ -1,6 +1,7 @@
 // The branch told as reasons: one reason — one change a person accepts or rejects, the pieces of the diff it is made of,
 // and where in the app it shows. Written by the branch's agent or by a model reading the diff; Twinfork checks it.
 import type { Anchor } from "../compare/anchor.js";
+import type { ScreenSaid } from "../compare/lone.js";
 import type { Step } from "../compare/steps.js";
 import type { Cannot } from "./cannot.js";
 
@@ -43,8 +44,14 @@ export interface Named {
 export interface ReasonScenario {
   start: string;
   steps: Step[];
+  /** Whose screen the steps end on (`ScreenSaid`), by the diff; absent — Twinfork tells by the two pages. */
+  screen?: ScreenSaid;
+  /** Only who is not signed in sees it: shown logged out, on the data the versions had before the review's user was made. */
+  signedOut?: true;
   /** The element to look at once the steps are done. */
   look?: Anchor;
+  /** Words of the line a service writes to its log at the last step: the change is seen there, and on no page. */
+  log?: string;
   /** What the writer could not know from the diff (option texts, random content). */
   note?: string;
 }
@@ -101,6 +108,15 @@ export interface Reason {
   alike?: true;
 }
 
+/**
+ * One element as each version has it, by the writer's word: the third of three alike menus, a heading that got other words. What
+ * is inside the two is of one thing as well. Of the whole branch, not of a change: a click may be repeated on what no change touched.
+ */
+export interface ElementPair {
+  base: Anchor;
+  branch: Anchor;
+}
+
 /** Who wrote the reasons. */
 export interface ReasonsBy {
   who: "agent" | "model";
@@ -119,6 +135,8 @@ export interface ReasonsFile {
   by: ReasonsBy;
   fragments: Fragment[];
   reasons: Reason[];
+  /** Absent — the writer named no pairs. */
+  same?: ElementPair[];
   /** What of the writer's file could not be taken (a scenario that failed validation), in words. */
   errors?: string[];
 }

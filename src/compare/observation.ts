@@ -17,6 +17,7 @@ import { ACTION_MAX_MS, NAV_QUIET_MS, NAV_WINDOW_MS, QUEUE_SETTLE_MS } from "../
 import { SIDES, type Side } from "../types.js";
 import { type BackendEntry, isActionItem, type SchemaEntry, withoutQuery } from "./list.js";
 import type { LoginState } from "./protocol.js";
+import type { LogMarks } from "./service-log.js";
 import type { Route } from "./steps.js";
 
 /**
@@ -24,6 +25,11 @@ import type { Route } from "./steps.js";
  * and their marks — the keeper's `POST /actions` takes it whole (ObservedAction).
  */
 export type Effect = { type: "observe" } & ObservedAction;
+/** The keeper is to read the services' logs (`ReplayHost.readLogs`). */
+export interface LogsAsk {
+  n: number;
+  since: LogMarks | null;
+}
 
 type Span = { t0: number; t1?: number };
 
@@ -106,6 +112,8 @@ interface Walked {
   t0: Record<Side, number>;
   /** Both pages had come to rest after it. */
   rested: boolean;
+  /** It opened the page: a load, not something done on one. */
+  load: boolean;
   /** Since when they are; put off while a page waits for an answer again. */
   restSince: number;
 }
@@ -247,9 +255,22 @@ export class Observation {
   }
 
   /** A scenario's step was done in both versions, begun at `t0`; `route` repeats it (see `Walked`). */
-  walked(act: number, t0: Record<Side, number>, rested: boolean, now: number, route: Route) {
+  walked(
+    { act, t0, rested, load }: Pick<Walked, "act" | "t0" | "rested" | "load">,
+    now: number,
+    route: Route,
+  ) {
     this.walkedOn(now);
-    this.walk = { act, t0, rested, restSince: now };
+    if (load) {
+      // The page the run left is over, and the one it opened has its window: no later load begins with its requests.
+      this.closeNav(now, null, true, t0);
+      for (const side of SIDES) {
+        const doc = this.docs[side];
+        if (doc && doc.at <= t0[side]) doc.claimed = true;
+      }
+      this.lastStart = t0;
+    }
+    this.walk = { act, t0, rested, load, restSince: now };
     this.routes.set(act, route);
   }
 
@@ -261,7 +282,7 @@ export class Observation {
     const span = (side: Side) => ({ t0: w.t0[side], t1: Math.max(w.t0[side], now) });
     // As at a page load, only what both asked is compared where the step loaded another document, and where an answer never
     // came: it is on its way in one version, not missing there.
-    const loaded = SIDES.some((side) => (this.docs[side]?.at ?? -Infinity) >= w.t0[side]);
+    const loaded = w.load || SIDES.some((side) => (this.docs[side]?.at ?? -Infinity) >= w.t0[side]);
     this.observe(w.act, { base: span("base"), branch: span("branch") }, w.rested && !loaded);
   }
 

@@ -31,6 +31,14 @@ export interface Snapshot {
 const OWN = ".twinfork";
 /** What counts as work: the folder, Twinfork's own files left out — the same for the snapshot and the look at the folder. */
 const WORK = [".", `:(exclude)${OWN}`];
+/**
+ * What `git add` is told to take as the work. Where the project ignores the whole of `.twinfork`, git leaves it out itself —
+ * and refuses to be told of it: any path given to `git add` that is ignored is an error, one to leave out too.
+ */
+async function workToAdd(dir: string): Promise<string[]> {
+  const ignored = await git(dir, ["check-ignore", "--no-index", "--", OWN]).catch(() => "");
+  return ignored ? ["."] : WORK;
+}
 export const SNAPSHOT_MESSAGE = "Twinfork snapshot of work not committed yet";
 const SNAPSHOT_EMAIL = "snapshot@twinfork.local";
 
@@ -82,7 +90,7 @@ export async function snapshotOf(dir: string): Promise<Snapshot | undefined> {
       const { atime, mtime } = statSync(own);
       utimesSync(env.GIT_INDEX_FILE, atime, mtime);
     } else await git(dir, ["read-tree", tip], { env });
-    await git(dir, ["add", "-A", "--", ...WORK], { env });
+    await git(dir, ["add", "-A", "--", ...(await workToAdd(dir))], { env });
     await git(dir, ["rm", "-r", "-q", "--cached", "--ignore-unmatch", "--", OWN], { env });
     const committed = await git(dir, ["ls-tree", "-r", "-z", tip, "--", OWN]);
     for (const entry of committed.split("\0").filter(Boolean)) {

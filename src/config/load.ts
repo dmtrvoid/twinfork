@@ -51,8 +51,11 @@ export function readConfig(text: string, where = "config.yml"): ParsedConfig {
 export const parseConfig = (text: string, where = "config.yml"): Config =>
   readConfig(text, where).config;
 
-/** What the versions run under a config, as one short word: the same for any spelling that means the same. */
-export const configStamp = (config: Config): string =>
+/**
+ * What the versions run under a config, as one short word: the same for any spelling that means the same. The commands a scenario
+ * may run are no part of it: one more allowed starts nothing anew.
+ */
+export const configStamp = ({ commands: _, ...config }: Config): string =>
   createHash("sha1").update(JSON.stringify(config)).digest("hex");
 
 /** The config of the project; `onWarning` is told what the file has that is ignored (the CLI prints it). */

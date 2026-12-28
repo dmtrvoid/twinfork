@@ -70,6 +70,19 @@ export const FIELDS: Record<string, Field> = {
     what: "`allow` — the app's server may work with the Google Sheets it names, in both versions; write it only when the table is a test one or the server only reads it",
     example: "serverSheets: allow",
   },
+  commands: {
+    what: "a list of commands scenarios may run in both versions; Twinfork adds one when you allow it in the card of its change",
+    example: "commands: [{ run: npm run pay:approved, cwd: apps/api }]",
+  },
+  "commands.*": {
+    what: "a mapping with `run` and, when it is not the root of the repository, `cwd`",
+    example: "{ run: npm run pay:approved, cwd: apps/api }",
+  },
+  "commands.*.run": { what: "a shell command", example: "run: npm run pay:approved" },
+  "commands.*.cwd": {
+    what: "the folder it runs in, from the root of the repository",
+    example: "cwd: apps/api",
+  },
   services: {
     what: "a mapping of at least one service, each with a name and how it starts",
     example: "services: { web: { command: npm run dev, portEnv: PORT } }",
@@ -123,7 +136,7 @@ export const FIELDS: Record<string, Field> = {
   "login.path": { what: "the sign-in page path", example: "path: /login" },
   "login.user": { what: "the test user's name", example: "user: tester" },
   "login.password": {
-    what: "the test user's password (a test one, the file is plain text)",
+    what: "the test user's password (a test one, the file is plain text); without it `create` writes the user's session",
     example: "password: test",
   },
   "login.create": {

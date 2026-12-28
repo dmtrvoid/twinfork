@@ -13,14 +13,20 @@ import type {
   Subject,
 } from "./types.js";
 
-/** Of it something was before the person: a difference, a screen only the branch has, a page the comparison does not read whole. */
+/** Its page has what the comparison does not read (a canvas, a frame): that nothing of it was found there says nothing. */
+const isUnread = (s: EditSubject): boolean => !!s.unread?.length;
+
+/**
+ * Of it something was before the person: a difference, a screen only the branch has, or — on a page the comparison does not read
+ * whole — the place the agent's steps lead to: there the person's eyes are all there is.
+ */
 const wasOnScreen = (s: EditSubject): boolean =>
   s.shown.length > 0 ||
   s.been === true ||
   !!s.alone ||
   !!s.led ||
   s.maybe.length > 0 ||
-  !!s.unread?.length;
+  (isUnread(s) && !!s.checks?.length && !s.notReached);
 
 /** The agent's last answer on the item; «taken» is none. */
 export const answerOn = (item: ReviewItem): AgentReply | undefined =>
@@ -67,6 +73,8 @@ export function pileOf(item: ReviewItem): Pile | null {
   if (s.testsUnclear?.length && (s.drawn || (check !== undefined && !s.notReached)))
     return read({ is: "tests-silent", red: s.testsUnclear });
   if (s.tested?.length) return { pile: "same", by: [{ how: "tests", names: s.tested }] };
+  // That its page looks the same is no proof, and that nobody found it is no sign it cannot be shown: the agent is asked for steps.
+  if (isUnread(s) && check === undefined) return { pile: "to-show" };
   if (s.checks?.length && s.drawn) return { pile: "same", by: [{ how: "check", names: s.checks }] };
   if (s.drawn) return { pile: "same", by: [{ how: "ran", names: s.looked ?? [] }] };
   if (check !== undefined && s.notReached) return read({ is: "missed", scenario: check });
@@ -93,6 +101,8 @@ export const TAKEN_OVER_NOTE = "accepted as its differences were";
 /** Where an edit stood with nothing in place of a look, by the rule of the accepts written before piles were. */
 const NO_LOOK: ReadonlySet<ReadWhy["is"]> = new Set(["missed", "no-way"]);
 function hadNoLook(s: EditSubject): boolean {
+  // The card sent the person to look for themselves, and they accepted what they saw.
+  if (isUnread(s)) return false;
   const pile = pileOf({ id: s.uid, subject: s, files: [], seenIn: 0, thread: [] });
   return pile?.pile === "to-show" || (pile?.pile === "read" && NO_LOOK.has(pile.why.is));
 }

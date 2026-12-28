@@ -10,10 +10,26 @@ import {
   readSync,
   realpathSync,
 } from "node:fs";
-import { dirname, isAbsolute, join, normalize, relative, resolve, sep } from "node:path";
+import {
+  dirname,
+  isAbsolute,
+  join,
+  normalize,
+  posix as posixPath,
+  relative,
+  resolve,
+  sep,
+} from "node:path";
+import { git } from "../git/index.js";
 import { pathname } from "../text/address.js";
 
+/** The dev server's own code and packages: no file of the project. */
+const isTool = (path: string) => path.startsWith("/@") || path.startsWith("/node_modules/");
+
 const posix = (p: string) => p.split(sep).join("/");
+
+/** A file only a dev server gives as it is written: its address is its path from the folder the server runs in. */
+const AS_WRITTEN = /\.(?:tsx|jsx|m?ts|vue|svelte|astro)$/;
 
 export interface ModuleMapperOptions {
   /** Worktree of the version. */
@@ -30,9 +46,63 @@ export interface ModuleMapperOptions {
 export class ModuleMapper {
   private cache = new Map<string, string[]>();
   private root: string;
+  /** The addresses of files served as written, and whether `folders` counts them already. */
+  private asWritten = new Map<string, boolean>();
+  /** The folders of the repo every one of them can be a path from; undefined — not looked for. */
+  private folders?: Set<string>;
+  private tracked?: Promise<Map<string, string[]>>;
+  /** The folder the dev server runs in, where it is not the configured one (`learn`). */
+  private runsIn: string | null = null;
 
   constructor(private opts: ModuleMapperOptions) {
     this.root = existsSync(opts.worktree) ? realpathSync(opts.worktree) : opts.worktree;
+  }
+
+  /**
+   * The folder the dev server runs in, told by what it serves: the config names none (`cwd`), and the command goes into it
+   * itself (`cd web && vite`). Looked for once an address stands for no file of the configured folder: the one folder of the
+   * repo all the addresses are paths from. Several, or none, — not known, and those addresses stand for no file, as before.
+   */
+  async learn(paths: readonly string[]): Promise<void> {
+    for (const path of paths.map(pathname))
+      if (AS_WRITTEN.test(path) && !isTool(path) && !this.asWritten.has(path))
+        this.asWritten.set(path, false);
+    const left = [...this.asWritten].flatMap(([path, counted]) => (counted ? [] : [path]));
+    if (!left.length || (!this.folders && left.every((path) => this.configured(path)))) return;
+    const tracked = await this.trackedFiles();
+    for (const path of left) {
+      this.asWritten.set(path, true);
+      const file = decodeURIComponent(path);
+      const from = (tracked.get(posixPath.basename(file)) ?? []).flatMap((f) =>
+        `/${f}`.endsWith(file) ? [f.slice(0, -file.length) || "."] : [],
+      );
+      // In no folder: made by a tool, out of git. It says nothing.
+      if (from.length)
+        this.folders = new Set(this.folders ? from.filter((f) => this.folders?.has(f)) : from);
+    }
+    const only = this.folders?.size === 1 ? ([...this.folders][0] as string) : null;
+    if (only === this.runsIn) return;
+    this.runsIn = only;
+    this.cache.clear();
+  }
+
+  /** The version's files in git by their names; not kept when git could not say. */
+  private trackedFiles(): Promise<Map<string, string[]>> {
+    this.tracked ??= git(this.root, ["ls-files", "-z"]).then(
+      (out) => {
+        const by = new Map<string, string[]>();
+        for (const f of out.split("\0").filter(Boolean)) {
+          const name = posixPath.basename(f);
+          by.set(name, [...(by.get(name) ?? []), f]);
+        }
+        return by;
+      },
+      () => {
+        this.tracked = undefined;
+        return new Map();
+      },
+    );
+    return this.tracked;
   }
 
   /** Repo-relative files a loaded path stands for (none for packages and tool code). */
@@ -63,7 +133,15 @@ export class ModuleMapper {
     // `/@fs/<absolute>`, behind the app's `base` when it has one (`/docs/@fs/…`: a VitePress site, Vite `base`).
     const fs = path.indexOf("/@fs/");
     if (fs >= 0) return this.inside(decodeURIComponent(path.slice(fs + 4)));
-    if (path.startsWith("/@") || path.startsWith("/node_modules/")) return null;
+    if (isTool(path)) return null;
+    // Known to run elsewhere: a file of the same path in the configured folder is another one.
+    return this.runsIn === null
+      ? this.configured(path)
+      : this.inside(join(this.root, this.runsIn, decodeURIComponent(path)));
+  }
+
+  /** The file an address stands for by the service's folder of the config, else by the repo's root. */
+  private configured(path: string): string | null {
     const p = decodeURIComponent(path);
     return this.inside(join(this.root, this.opts.webDir, p)) ?? this.inside(join(this.root, p));
   }

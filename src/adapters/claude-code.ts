@@ -58,6 +58,8 @@ interface Remembered {
   tip: string | null;
   /** The snapshot failure it has already said. */
   failure: string | null;
+  /** The tip it has already said the parts with no way at. */
+  unled: string | null;
   /** The branches whose review the person asked for in this chat: on any other the hooks do nothing. */
   asked: string[];
   /** The one question about Twinfork was put to this chat: before it asked, or since its last review was over. */
@@ -74,13 +76,22 @@ async function remembered(file: string): Promise<Remembered> {
     return {
       tip: str(state?.tip),
       failure: str(state?.failure),
+      unled: str(state?.unled),
       asked: Array.isArray(state?.asked) ? state.asked.map(String) : [],
       offered: state?.offered === true,
       over: state?.over === true,
       start: (state?.start as FolderState | undefined) ?? null,
     };
   } catch {
-    return { tip: null, failure: null, asked: [], offered: false, over: false, start: null };
+    return {
+      tip: null,
+      failure: null,
+      unled: null,
+      asked: [],
+      offered: false,
+      over: false,
+      start: null,
+    };
   }
 }
 
@@ -391,6 +402,29 @@ export async function stopHook(stdin: string, ctx: AdapterContext): Promise<stri
   return said;
 }
 
+/** To the agent about to finish with parts of its telling the person cannot be brought to. */
+export const UNLED = (parts: readonly string[]): string =>
+  [
+    "Not done yet: in `.twinfork/reasons.json` no steps lead to these parts, and the person cannot be shown them:",
+    ...parts.map((p) => `- ${p}`),
+    "Give each its `look` on the screen its reason's steps end on, or a `scenario` of its own; `cannot` only when no step can show it.",
+    "Check with `npx --no-install twinfork replay --reasons`, commit, and only then tell the person the change is in the review.",
+  ].join("\n");
+
+/** The end of a turn whose materials were asked for: every part has a way — silence. Said once per code of the branch. */
+async function sayUnled(
+  ctx: AdapterContext,
+  cwd: string,
+  file: string,
+  { tip, unled }: Remembered,
+): Promise<string> {
+  if (tip === null || tip === unled) return "";
+  const parts = await ctx.partsWithoutWay(cwd);
+  if (!parts.length) return "";
+  await note(dirname(file), file, { unled: tip });
+  return JSON.stringify({ decision: "block", reason: UNLED(parts) });
+}
+
 /**
  * In a chat that asked for a review of this branch: once per new code of the branch it makes the model tell the person where
  * to accept the work. In any other chat it starts nothing (`offerOnce`).
@@ -414,7 +448,8 @@ async function stopWord(stdin: string, ctx: AdapterContext): Promise<string> {
     // silence, the review is not asked. After the question (the person said «Show», no notice yet) and after a block that
     // told the agent to put the snapshot right and finish again the hook looks. No loop: a snapshot's failure is said once
     // per reason, the notice once per tip.
-    if (input.stop_hook_active === true && was.tip !== null && was.failure === null) return "";
+    if (input.stop_hook_active === true && was.tip !== null && was.failure === null)
+      return await sayUnled(ctx, cwd, file, was);
 
     // A failure is silence, the full limit of live reviews (`ReviewLimitError`) too: the
     // README says the hook «stays silent» there; holding the agent's stop over a limit the person lifts was a block.
@@ -431,7 +466,7 @@ async function stopWord(stdin: string, ctx: AdapterContext): Promise<string> {
     await note(dir, file, facts(sessionId, cwd, link.branch, input));
     if (was.tip !== null && (await askedAbout(ctx, cwd, was.tip, link.tip))) {
       if (was.failure) await note(dir, file, { failure: null });
-      return "";
+      return await sayUnled(ctx, cwd, file, was);
     }
 
     // A review that came up closes the failure: the same later is news again.

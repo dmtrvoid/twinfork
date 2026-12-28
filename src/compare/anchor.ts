@@ -331,6 +331,63 @@ export class AnchorIndex {
   }
 }
 
+/** The writer of a telling says these two are one element (`ElementPair`, reasons/types.ts). */
+export interface ToldPair {
+  base: Anchor;
+  branch: Anchor;
+}
+
+/**
+ * The element `a` names for sure: the only one of its words, or the one counted out among them (`nth`). One of several with nothing to
+ * say which is no word on which.
+ */
+function theOne(page: AnchorIndex, a: Anchor): number | null {
+  if (a.within && theOne(page, a.within) === null) return null;
+  const at = page.resolve(a);
+  return at && (at.fit === "key" || a.nth !== undefined) ? at.i : null;
+}
+
+/** The pairs of a telling that stand on these two pages, base's node → the branch's. An element in two pairs is in none. */
+export function pairsHere(
+  told: readonly ToldPair[],
+  base: AnchorIndex,
+  branch: AnchorIndex,
+): Map<number, number> {
+  const found = told.flatMap((p) => {
+    const [a, b] = [theOne(base, p.base), theOne(branch, p.branch)];
+    return a === null || b === null ? [] : [[a, b] as const];
+  });
+  const other = (k: 0 | 1, [a, b]: readonly [number, number]) =>
+    found.some((x) => x[k] === (k ? b : a) && x[k ? 0 : 1] !== (k ? a : b));
+  return new Map(found.filter((p) => !other(0, p) && !other(1, p)));
+}
+
+/**
+ * Node `i` of `here` in `there` by the told pairs (`pairs`, from here to there): paired itself, or inside a paired element and the
+ * only one of its kind and words in each. Null — the telling does not say.
+ */
+export function toldTwin(
+  here: AnchorIndex,
+  there: AnchorIndex,
+  pairs: ReadonlyMap<number, number>,
+  i: number,
+): number | null {
+  const own = pairs.get(i);
+  if (own !== undefined) return own;
+  const x = here.nodes[i];
+  if (!x || !pairs.size) return null;
+  let block = x.parent;
+  while (block >= 0 && !pairs.has(block)) block = here.nodes[block]?.parent ?? -1;
+  const twin = pairs.get(block);
+  if (twin === undefined) return null;
+  const alike = (y: SnapNode) =>
+    y.tag === x.tag && y.role === x.role && TIERS.every((f) => f(y) === f(x));
+  const under = (page: AnchorIndex, of: number) =>
+    page.nodes.filter((y) => y.i !== of && alike(y) && page.holds(of, y.i));
+  const [mine, theirs] = [under(here, block), under(there, twin)];
+  return mine.length === 1 && theirs.length === 1 ? (theirs[0] as SnapNode).i : null;
+}
+
 /** One version's page as «the same control» reads it: its anchors and its diff pairs into the other. */
 export interface PairedPage {
   index: AnchorIndex;

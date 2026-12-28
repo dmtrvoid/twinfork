@@ -76,7 +76,10 @@ export const configSchema = z
       .nullable(),
     migrate: command.nullable(),
     seed: command.nullable(),
-    /** Absent or null: the feature is off (a config written before it has none). */
+    /**
+     * null — off. Absent (a config written before the field, or when the project had no tests) — the command `init` would write
+     * today, read from package.json of base, or of a branch that brings the first tests (src/pairs/basetests.ts, `testOf`).
+     */
     test: testSchema.nullable().optional(),
     services: z
       .record(z.string().regex(/^[a-z][a-z0-9-]*$/, "lowercase name"), serviceSchema)
@@ -86,7 +89,8 @@ export const configSchema = z
       .strictObject({
         path: z.string(),
         user: z.string(),
-        password: z.string(),
+        /** Absent — the app has no form to fill: `create` makes the session itself (src/login-session.ts). */
+        password: z.string().optional(),
         /** Makes this user in the databases Twinfork makes, after the seed (src/pairs/login-user.ts). */
         create: command.optional(),
       })
@@ -107,6 +111,13 @@ export const configSchema = z
      * (src/detect/sheets-server.ts). Absent — a project with such a server is not started.
      */
     serverSheets: z.literal("allow").optional(),
+    /**
+     * The commands scenarios may run in both versions, each allowed by the person in the card of its change and written here by
+     * Twinfork (commands.ts). `cwd` — from the root of the repository, that root when absent.
+     */
+    commands: z
+      .array(z.strictObject({ run: command, cwd: z.string().trim().min(1).optional() }))
+      .optional(),
   })
   .superRefine((config, ctx) => {
     // A template that names no service, or shifts what cannot shift, is said when the file is read — not when a version
@@ -118,6 +129,13 @@ export const configSchema = z
         path: ["login", "create"],
         message:
           "needs `database`: the user is made only in the databases Twinfork makes, never in the project's own",
+      });
+    }
+    if (config.login && config.login.password === undefined && !config.login.create) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["login", "password"],
+        message: "needs a password, or `create` whose script writes the user's session",
       });
     }
     for (const [service, s] of Object.entries(config.services)) {

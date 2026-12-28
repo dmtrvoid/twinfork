@@ -102,7 +102,9 @@ export function lensEntry(
 ): ElementEntry | undefined {
   const of = (all: readonly Entry[] | undefined) => all?.find((x) => x.uid === state.lens);
   // A part of the open change is no item of the list, and the lens holds it as one.
-  const e = state.lens ? (of(state.entries) ?? of(state.parts?.entries)) : undefined;
+  const e = state.lens
+    ? (of(state.entries) ?? of(state.parts?.places) ?? of(state.parts?.entries))
+    : undefined;
   return e && isElement(e) && e.live ? e : undefined;
 }
 

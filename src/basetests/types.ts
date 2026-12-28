@@ -281,7 +281,7 @@ export interface BaseTestsState {
 
 /** What the keeper answers the screen (`GET basetests`): whether the project asked for it, and the state of the pair's last run. */
 export interface BaseTestsReply {
-  /** The config has a `test` field. Without it the screen says nothing of tests of base. */
+  /** The pair's tests run (`testOf`, src/pairs/basetests.ts). Else the screen says nothing of tests of base. */
   on: boolean;
   state?: BaseTestsState;
 }

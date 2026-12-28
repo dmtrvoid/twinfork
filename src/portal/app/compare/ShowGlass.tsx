@@ -1,7 +1,8 @@
 // The place of a change shown by the window going out round it (compare/showing.ts says when, and for how long): both sites and
 // Twinfork's panels behind darkened glass, the place in each version left clear. The clear part closes in on it from the whole
-// page, so the eye is led there. At a step of the slow show the press is marked on the place — the only bright thing in the
-// window — and a quiet line at the foot of the sites says who presses, and how to skip.
+// page, so the eye is led there; from a step to the next place it moves on under one glass, thinner while the page changes.
+// At the end the glass goes and the place stays the clear one: the lens takes over from there. At a step of the slow show the
+// press is marked on the place — the only bright thing in the window — and a quiet line at the foot of the sites says who presses, and how to skip.
 // The glass is over the window and takes no press: whatever is pressed gets it, and the window is back at once. The frames are
 // not touched — a filter on the glass is the compositor's work, whatever the size of the page under it.
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -36,6 +37,10 @@ const SITE_BLUR = 5;
 const PANELS_BLUR = 2;
 /** What is left of the light behind the glass. */
 const LIGHT = 0.4;
+/** How much of the glass is left between two places: the page is seen to change, and the show is seen to go on. */
+const BETWEEN = 0.25;
+/** The glass thins, and the words and the mark of a step taken go, in this long. */
+const THIN_MS = 200;
 /** The mark comes to the point it presses in this long, and presses. */
 const TAP_IN_MS = 150;
 /**
@@ -45,6 +50,28 @@ const MARK_LOOK =
   "size-11 rounded-full bg-white/70 shadow-[0_0_0_1.5px_rgb(0_0_0/0.6),0_0_0_7px_rgb(255_255_255/0.3),0_0_0_8.5px_rgb(0_0_0/0.45)]";
 
 const ease = (x: number) => 1 - (1 - Math.min(1, Math.max(0, x))) ** 3;
+const smooth = (x: number) => {
+  const t = Math.min(1, Math.max(0, x));
+  return t * t * (3 - 2 * t);
+};
+/** A number on its way: sent elsewhere, it goes on from where it is. */
+function moving(quick: boolean) {
+  let [from, to, since, ms] = [0, 0, 0, 1];
+  const at = (t: number) => (quick ? to : from + (to - from) * smooth((t - since) / ms));
+  return {
+    at,
+    send(v: number, t: number, over: number) {
+      if (v !== to) [from, to, since, ms] = [at(t), v, t, over];
+    },
+  };
+}
+/** The middle of a box: where a clear part with no place before it opens, under glass already dim. */
+const midOf = (b: Box): Box => ({
+  left: b.left + b.width / 2,
+  top: b.top + b.height / 2,
+  width: 0,
+  height: 0,
+});
 const calm = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
 const glass = (blur: number, p: number) =>
   `blur(${(blur * p).toFixed(2)}px) brightness(${(1 - (1 - LIGHT) * p).toFixed(3)})`;
@@ -81,11 +108,7 @@ export function ShowGlass() {
   useLetGo();
   const { showing } = useCompare().state;
   if (!showing || showing.phase === "look") return null;
-  // Each showing begins from the clear window: another step is another glass.
-  return createPortal(
-    <Glass key={`${showing.kind}${showing.at}`} showing={showing} />,
-    document.body,
-  );
+  return createPortal(<Glass showing={showing} />, document.body);
 }
 
 /** Each version on screen: where it is seen, and the clear part in it; null — the place is not in this version. */
@@ -127,24 +150,50 @@ function Glass({ showing }: { showing: ShowingView }) {
 
   useLayoutEffect(() => {
     const quick = calm();
-    const began = performance.now();
-    let left: number | null = null;
+    const strength = moving(quick);
+    /** The line and the marks. */
+    const words = moving(quick);
+    /** The clear part's way to the place shown now (`place`), from where it stood (`from`; none — from the whole page). */
+    let place = "";
+    let moved = 0;
+    let from: Partial<Record<Side, Box>> | null = null;
+    let drawn: Partial<Record<Side, Box>> = {};
     let tapped: number | null = null;
     let raf = 0;
     let said = "";
     const draw = () => {
       const { showing: s, layout: l, state: st } = now.current;
       const t = performance.now();
-      if (s.phase === "out") left ??= t;
+      const key = `${s.kind}${s.at}`;
+      if (key !== place) {
+        from = place ? drawn : null;
+        place = key;
+        moved = t;
+        tapped = null;
+      }
       if (s.phase === "tap") tapped ??= t;
-      const inTime = (since: number, ms: number) => (quick ? 1 : ease((t - since) / ms));
-      const p = left === null ? inTime(began, SHOW_CLOSE_MS) : 1 - inTime(left, SHOW_CLOSE_MS);
+      const lit = s.phase === "on" || s.phase === "tap";
+      strength.send(
+        lit ? 1 : s.phase === "between" ? BETWEEN : 0,
+        t,
+        s.phase === "between" ? THIN_MS : SHOW_CLOSE_MS,
+      );
+      words.send(lit ? 1 : 0, t, lit ? SHOW_CLOSE_MS : THIN_MS);
+      const p = strength.at(t);
+      const w = words.at(t);
+      const there = quick ? 1 : smooth((t - moved) / SHOW_CLOSE_MS);
       const seen = seenNow(st, l, s.rects);
       const all = pathOf({ left: 0, top: 0, width: innerWidth, height: innerHeight });
       const cells = seen.map((x) => pathOf(x.cell)).join("");
-      const clear = seen
-        .map((x) => (x.hole ? pathOf(between(x.cell, x.hole, p), HOLE_ROUND * p) : ""))
-        .join("");
+      drawn = {};
+      let clear = "";
+      for (const { side, cell, hole } of seen) {
+        if (!hole) continue;
+        const start = from ? (from[side] ?? midOf(hole)) : cell;
+        const at = between(start, hole, there);
+        drawn[side] = at;
+        clear += pathOf(at, HOLE_ROUND * (from ? 1 : there));
+      }
       const lay = (el: HTMLElement | null, path: string, blur: number) => {
         if (!el) return;
         el.style.clipPath = `path(evenodd, "${path}")`;
@@ -156,10 +205,10 @@ function Glass({ showing }: { showing: ShowingView }) {
       for (const { side, cell, hole } of seen) {
         const tap = taps.current[side];
         if (hole) taken.push(hole);
-        if (tap) tap.style.opacity = hole ? String(p) : "0";
+        if (tap) tap.style.opacity = hole ? String(w) : "0";
         if (!tap || !hole) continue;
-        const q = tapped === null ? 0 : inTime(tapped, TAP_IN_MS);
-        const of = s.step?.type === "click" || s.step?.type === "drag" ? s.step.at : undefined;
+        const q = tapped === null ? 0 : quick ? 1 : ease((t - tapped) / TAP_IN_MS);
+        const of = s.step && "at" in s.step ? s.step.at : undefined;
         const point = {
           x: hole.left + hole.width * (of?.x ?? 0.5),
           y: hole.top + hole.height * (of?.y ?? 0.5),
@@ -168,20 +217,20 @@ function Glass({ showing }: { showing: ShowingView }) {
         taken.push(markBox(waits));
         tap.style.left = `${waits.x + (point.x - waits.x) * q - MARK_R}px`;
         tap.style.top = `${waits.y + (point.y - waits.y) * q - MARK_R}px`;
-        tap.style.transform = `scale(${1.6 - 0.6 * p - 0.25 * q})`;
+        tap.style.transform = `scale(${1.6 - 0.6 * w - 0.25 * q})`;
       }
       const el = line.current;
       if (el) {
-        el.style.opacity = String(p);
+        el.style.opacity = String(w);
         const size = { width: el.offsetWidth, height: el.offsetHeight };
         const at = lineAt(
           seen.map((x) => x.cell),
           taken,
           size,
         );
-        const key = `${at.left} ${at.top}`;
-        if (key !== said) {
-          said = key;
+        const corner = `${at.left} ${at.top}`;
+        if (corner !== said) {
+          said = corner;
           setAt(at);
         }
       }

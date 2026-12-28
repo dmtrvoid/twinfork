@@ -45,6 +45,7 @@ import type { BranchCommits, DbPoint, Pair, Returned, Side } from "../../../type
 import type { AgentHere, ReviewState, StartResult } from "../../keeper";
 import { createStore } from "../store";
 import type { OldData, Preparing } from "./fresh-play";
+import type { HandSigningIn } from "./hand-sign-in";
 import { clearRefusal, endsRefusal, itemLeft } from "./review/refusal";
 
 /** The open change whose code stands under the site. */
@@ -97,6 +98,8 @@ export type CompareState = SessionState & {
    * commit, or by hand), «Reload».
    */
   frameLoads: number;
+  /** The load (`frameLoads`) that opens the versions as on a first visit, on the page `at`: the browser lets go of all they keep there. */
+  firstVisit: { load: number; at: string } | null;
   /**
    * Why each version does not answer now (null — it answers); while any does not, the
    * session's `paused` lists it and the list holds still.
@@ -165,6 +168,12 @@ export type CompareState = SessionState & {
   agent: AgentHere | null;
   /** A way is about to be played (fresh-play.ts); `back` — both databases go back for it first. */
   preparing: Preparing | null;
+  /** The person signs in to the versions in a window of its own (hand-sign-in.ts); null — nobody does. */
+  handSignIn: HandSigningIn | null;
+  /** They did, here or on a page before this one: a sign-in page they asked for themselves is no closed door. */
+  signedByHand: boolean;
+  /** Grows as they did: what is open is shown anew, on the pages that were closed. */
+  handSigned: number;
   /** The ways last played on other data than the review began with, by their names. */
   oldData: Readonly<Record<string, OldData>>;
 };
@@ -282,7 +291,12 @@ export type Sheet =
 export interface CompareActions {
   setTop(side: Side): void;
   toggleTop(): void;
+  /** The site in use (no frames, clicks are its own), or back at the changes. */
   toggleHighlight(): void;
+  /** Every change of the page framed, or the one in hand alone. */
+  toggleOverview(on?: boolean): void;
+  /** Back to the change in hand, from the overview or the site in use. */
+  oneChange(): void;
   /** Select an item (null — none); an edit not on screen is gone to. `back` — a step back along the way (K). */
   select(id: string | null, back?: boolean): void;
   /** Select what a show has brought to: it is not lit on the page again (session.selectShown). */
@@ -342,6 +356,11 @@ export interface CompareActions {
    * whoever wrote: the person said so. Resolves with whether it was played — another play, or «Stop», may have taken its place.
    */
   playAfresh(items: PlayItem[], mode: "all" | "step", putBack?: boolean): Promise<boolean>;
+  /** The versions were opened logged out for a change only a guest sees (`PairView.login.guest`): signed in again. */
+  signInAgain(): Promise<void>;
+  /** The person signs in themselves, in a window that opens; again — they closed or lost it. */
+  signInMyself(): void;
+  cancelSignIn(): void;
   /** The window goes out round the place a show brought to, in each version that has it, and comes back (compare/showing.ts). */
   showPlace(place: Anchor): void;
   /** What is inside the open change of a branch told as reasons, to be found on the site (compare/parts-here.ts); null — none. */
@@ -422,6 +441,8 @@ export interface CompareActions {
   object(item: string, effect: EffectAddress): void;
   /** The box has answered request `n` (state.composer): the request is gone; a newer one stays. */
   takeComposer(n: number): void;
+  /** The server's answers over the pages are put away. */
+  dropTexts(): void;
   /**
    * A or C pressed in a site's frame: point at the «Accept» / «Comment» of what is decided now, the selected item or the open
    * change — an outline, no focus, nothing opened (state.decisionPoint); null — the pointer gone. Decides nothing. `item` — the
@@ -550,6 +571,7 @@ export function initialState(): CompareState {
     failed: [],
     answering: NOT_ANSWERING,
     frameLoads: 0,
+    firstVisit: null,
     unavailable: { base: null, branch: null },
     answers: {},
     pair: null,
@@ -567,6 +589,9 @@ export function initialState(): CompareState {
     places: null,
     agent: null,
     preparing: null,
+    handSignIn: null,
+    signedByHand: false,
+    handSigned: 0,
     oldData: {},
   };
 }

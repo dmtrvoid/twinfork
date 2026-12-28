@@ -11,7 +11,7 @@ import { AREA } from "../text/areas.js";
 import { NO_CHANGE } from "../text/no-change-words.js";
 import { ALIKE, ONE_VERSION, type OneVersionWhy } from "../text/one-version-words.js";
 import { PASSING_LIFE_MS, PASSING_RECHECK_MS } from "../text/rules.js";
-import { partDetail, partLabel } from "../text/uncompared-words.js";
+import { type Blind, blindKinds, partDetail, partLabel } from "../text/uncompared-words.js";
 import { otherSide, SIDES, type Side } from "../types.js";
 import { type Anchor, type AnchorIndex, anchorKey, anchorName, effectKey } from "./anchor.js";
 import { pageContent } from "./content.js";
@@ -339,6 +339,8 @@ export interface PageEntry extends EntryBase {
 /** A page compared in part (`PageDiff.truncated`, `PageDiff.uncompared`): one entry «not compared» per page. */
 export interface UncomparedEntry extends EntryBase {
   kind: "uncompared";
+  /** What the comparison does not read there, by kind; absent — only a page cut at the node limit. */
+  blind?: Array<keyof Blind>;
   /** The state is on screen in both versions now. */
   live: boolean;
 }
@@ -607,6 +609,7 @@ function mergeUncompared(
       kind: "uncompared",
       label: partLabel(visit.page),
       detail: part,
+      ...(diff.uncompared ? { blind: blindKinds(diff.uncompared) } : {}),
       page: visit.page,
       ...appOf(visit.app),
       state: null,

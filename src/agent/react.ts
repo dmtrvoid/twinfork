@@ -43,6 +43,7 @@ import type {
 } from "../data/types.js";
 import { MAX_PLACE_NODES } from "../data/types.js";
 import { LOOPBACK } from "../text/loopback.js";
+import { pageNow, realNow } from "./clock.js";
 import { currentOwn } from "./own.js";
 import { type ServerOwner, serverFrameOf, serverOwnerOf } from "./server-owner.js";
 
@@ -380,7 +381,7 @@ export class ReactFacts {
       return;
     }
     if (url.origin !== location.origin) return;
-    const origin = this.origin(r, url, Date.now(), raw);
+    const origin = this.origin(r, url, realNow(), raw);
     this.log.push(origin);
     if (this.log.length > MAX_REQUESTS) this.log.shift();
     const { told } = this;
@@ -495,7 +496,7 @@ export class ReactFacts {
    * is what the snapshot shows; sources are mapped afterwards (cached per place in the code).
    */
   async collect(seq: number, refs: readonly Element[]): Promise<FrontFacts> {
-    const now = Date.now();
+    const now = pageNow();
     const comps: CompFact[] = [];
     const index = new Map<Fiber, number>();
     const pending: Array<Promise<void>> = [];

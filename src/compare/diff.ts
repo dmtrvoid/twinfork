@@ -17,6 +17,7 @@ import {
   DIALOG_ROLES,
   LCS_MAX,
   LIST_ROLES,
+  LOOK_LAYOUT,
   REWORK_MAX_SIZE,
   REWORK_MIN_INNER,
   REWORK_TAGS,
@@ -1064,6 +1065,12 @@ export function diffSnapshots(
       at: ["branch", b],
     };
   };
+  /** A block inside both: two wrappers with no name paired by their place alone may hold other things, each laid out its own way. */
+  const sameBlocks = (a: number, b: number) =>
+    (A.kids[a] ?? []).some((k) => {
+      const mate = m.b2r.get(k);
+      return mate !== undefined && node(B, mate).parent === b;
+    });
   // A moved element carries its subtree: descendants are not moved on their own.
   const movedSet = new Set<number>();
   for (const [a, b] of pairs) {
@@ -1111,7 +1118,11 @@ export function diffSnapshots(
     // A wrapper only gives structure; its state (a <details open>, a dialog) and attributes (a form's address) are still the page's.
     const changes = (
       x.meaningful || y.meaningful ? compareNodes(x, y) : attrAndStateChanges(x, y)
-    ).filter((c) => !(c.field === "text" && !c.name && wordsCarried(A, a) && wordsCarried(B, b)));
+    ).filter(
+      (c) =>
+        !(c.field === "text" && !c.name && wordsCarried(A, a) && wordsCarried(B, b)) &&
+        !(c.name === LOOK_LAYOUT && !sameBlocks(a, b)),
+    );
     if (!changes.length) {
       // A new testid alone is no item, held apart as the item it was — unless its size or place
       // is one (below).

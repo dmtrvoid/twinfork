@@ -200,6 +200,8 @@ export interface Pair {
   behind?: Behind;
   /** The points both databases can be reset to; missing — none made yet. */
   points?: DbPoint[];
+  /** The point both databases were last reset to; missing — they go on from their seed. */
+  onPoint?: string;
   /**
    * The branch's version is a snapshot of the work not committed where the branch
    * is open (`sides.branch.sha` is the snapshot commit, on top of `tip`); missing — the branch's commit.
@@ -280,6 +282,8 @@ export interface DbPoint {
   name: string;
   /** «after seeds»: made by the pair itself right after the seed, not by the person. */
   auto: boolean;
+  /** The data before the review's own user was made (`login.create`): what a guest is shown. The pair's own too. */
+  guest?: true;
   /** Each version's copy: when it was made, and the version's commit then (whose migrations it has). */
   sides: Partial<Record<Side, { at: number; sha: string }>>;
 }
@@ -290,7 +294,11 @@ export const wholePoints = (pair: Pick<Pair, "points">): DbPoint[] =>
 
 /** The point of the databases as they were seeded, for «Start over»; undefined — no database, or no such point. */
 export const seededPoint = (pair: Pick<Pair, "points"> | null): DbPoint | undefined =>
-  pair ? wholePoints(pair).find((p) => p.auto) : undefined;
+  pair ? wholePoints(pair).find((p) => p.auto && !p.guest) : undefined;
+
+/** The point without the review's user; undefined — its script made none, or the user came with the seed. */
+export const guestPoint = (pair: Pick<Pair, "points"> | null): DbPoint | undefined =>
+  pair ? wholePoints(pair).find((p) => p.guest) : undefined;
 
 /**
  * The life of the pair's databases: when they last got their data anew — made and seeded, seeded

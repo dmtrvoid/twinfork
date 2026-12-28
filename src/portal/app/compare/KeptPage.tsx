@@ -1,5 +1,5 @@
 // The page a change is opened from, over the live windows (page-keep.ts): dimmed where it stood, until the next one is drawn.
-import { useEffect, useRef } from "react";
+import { useEffect } from "react";
 import { cn } from "@/lib/utils";
 import { SIDES } from "../../../types.js";
 import type { ViewLayout } from "./geometry";
@@ -11,21 +11,12 @@ export function KeptPage({ layout }: { layout: ViewLayout }) {
   const { state } = useCompare();
   const kept = useKeptPage();
   const phase = kept?.phase;
-  // What the screen compares is still the page before, until the new one says it is loading.
-  const left = useRef(false);
-  const loading = state.diff.state === "loading";
   const starts = startLoads(state);
   const preparing = !!state.preparing;
   useEffect(() => {
-    if (phase !== "stand") {
-      left.current = false;
-      return;
-    }
     // Both databases go back first: what loads meanwhile is no page of the way.
-    if (preparing) return;
-    if (loading) left.current = true;
-    if (!starts || (left.current && !loading)) liftPage();
-  }, [phase, starts, loading, preparing]);
+    if (phase === "stand" && !preparing && !starts) liftPage();
+  }, [phase, starts, preparing]);
   useEffect(() => dropPage, []);
   if (!kept) return null;
   const split = state.mode === "split";

@@ -17,7 +17,7 @@ import { MAX_U } from "./overlay.js";
 import type { Page } from "./page.js";
 import { kindColor } from "./palette.js";
 import { installPseudoStates, type PseudoStates } from "./pseudo.js";
-import { Repeat } from "./repeat.js";
+import { Repeat, type StepPointer } from "./repeat.js";
 import { adoptStyles } from "./sheet.js";
 import { nativeHasFocus } from "./stand-in.js";
 import { measureContext } from "./text-width.js";
@@ -31,9 +31,11 @@ export interface CursorHost {
   /** The page: the current snapshot, its elements and the lookups between them. */
   page: Page;
   /** The pointer or the focus moved here, the person's or its repeat (`HoverStates`). */
-  touched(): void;
+  touched(byScroll: boolean): void;
   /** The page had its moment after that: publish it as it is now, if it changed. */
   settled(): void;
+  /** The pointer a step held here goes with the hand: the page without it is a state of its own, no hover's. */
+  released(): void;
 }
 
 const CSS = `
@@ -81,7 +83,7 @@ export function arrow(): SVGSVGElement {
 /** The portal cannot name the finger's element for a moment (a snapshot on its way): longer, and the finger is gone (ms). */
 const LOST_MS = 1000;
 
-export class Cursor {
+export class Cursor implements StepPointer {
   private split = false;
   /** The page is on a phone's or a tablet's screen. */
   private onTouch = false;
@@ -114,6 +116,8 @@ export class Cursor {
   private focusHere = false;
   /** Waiting for the page to have its moment after the pointer or the focus moved. */
   private settling = 0;
+  /** The page's pointer is where a `hover` step put it: it stays there until the hand moves in either version. */
+  private held = false;
 
   constructor(
     private host: CursorHost,
@@ -157,12 +161,47 @@ export class Cursor {
     this.split = split;
     if (split) this.forced();
     else {
-      this.pseudo?.dispose();
-      this.pseudo = null;
+      if (!this.held) {
+        this.pseudo?.dispose();
+        this.pseudo = null;
+      }
       this.ghost = null;
       this.caret = null;
       this.hide();
     }
+  }
+
+  /**
+   * A step of the portal's puts the page's pointer over `el` at `at`, as a hand would: its look and its handlers. Without a
+   * mouse of its own on the page the step holds it there.
+   */
+  hold(el: Element, at?: Point) {
+    this.held = true;
+    this.forced().set({ hover: this.repeat.step(el, at) });
+  }
+
+  carry(el: Element | null, at?: Point) {
+    if (!this.held) return;
+    if (el) this.hold(el, at);
+    else this.release();
+  }
+
+  /** What the portal says of the pointer is not for one a step holds here, while the hand rests; once it moved, it is let go. */
+  private keeps(resting = false): boolean {
+    if (this.held && resting) return true;
+    this.release();
+    return false;
+  }
+
+  /** The pointer a step held is the hand's again. */
+  private release() {
+    if (!this.held) return;
+    this.held = false;
+    this.pseudo?.set({ hover: null });
+    this.repeat.step(null);
+    // Said again even from the same place: the other version holds its own till it hears of it.
+    this.sent = "";
+    this.host.released();
   }
 
   /** The page is drawn on a phone's or a tablet's screen, or no longer is. */
@@ -178,8 +217,8 @@ export class Cursor {
    * (`:hover`, or a service class) moves no clock of the page, and the two versions are to be compared under it. `byHand` —
    * the person moved it, not the page (under a still pointer, the focus by its own script).
    */
-  private touched(byHand = true) {
-    if (byHand) this.host.touched();
+  private touched(by: "hand" | "scroll" | null = "hand") {
+    if (by) this.host.touched(by === "scroll");
     clearTimeout(this.settling);
     this.settling = window.setTimeout(() => {
       this.host.settled();
@@ -219,11 +258,15 @@ export class Cursor {
     // own is told by where it stands.
     for (const type of ["wheel", "scroll"] as const)
       addEventListener(type, scrolls, { capture: true, passive: true });
-    const moved = (e: PointerEvent) => {
+    const moved = (e: PointerEvent): "hand" | "scroll" | null => {
       const page = scrollX + scrollY;
-      const still = last?.x === e.screenX && last.y === e.screenY && last.page === page;
+      // The first word of a pointer the page was drawn under is no move of the hand.
+      if (last && (last.x !== e.screenX || last.y !== e.screenY)) this.release();
+      const still = last?.x === e.screenX && last.y === e.screenY;
+      const under = last?.page === page;
       last = { x: e.screenX, y: e.screenY, page };
-      return !still || performance.now() - scrolled <= HOVER_CAUSE_MS;
+      if (!still) return "hand";
+      return !under || performance.now() - scrolled <= HOVER_CAUSE_MS ? "scroll" : null;
     };
     const track = (e: PointerEvent) => {
       const el = eventElement(e);
@@ -243,20 +286,29 @@ export class Cursor {
       "pointerover",
       (e) => {
         if (!e.isTrusted) return;
-        this.touched(moved(e));
-        // The real pointer is here now: before the page's own handlers hear it.
-        this.repeat.pointer(null);
+        const by = moved(e);
+        if (!this.held) {
+          this.touched(by);
+          // The real pointer is here now: before the page's own handlers hear it.
+          this.repeat.pointer(null);
+        }
         track(e);
       },
       { capture: true, passive: true },
     );
-    addEventListener("pointerout", (e) => e.isTrusted && this.touched(moved(e)), {
-      capture: true,
-      passive: true,
-    });
+    addEventListener(
+      "pointerout",
+      (e) => {
+        if (!e.isTrusted) return;
+        const by = moved(e);
+        if (!this.held) this.touched(by);
+      },
+      { capture: true, passive: true },
+    );
     const press = (down: boolean) => (e: PointerEvent) => {
       const el = eventElement(e);
       if (!e.isTrusted || !el) return;
+      if (down) this.release();
       this.down = down;
       if (this.onTouch) {
         if (down) this.touch.at({ x: e.clientX, y: e.clientY });
@@ -283,8 +335,8 @@ export class Cursor {
     document.documentElement.addEventListener("pointerleave", (e) => {
       if (!e.isTrusted) return;
       this.pending = null;
-      this.touched();
-      this.host.post({ type: "cursor-out" });
+      if (!this.held) this.touched();
+      this.host.post({ type: "cursor-out", ...this.resting() });
     });
     // The focus is moved by a press on its way to a click and by a key; what moves it after the click is the page (a dialog
     // that takes it as it opens, a button that went with its screen).
@@ -301,7 +353,7 @@ export class Cursor {
       (e) => {
         if (!e.isTrusted) return;
         this.focusHere = true;
-        this.touched(pressing);
+        this.touched(pressing ? "hand" : null);
         this.postCaret();
       },
       true,
@@ -310,7 +362,7 @@ export class Cursor {
       "focusout",
       (e) => {
         if (!e.isTrusted) return;
-        this.touched(pressing);
+        this.touched(pressing ? "hand" : null);
         // To another element here its `focusin` says it.
         if ((e as FocusEvent).relatedTarget) return;
         // A page that moves the focus inside its own blur (a picker giving it back to its control as it closes) leaves
@@ -352,6 +404,11 @@ export class Cursor {
     this.host.post({ type: "caret", seq: page.seq, i: page.indexOf(el) ?? null, start, end });
   }
 
+  /** The hand has not moved since a step put the page's pointer elsewhere. */
+  private resting(): { resting?: true } {
+    return this.held ? { resting: true } : {};
+  }
+
   /** What is under the cursor, by the map of the last snapshot. */
   private report() {
     const p = this.pending;
@@ -368,6 +425,7 @@ export class Cursor {
         at: { x: 0, y: 0 },
         level: "approx",
         down: this.down,
+        ...this.resting(),
       });
       return;
     }
@@ -388,6 +446,7 @@ export class Cursor {
       at,
       level,
       down: this.down,
+      ...this.resting(),
     });
   }
 
@@ -411,6 +470,7 @@ export class Cursor {
       const r = el.getBoundingClientRect();
       this.ring(r.left + r.width * g.at.x, r.top + r.height * g.at.y);
     }
+    if (this.keeps(g.resting)) return;
     const node = g.hover ?? g.i;
     const under = this.host.page.element(g.seq, node);
     // A snapshot newer than the portal's: it names the element again once it has this one (`setMap`).
@@ -421,10 +481,11 @@ export class Cursor {
     this.repeat.pointer(nodeUnder(under, point), point);
   }
 
-  /** The ghost goes; `release` — the pointer has left the pair, not only the portal's knowledge of it. */
-  ghostOff(release: boolean) {
+  /** The ghost goes; `release` — the pointer has left the pair, not only the portal's knowledge of it; `resting` — as of a ghost. */
+  ghostOff(release: boolean, resting = false) {
     this.ghost = null;
     this.draw();
+    if (this.keeps(resting)) return;
     // Named again in a moment, the finger is led on from where it was.
     if (!release) {
       clearTimeout(this.lost);

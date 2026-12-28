@@ -54,7 +54,11 @@ const GATE_CONTROLS_MAX = 8;
  * is on it and the other is not: a page the review cannot see behind (`diffSnapshots`).
  */
 export function signInGate(snapshot: Snapshot | null | undefined): boolean {
-  if (!snapshot || !onePassword(inputsOf(snapshot))) return false;
+  return !!snapshot && onePassword(inputsOf(snapshot)) && sparse(snapshot);
+}
+
+/** Next to nothing to press or fill on it. */
+function sparse(snapshot: Snapshot): boolean {
   const visible = snapshot.nodes.filter((n) => n.visible);
   const controls = visible.filter(
     (n) =>
@@ -62,6 +66,52 @@ export function signInGate(snapshot: Snapshot | null | undefined): boolean {
   );
   return controls.length <= GATE_CONTROLS_MAX;
 }
+
+const SIGN_IN_SEGMENT = /^(log[-_]?in|sign[-_]?in|sso)$/i;
+
+/** The address names itself a sign-in: a segment of its path, or of a hash router's route. */
+export const signInAddress = (pathname: string, hash = ""): boolean =>
+  `${pathname}/${hash.replace(/^#/, "").split("?")[0]}`
+    .split("/")
+    .some((s) => SIGN_IN_SEGMENT.test(s));
+
+/**
+ * A page that asks to sign in, with a password or without one («Continue with Google», a link by mail): that one is known by its
+ * address, and by having next to nothing else on it.
+ */
+export function asksToSignIn(snapshot: Snapshot | null | undefined): boolean {
+  if (!snapshot) return false;
+  if (signInPage(snapshot)) return true;
+  const { pathname, hash } = new URL(snapshot.href, "http://localhost");
+  return (
+    signInAddress(pathname, hash) &&
+    !inputsOf(snapshot).some((f) => f.visible && f.type?.toLowerCase() === "password") &&
+    sparse(snapshot)
+  );
+}
+
+type Redirects = readonly { from: string; to: string }[];
+const behind = (address: string) => !signInAddress(new URL(address, "http://localhost").pathname);
+
+/**
+ * The page the app took the person to the sign-in page `path` for: the address it was asked for (`redirects`), or the one the
+ * page's own address goes back to (`?next=/account`, whatever it calls it); null — the sign-in page itself was asked for.
+ */
+export function ledFrom(path: string, redirects: Redirects): string | null {
+  const asked = redirects.filter((r) => r.to === path).at(-1)?.from;
+  if (asked && behind(asked)) return asked;
+  for (const value of new URL(path, "http://localhost").searchParams.values()) {
+    if (!/^(\/(?!\/)|https?:\/\/)/.test(value) || !URL.canParse(value, "http://localhost"))
+      continue;
+    const to = new URL(value, "http://localhost");
+    if (to.hostname === "localhost" && behind(to.pathname)) return to.pathname + to.search;
+  }
+  return null;
+}
+
+/** The page to try whether the person is signed in: the one they were led from, else a page of the app that is no sign-in. */
+export const closedPage = (path: string, redirects: Redirects, routes: readonly string[]): string =>
+  ledFrom(path, redirects) ?? routes.find(behind) ?? "/";
 
 /** The page at `pathname` + `hash` is the sign-in page of the config. A hash router's (`/#/login`) is in the fragment, its query there too. */
 export function isLoginPage(login: { path: string }, pathname: string, hash: string): boolean {

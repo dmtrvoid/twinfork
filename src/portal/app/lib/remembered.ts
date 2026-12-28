@@ -94,6 +94,14 @@ export function marks(prefix: string, word: string) {
         // the memory holds it
       }
     },
+    drop(key: string): void {
+      here.delete(key);
+      try {
+        localStorage.removeItem(prefix + key);
+      } catch {
+        // it was never there
+      }
+    },
     /** Tests only: the page's memory forgotten, the storage as it is. */
     forget(): void {
       here.clear();

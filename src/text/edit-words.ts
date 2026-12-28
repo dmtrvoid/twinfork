@@ -9,6 +9,21 @@ const named = (pages: readonly string[]): string => {
   return `${pages.slice(0, PAGES).join(", ")}${more > 0 ? ` and ${more} more` : ""}`;
 };
 
+/** What the comparison reads nothing of (`Blind`, uncompared-words.ts), as a line about a page names it. */
+const HAS = {
+  canvases: "a canvas",
+  frames: "an iframe",
+  closed: "a closed web component",
+  svgText: "an svg with text",
+};
+type Has = keyof typeof HAS;
+
+const cannotRead = (pages: readonly string[], has: readonly Has[]): string => {
+  const what = has.map((k) => HAS[k]).join(" and ");
+  const inIt = has.length > 1 ? "in them" : has[0] === "canvases" ? "drawn in it" : "in it";
+  return `${named(pages)} ${pages.length === 1 ? "has" : "have"} ${what}: Twinfork cannot read what is ${inIt}`;
+};
+
 /** How the line of a change looked for and not found begins; its pages follow. */
 export const NOT_THERE = "Not shown — opened";
 
@@ -38,9 +53,29 @@ export const EDIT_WORDS = {
   /** The app's buttons were pressed out of sight, and none led to it. */
   notBehind: (tried: number): string =>
     `Not found by clicks — ${counted(tried, "button", "buttons")} tried`,
-  /** Its page was open, and the comparison does not read all of it: a canvas, a value it masks. */
-  unread: (pages: readonly string[]): string =>
-    `Opened ${named(pages)}: Twinfork cannot compare all of it — look for yourself`,
+  /**
+   * Its pages were open, and the comparison does not read all of them: a line for each kind of what it reads nothing of — a
+   * canvas, a frame —, and one for the pages where it is something else (a value it masks, a page too large).
+   */
+  unread: (
+    edit: {
+      unread?: readonly string[];
+      blind?: ReadonlyArray<{ page: string; has: readonly Has[] }>;
+    },
+    name: (pages: readonly string[]) => string[],
+  ): string[] => {
+    const alike = new Map<string, { has: readonly Has[]; pages: string[] }>();
+    for (const { page, has } of edit.blind ?? []) {
+      const key = has.join();
+      alike.set(key, { has, pages: [...(alike.get(key)?.pages ?? []), page] });
+    }
+    const said = new Set(edit.blind?.map((b) => b.page));
+    const rest = (edit.unread ?? []).filter((p) => !said.has(p));
+    return [
+      ...[...alike.values()].map((a) => cannotRead(name(a.pages), a.has)),
+      ...(rest.length ? [`Twinfork cannot compare all of ${named(name(rest))}`] : []),
+    ];
+  },
   /** The same, after «nothing differs» of an edit whose code ran there. */
   openedOn: (pages: readonly string[]): string => `Opened: ${named(pages)}.`,
   /** The accept waits while its page is on the way: it may show in a moment. */

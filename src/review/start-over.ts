@@ -61,6 +61,7 @@ function unseen({
   looked: _looked,
   sought: _sought,
   unread: _unread,
+  blind: _blind,
   lines: _lines,
   byDefault: _byDefault,
   guessedOn: _guessedOn,

@@ -15,24 +15,24 @@ export const PAGE_NOT_OPENED = "This page did not open here — nothing on it wa
 
 /**
  * The config has `login: null` and
- * both versions stand on a sign-in page — the banner over the site; «Show how» opens the example of the config's key. The
- * password is not asked here and not kept: it is a line of a file the person writes.
+ * both versions ask to sign in — the banner over the site, and what it says while the person signs in in a window of its own.
+ * The password is not asked here and not kept: it is typed there, to the app.
  */
 export const SIGN_IN = {
-  title: "Both versions show a sign-in page",
+  title: "This app is behind a sign-in Twinfork cannot do by itself",
   body: [
-    "Twinfork signs in by itself when ",
-    { code: ".twinfork/config.yml" },
-    " says ",
-    { code: "login:" },
-    " — this review has none. ",
-    { strong: "Pages behind it are not compared." },
+    "The agent could not make a sign-in for it. Sign in once, in each version: Twinfork keeps it until this review ends. ",
+    { strong: "Pages behind it are not compared yet." },
   ] satisfies Piece[],
-  show: "Show how",
-  hide: "Hide",
-  /** The example for `.twinfork/config.yml` (README: a test user, a test password — the file is plain text). */
-  example: (path: string) =>
-    `login:\n  path: ${path}\n  user: tester\n  password: test   # a test password: the file is plain text`,
+  button: "Sign in myself",
+  now: (side: "base" | "branch") =>
+    `Sign in to ${side === "base" ? "Before" : "After"}, in the window that opened`,
+  next: "After comes next. Twinfork does not see or keep what you type there.",
+  last: "This is the last one. Twinfork does not see or keep what you type there.",
+  blocked: "Your browser did not open the window",
+  unblock: "Allow pop-ups for this page, then open it again.",
+  again: "Open the window again",
+  cancel: "Cancel",
 } as const;
 
 /** The banner's buttons. */

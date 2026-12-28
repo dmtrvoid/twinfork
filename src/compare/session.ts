@@ -36,8 +36,9 @@ import {
 } from "../review/thread.js";
 import type { ObjectionState, ReviewItem, SeenUpdate } from "../review/types.js";
 import { type RoundKind, roundLook } from "../round/slice.js";
-import { isOwnPath, ownAddress, pathname } from "../text/address.js";
+import { fragmentOf, isOwnPath, ownAddress, pathname, samePage } from "../text/address.js";
 import { EDIT_WORDS } from "../text/edit-words.js";
+import { ITEM_NOTE } from "../text/group-words.js";
 import { HIDDEN } from "../text/hidden-words.js";
 import { CHECKING_MAX_MS, PAGE_LOAD_MAX_MS } from "../text/rules.js";
 import type { SheetsHeld } from "../text/sheets-fence.js";
@@ -57,11 +58,12 @@ import {
 import { type ConsequencesView, stepStanding } from "./consequences.js";
 import type { DataDeps } from "./data-look.js";
 import { emptyDiff } from "./diff.js";
+import { apartAsWhole, differsThere, whoseIs } from "./differs-there.js";
 import { checkOf, DivergedVersions, type DivergedView, type ExpectedView } from "./diverged.js";
 import { type DrawnReport, howDrawn } from "./drawn-how.js";
 import { changesOf, type EditPart, editPart, isInside, type PartView } from "./edit-part.js";
 import { type EditIndex, editIndex, isWaiting, leadOf, linesOf } from "./edit-rows.js";
-import type { Command } from "./engine.js";
+import { type Command, navigate } from "./engine.js";
 import { ghostMarks, selfBoxes } from "./ghost.js";
 import {
   exemplarOf,
@@ -75,6 +77,9 @@ import {
 import { groupByKey, groupTitle } from "./groups.js";
 import {
   dressMarks,
+  frameRepeats,
+  type InHand,
+  keepInHand,
   lensPaint,
   markOpen,
   type PointedGroup,
@@ -103,20 +108,22 @@ import {
   stepUidOf,
   whereOf,
 } from "./list.js";
-import { loneSide } from "./lone.js";
-import { type ByCode, isByCode, type Place, placeOf } from "./look-entry.js";
-import { dataMarks, dataNodes, marksFor, nodesOf } from "./marks.js";
+import { loneSide, type ScreenSaid } from "./lone.js";
+import { type ByCode, isByCode, type Place } from "./look-entry.js";
+import { besideOf, dataMarks, dataNodes, marksFor, nodesOf } from "./marks.js";
 import type { MirrorSample } from "./mirror-timing.js";
 import { type Mirrored, Mirroring, type MirrorQueue, type StepReport } from "./mirroring.js";
 import { NoEffectProof, screenMark } from "./no-effect.js";
-import { type Effect, Observation, schemaEntries } from "./observation.js";
+import { type Effect, type LogsAsk, Observation, schemaEntries } from "./observation.js";
 import { codeOfElement, type ElementCode, routeOfPage } from "./one-change.js";
 import { componentNames, ownCodeNodes } from "./own-code.js";
+import { isOwnMove, isPress, type Press } from "./own-move.js";
 import {
   type At,
   differsIn,
   drawnAt,
   isDrawn,
+  type Mates,
   type Nodes,
   type PartsAsked,
   type PartsView,
@@ -126,14 +133,18 @@ import {
   partsHere,
   partUid,
   type Resolve,
+  type Seat,
+  seatOf,
 } from "./parts-here.js";
 import { isPressState, type PressScopes, pressScope } from "./press-state.js";
 import {
   type AgentMessage,
+  type Clicks,
   isGeometryKind,
   type LoginState,
   type Mark,
   type Rect,
+  type Seam,
   type SnapNode,
   type Snapshot,
 } from "./protocol.js";
@@ -168,11 +179,13 @@ import {
   waitingRow,
 } from "./rows.js";
 import { Screen, withItems } from "./screen.js";
+import { holdsWords, SCROLLED, scrolledApart } from "./scrolled.js";
 import { type LookFrame, type PageNoise, SecondLook } from "./second-look.js";
 import { SelfChange } from "./self-change.js";
+import type { PairLogs } from "./service-log.js";
 import { Showing, type ShowingView, type Shown } from "./showing.js";
 import { type Aim, type Aims, Sighting } from "./sight.js";
-import { signInGate, signInPage } from "./sign-in.js";
+import { asksToSignIn, signInGate, signInPage } from "./sign-in.js";
 import { SigningIn } from "./signing-in.js";
 import { type LensStateOption, lensStatesOf, stateOf, stateRequestOf } from "./state-variants.js";
 import {
@@ -198,8 +211,15 @@ import { NO_WALK, onPage, stepOn, type Walk, type WalkOnPage, walkTo } from "./w
 export interface SessionState {
   /** The version on top, the one the person sees and clicks. */
   top: Side;
-  /** The person's highlight switch. */
+  /** The review's frames are on the page and a click there is Twinfork's; false — the person uses the site: nothing over it. */
   highlight: boolean;
+  /**
+   * Every change of the page is framed, not the one in hand alone: `count` — how many (null — the versions are being compared), `back` — the number of the one in hand, to
+   * go back to (null — it has none). Null — one frame.
+   */
+  overview: { count: number | null; back: number | null } | null;
+  /** Whose a plain click in the site is: Twinfork's, with one change framed or all of them; null — the site's. */
+  clicks: Clicks | null;
   /** Right after a switch: marks hidden until the controller's timer calls showMarks(). */
   autoHidden: boolean;
   /** Diff of the current state: what is on screen now. */
@@ -243,6 +263,8 @@ export interface SessionState {
   tint: Record<Side, { color: string; dark: boolean } | null>;
   /** Both versions show a sign-in page now (`signInPage` of their snapshots); the screen says so when the config has no login. */
   signIn: boolean;
+  /** Both ask to sign in, with a password or without one (`asksToSignIn`): the person may do it themselves. */
+  signInAsked: boolean;
   /** A version's page is laid out for a desktop's width too (`Snapshot.wide`): no phone is chosen for it. */
   wide: boolean;
   /** Where the agents put the lens element, in each frame's viewport. */
@@ -549,12 +571,6 @@ function kidsIn(
 const NO_LINKS: Record<Side, ScreenLink[]> = { base: [], branch: [] };
 const NO_TABS: Record<Side, ScreenTab[]> = { base: [], branch: [] };
 
-/** The `#…` of an address ("" — none). */
-const fragmentOf = (href: string | undefined): string => {
-  const at = href?.indexOf("#") ?? -1;
-  return href === undefined || at < 0 ? "" : href.slice(at);
-};
-
 /** A colour as the agent normalizes it (a canvas's `fillStyle`): `#rrggbb` or `rgba(…)` of numbers. */
 const PLAIN_COLOR = /^(#[0-9a-f]{6}|rgba?\([\d.,\s]+\))$/i;
 
@@ -562,6 +578,8 @@ export function initialSessionState(path = "/"): SessionState {
   return {
     top: "branch",
     highlight: true,
+    overview: null,
+    clicks: null,
     autoHidden: false,
     diff: emptyDiff(),
     compared: null,
@@ -578,6 +596,7 @@ export function initialSessionState(path = "/"): SessionState {
     loginSent: { base: false, branch: false },
     tint: { base: null, branch: null },
     signIn: false,
+    signInAsked: false,
     wide: false,
     ...LENS_CLEARED,
     part: null,
@@ -630,7 +649,11 @@ export function initialSessionState(path = "/"): SessionState {
 /** A root's place in the code while the branch map has not come yet: not a verdict. */
 export const LOCATING = "looking for the code location…";
 
-const ghostOff = (side: Side): Command => ({ side, msg: { type: "ghost-off", release: true } });
+/** The ghost goes; the hand did not move for it, unless it left the page — then what a `hover` step holds goes too. */
+const ghostOff = (side: Side, resting = true): Command => ({
+  side,
+  msg: { type: "ghost-off", release: true, ...(resting ? { resting } : {}) },
+});
 const caretOff = (side: Side): Command => ({ side, msg: { type: "caret-off" } });
 
 /**
@@ -718,6 +741,18 @@ export class CompareSession {
   private apart = new Apart();
   /** The version sent along after Back or Forward (`traversed`), until it stands there. */
   private along: { side: Side; path: string; at: number } | null = null;
+  /** The version sent over to the leader's address (`syncApart`), until its next document says it is there: a dev server compiles that
+   * page for many seconds, and till then it stands on the old one. */
+  private ferried: { side: Side; at: number } | null = null;
+  /** The last press of the run on a page both versions stood on (own-move.ts). */
+  private press: Press | null = null;
+  /**
+   * Base is left where it stayed: the open change (`n`) is the move itself. As long as that card is open and both stand there,
+   * nothing is compared, repeated or listed. `strolled` — the person did something on one of the pages meanwhile.
+   */
+  private stays: { at: Record<Side, string>; n: number | null; strolled: boolean } | null = null;
+  /** That is over: base goes where the branch stands, and nothing is said of it. `anew` — the branch loads its page again too. */
+  private stayed: { anew: boolean } | null = null;
   /** Where a version still signing in goes once it is done (`arrived`). */
   private afterSignIn: { side: Side; path: string } | null = null;
   /**
@@ -768,7 +803,9 @@ export class CompareSession {
   private waitedOut = false;
   /** The actions whose database work was not measured (SessionState.unmeasured counts them). */
   private readonly unmeasuredActs = new Set<number>();
-  /** The acts of observed page loads (`observeLoad`): no one's action, not counted in `unmeasuredActs`. */
+  /** The clock of the page base has open is moved (a `date` step). */
+  private dated = false;
+  /** The acts of observed page loads (`observeLoad`, `observeWalked`): no one's action, not counted in `unmeasuredActs`. */
   private readonly loadActs = new Set<number>();
   /** The last analysis and what it was made of. */
   private analyzed: { input: string; found: Found[]; network: Set<string> } | null = null;
@@ -859,7 +896,10 @@ export class CompareSession {
       restless: () => SIDES.filter((s) => this.resting.restless(s, this.screen.get(s), this.now())),
       anchorFor: (side, s) => this.screen.targetIn(side, s),
       nextAct: () => ++this.act,
-      goes: () => this.observation.walkedOn(this.now()),
+      goes: (s) => {
+        this.observation.walkedOn(this.now());
+        this.presses(s);
+      },
       // A step of a route or scenario is part of the way here, like the person's own.
       walked: (s, navTo, began, rested) => {
         this.journal.walk(s, navTo, this.now());
@@ -892,6 +932,9 @@ export class CompareSession {
         this.askedAgain = { act: ++this.act, uid };
         this.observation.look(this.act, since, this.now());
       },
+      readLogs: (n, since) => {
+        this.logsAsk = { n, since };
+      },
       landed: (uid) => (this.list.selected === uid ? this.focus(uid, "selection") : []),
       // What is on screen differs — the list has an item of it live; told only for both
       // versions there, on the page the steps led to (until then the list has not seen it).
@@ -908,8 +951,10 @@ export class CompareSession {
         return this.list.entries.some(isLive);
       },
       lone: () => this.screen.lone,
+      leftBehind: () => this.stays !== null,
       drawn: (look) => isDrawn(look, this.nodesShown(), this.resolveIn),
-      madeBy: (code, late) => this.madeBy(code, late),
+      differsAt: (look, code, late) => this.differsAt(look, code, late),
+      madeBy: (code, late, look) => this.madeBy(code, late, look),
       bring: (look, anew) => this.sighting.begin(this.aimsAt(look), this.now(), anew),
       sight: () => this.sighting.result(this.now()),
       ended: (item, same) => {
@@ -1231,7 +1276,8 @@ export class CompareSession {
     const wrote = facts.front.requests.some(
       (o) => o.t >= since && !o.beacon && !isSafeMethod(o.method),
     );
-    if (wrote) this.look.noLook(b.path);
+    // Base opened again would have the real clock: what differs then is the date a scenario set, no noise.
+    if (wrote || this.dated) this.look.noLook(b.path);
     else this.look.start(b, items);
   }
 
@@ -1242,7 +1288,10 @@ export class CompareSession {
         if (this.echoRun?.side === side) this.echoRun = null;
         // A new document in this frame: its snapshots and indexes start over. It began when its
         // proxy served it; a page no proxy stamped — when its hello is heard.
-        if (side === "base") this.look.saw(null);
+        if (side === "base") {
+          this.look.saw(null);
+          this.dated = m.dated === true;
+        }
         this.screen.set(side, null);
         this.signing.said(side, m.signsIn === true);
         this.resting.hello(side);
@@ -1267,16 +1316,21 @@ export class CompareSession {
         this.observation.document(side, doc, this.now(), m.posted === true);
         let went: Command[] = [];
         if (path && m.traversed && this.followsHistory()) {
-          went = this.traversed(side, path, doc.loadFrom ?? undefined);
+          went = this.traversed(side, path, doc.loadFrom ?? undefined, fragmentOf(m.href));
         } else if (path && this.isAlong(side, path)) {
           // Its load is observed already, from the document that moved first.
           this.along = null;
-        } else if (path && side === this.leader() && !this.replay.walking) {
+        } else if (
+          path &&
+          side === this.leader() &&
+          (!this.replay.walking || this.replay.awaitsOpened)
+        ) {
           // A load nobody's step caused: the trail starts here, on the same address too (a fresh load starts its state anew).
           const fresh = this.journal.nothingSince(doc.loadFrom);
           if (m.posted) this.journal.posted(path, this.now());
-          else if (this.journal.onPosted()) this.journal.got(path, this.now(), fresh);
-          else this.journal.arrive(path, this.now(), fresh);
+          else if (this.journal.onPosted())
+            this.journal.got(path + fragmentOf(m.href), this.now(), fresh);
+          else this.journal.arrive(path + fragmentOf(m.href), this.now(), fresh);
           // A page load is observed like an action: its requests and queries are compared.
           const way = m.posted ? this.journal.trail().route : undefined;
           this.observeLoad(path, doc.loadFrom ?? undefined, way);
@@ -1291,6 +1345,7 @@ export class CompareSession {
           this.state.mode === "split" ? [{ side, msg: { type: "mode", split: true } }] : [];
         const shown = this.showing.hello(side);
         this.sighting.hello(side);
+        if (this.ferried?.side === side) this.ferried = null;
         const room = this.uncovering.hello(side);
         this.syncUncovered();
         return [...mode, ...room, ...released, ...went, ...shown, ...this.recompute()];
@@ -1313,6 +1368,7 @@ export class CompareSession {
         // The session's start path is a guess until the leading version's first page reports.
         if (side === this.leader()) {
           const asked = this.journal.started(m.snapshot.path, this.now());
+          this.journal.shows(m.snapshot.path + fragmentOf(m.snapshot.href));
           if (asked !== null) this.redirected(asked, m.snapshot.path);
         }
         this.patch({
@@ -1335,7 +1391,8 @@ export class CompareSession {
           if (side === this.leader()) this.reading.stale();
           return [];
         }
-        if (m.traversed && this.followsHistory()) return this.traversed(side, m.path, m.at);
+        if (m.traversed && this.followsHistory())
+          return this.traversed(side, m.path, m.at, fragmentOf(m.href));
         // Only the version the person drives leads; the other follows. A run drives both.
         if (side !== this.leader() || this.isAlong(side, m.path)) return [];
         // A run drives both versions; only a run that opens a page has its load observed (the versions are there).
@@ -1343,7 +1400,7 @@ export class CompareSession {
           if (this.replay.opening) this.observeLoad(m.path, m.at);
           return [];
         }
-        return this.arrived(side, m.path, m.at);
+        return this.arrived(side, m.path, m.at, fragmentOf(m.href));
       case "scroll": {
         if (side !== this.leader()) return [];
         this.scrolledAt = this.journal.arrival();
@@ -1356,7 +1413,7 @@ export class CompareSession {
       case "cursor-out":
         if (side !== this.leader()) return [];
         this.repeats.pointer("off");
-        return [ghostOff(other(side)), ...this.repeatsMoved()];
+        return [ghostOff(other(side), m.resting === true), ...this.repeatsMoved()];
       case "caret":
         return this.onCaret(side, m);
       case "echo":
@@ -1385,8 +1442,14 @@ export class CompareSession {
         if (m.key === "toggle-mirror") return this.toggleMirror();
         if (m.key === "toggle-side") return this.toggleTop();
         if (m.key === "toggle-highlight") return this.toggleHighlight();
+        if (m.key === "close") return this.oneChange();
+        if (m.key === "overview") return this.toggleOverview();
         // The item panel's keys are the portal's (the controller hands them on).
         return [];
+      case "aim": {
+        const n = this.state.overview && Number.isInteger(m.n) ? m.n : null;
+        return SIDES.map((s): Command => ({ side: s, msg: { type: "aimed", n } }));
+      }
       case "leaving":
         this.resting.leaving(side, this.now());
         return [];
@@ -1500,10 +1563,10 @@ export class CompareSession {
   }
 
   /** The leading version came to `path` with no step of the person's: the journal goes there, the other version too. */
-  private arrived(side: Side, path: string, at?: number): Command[] {
+  private arrived(side: Side, path: string, at?: number, fragment = ""): Command[] {
     this.along = null;
     this.patch({ path });
-    this.journal.arrive(path, this.now(), true);
+    this.journal.arrive(path + fragment, this.now(), true);
     // An in-app navigation: this page's requests are read when its load is observed.
     this.reading.stale();
     this.lookAnew();
@@ -1546,8 +1609,8 @@ export class CompareSession {
    * is the person's move all the same: both go there, and the page's load is observed from when the frame moved. The
    * version sent along makes the same move: its own `nav` and `hello` start nothing, and it is not apart while on its way.
    */
-  private traversed(side: Side, path: string, at?: number): Command[] {
-    const cmds = this.arrived(side, path, at);
+  private traversed(side: Side, path: string, at?: number, fragment = ""): Command[] {
+    const cmds = this.arrived(side, path, at, fragment);
     if (cmds.length) this.along = { side: other(side), path, at: this.now() };
     return cmds;
   }
@@ -1562,13 +1625,22 @@ export class CompareSession {
     if (this.replay.walking) {
       this.apart.forget();
       this.screen.forgetApart();
+      this.ferried = null;
+      this.stays = null;
+      this.stayed = null;
     }
     const now = this.now();
+    if (this.ferried && now - this.ferried.at >= PAGE_LOAD_MAX_MS) this.ferried = null;
     if (this.along && (this.replay.walking || now - this.along.at >= PAGE_LOAD_MAX_MS)) {
       this.along = null;
     }
     const lead = this.leader();
     const [here, there] = [this.screen.get(lead), this.screen.get(other(lead))];
+    if (this.stays) {
+      if (SIDES.every((s) => this.screen.get(s)?.path === this.stays?.at[s])) return [];
+      this.endStay(false);
+    }
+    if (here && here.path === there?.path) this.stayed = null;
     const signingIn = [here, there].some((s) => s?.login === "trying" || s?.login === "failed");
     const settled =
       this.state.mirror &&
@@ -1576,14 +1648,70 @@ export class CompareSession {
       this.hold() === null &&
       !this.catchup.behind(now) &&
       !signingIn &&
-      this.along === null;
+      this.along === null &&
+      this.ferried === null;
     const parting = this.apart.look(here?.path ?? null, there?.path ?? null, settled, now);
     if (!parting || !here || !there) return [];
     if (parting === "never") {
       this.screen.compareApart();
       return this.recompute();
     }
-    return this.parted(lead, here.path, there.path);
+    if (this.isOwnMove()) return this.leaveBehind();
+    const side = other(lead);
+    const { stayed } = this;
+    this.stayed = null;
+    const over = stayed
+      ? [
+          ...this.mirroring.follow(side, here.path),
+          ...(stayed.anew ? [navigate(lead, here.path)] : []),
+        ]
+      : this.parted(lead, here.path, there.path);
+    if (over.some((c) => c.side === side && c.msg.type === "navigate"))
+      this.ferried = { side, at: now };
+    return over;
+  }
+
+  /** A step of the run goes out: what it presses, and where (`Press`). */
+  private presses(s: TrailStep) {
+    if (s.step.type === "goto") this.press = null;
+    const [base, branch] = SIDES.map((side) => this.screen.get(side)?.path);
+    if (!isPress(s.step) || base === undefined || branch === undefined || !samePage(base, branch))
+      return;
+    const target = targetOf(s.step);
+    const i = target && this.resolveIn("branch", target);
+    this.press = { page: base, by: i == null ? undefined : this.screen.drawnBy(i) };
+  }
+
+  /** The way being shown ended with the versions on two pages, and that is the change it is of (own-move.ts). */
+  private isOwnMove(): boolean {
+    const { current } = this.replay.queueView;
+    const [base, branch] = [this.screen.get("base"), this.screen.get("branch")];
+    // Pressed in the branch alone, what is new is the thing pressed. A base still at work may be on its way there.
+    if (!current?.show || !base || !branch || this.diverged.expectation) return false;
+    if (this.resting.restless("base", base, this.now())) return false;
+    const i = current.place && this.resolveIn("branch", current.place);
+    return isOwnMove({
+      press: this.press,
+      at: { base: base.path, branch: branch.path },
+      code: current.code,
+      screen: current.screen,
+      placeBy: i == null ? undefined : this.screen.drawnBy(i),
+    });
+  }
+
+  private leaveBehind(): Command[] {
+    const path = (side: Side) => this.screen.get(side)?.path ?? "";
+    const at = { base: path("base"), branch: path("branch") };
+    this.stays = { at, n: this.changesTold?.open?.n ?? null, strolled: false };
+    this.screen.leaveApart();
+    return this.recompute();
+  }
+
+  private endStay(anew: boolean) {
+    this.stays = null;
+    this.stayed = { anew };
+    this.apart.forget();
+    this.screen.forgetApart();
   }
 
   private parted(lead: Side, to: string, stands: string): Command[] {
@@ -1675,7 +1803,7 @@ export class CompareSession {
     // Base that has moved since went along: what the branch shows there is no screen base could not follow to.
     const alone =
       this.diverged.expectation !== null && this.screen.get("base")?.path === this.stayedAt;
-    const lone = known ? loneSide(diff, alone) : null;
+    const lone = known ? loneSide(diff, alone, this.screenWord?.screen) : null;
     if (lone !== this.state.lone) this.patch({ lone });
     if (this.lonePage && (this.lonePage.path !== path || (known && !lone))) {
       const { was } = this.lonePage;
@@ -1708,7 +1836,7 @@ export class CompareSession {
     }));
     if (mode === "overlay") {
       this.repeats.pointer("off");
-      out.push(...SIDES.map(ghostOff), ...this.repeatsMoved());
+      out.push(...SIDES.map((side) => ghostOff(side)), ...this.repeatsMoved());
     }
     return [...out, ...(mode === "split" ? this.screen.cursorMaps(true) : [])];
   }
@@ -1761,6 +1889,8 @@ export class CompareSession {
     // Its page after the step is published right after this message.
     this.noEffect.closed(side);
     this.itself.step();
+    if (isSecretStep(m.step) && signInPage(this.screen.get(side))) this.signing.typed(side);
+    if (this.stays && !m.inspection && !STEP_KINDS[m.step.type].soft) this.stays.strolled = true;
     const r = this.mirroring.action(side, m, mirror, this.state.path);
     this.sentOver(r.cmds);
     // The leader's own window, for what a step done in it only wrote to its database.
@@ -1858,7 +1988,9 @@ export class CompareSession {
       diff: this.screen.whole,
       nodes: this.screen.get(side)?.nodes ?? [],
       front: this.facts.get(side).front,
-      beyond: this.diverged.expectation !== null,
+      beyond:
+        this.screenWord?.screen === "new" ||
+        (this.diverged.expectation !== null && this.screenWord?.screen !== "changed"),
     });
   }
 
@@ -1869,7 +2001,7 @@ export class CompareSession {
 
   /** The person's steps in `side` are repeated in the other version: mirroring on, and not a click that aligns them. */
   private mirrors(side: Side): boolean {
-    return this.state.mirror && this.diverged.aligning !== side;
+    return this.state.mirror && !this.stays && this.diverged.aligning !== side;
   }
 
   /** The list's entries a person works with: all but what was found while the versions diverge. */
@@ -2069,11 +2201,21 @@ export class CompareSession {
   /**
    * A scenario's step both versions did is observed as the person's own, by its status and shape. Not a request step, whose
    * window is its answer's (`asks`), nor a step that is no doing of the app. A way to an entry is no scenario: it repeats what was observed.
+   * A page the scenario opens is observed as a page load: what it asks as it opens is asked nowhere else, unless the person goes there.
    */
   private observeWalked({ step }: TrailStep, began: Record<Side, number>, rested: boolean) {
-    if (step.type === "request" || isKeeperStep(step) || !this.replay.queueView.current) return;
+    const play = this.replay.queueView.current;
+    if (step.type === "request" || isKeeperStep(step) || !play) return;
+    const load = step.type === "goto";
+    // An address opened is played as a scenario of no steps: its load is observed as the person's (`replay.opening`).
+    if (load && this.replay.opening) return;
     const act = ++this.act;
-    this.observation.walked(act, began, rested, this.now(), this.journal.trail().route);
+    if (load) this.loadActs.add(act);
+    this.observation.walked(
+      { act, t0: began, rested, load },
+      this.now(),
+      this.journal.trail().route,
+    );
     const asking = this.asking();
     asking.untold.add(act);
     if (!rested) asking.unread = true;
@@ -2290,6 +2432,17 @@ export class CompareSession {
     if (JSON.stringify(now) !== JSON.stringify(was)) this.patch({ apiElsewhere: now });
   }
 
+  private logsAsk: LogsAsk | null = null;
+  /** What the keeper is to read of the services' logs now; null — nothing. */
+  drainLogsAsk(): LogsAsk | null {
+    const ask = this.logsAsk;
+    this.logsAsk = null;
+    return ask;
+  }
+  logsTold(n: number, logs: PairLogs | null): Command[] {
+    return this.afterReplay(this.replay.logsTold(n, logs));
+  }
+
   /** Effects for the controller to carry out (backend observation). */
   drainEffects(): Effect[] {
     return this.observation.drain();
@@ -2349,8 +2502,7 @@ export class CompareSession {
   setOlder(older: boolean, path: string): Command[] | null {
     if (older === this.older) return null;
     this.older = older;
-    this.reset(path, this.app);
-    return this.paint();
+    return [...this.reset(path, this.app), ...this.paint()];
   }
 
   /** The keeper's review into the list: its entries join (not live), its removals go. */
@@ -2451,13 +2603,32 @@ export class CompareSession {
     }
   }
 
+  /**
+   * The agent's word for the screen a way of the telling ends on, and the address the branch stands on by it: it holds while the way
+   * is walked and as long as the branch stays there.
+   */
+  private screenWord: { screen: ScreenSaid; path: string } | null = null;
+
+  private hearScreen() {
+    // Without its query: what the person types in the search the branch added leaves them on that very screen.
+    const [path = ""] = (this.screen.get("branch")?.path ?? "").split("?");
+    // `last`, not `current`: the steps are done and the screen they led to is still settling.
+    const { active, last } = this.replay.queueView;
+    const screen = last?.item.screen;
+    if (active) this.screenWord = screen ? { screen, path } : null;
+    else if (this.screenWord?.path !== path) this.screenWord = null;
+    this.screen.hear(this.screenWord?.screen);
+  }
+
   private recompute(): Command[] {
     const was = this.list.selected;
+    this.hearScreen();
     this.patch({
       diff: this.screen.diff,
       compared: this.comparedPage(),
       pageNoise: this.screen.noisy,
       signIn: signInPage(this.screen.get("base")) && signInPage(this.screen.get("branch")),
+      signInAsked: SIDES.every((s) => asksToSignIn(this.screen.get(s))),
       // Once seen wide, the app stays wide: a page with no styles of its own (an error) says nothing of the app.
       wide: this.state.wide || !!(this.screen.get("base")?.wide || this.screen.get("branch")?.wide),
     });
@@ -2484,6 +2655,11 @@ export class CompareSession {
   private listed(): boolean {
     const { diff, showAll } = this.state;
     return !this.hold() && diffListed(diff, showAll);
+  }
+
+  /** A step sent to a version as `act` is still waited for (`Replay.awaits`). */
+  awaits(act: number): boolean {
+    return this.replay.awaits(act);
   }
 
   /**
@@ -2523,13 +2699,26 @@ export class CompareSession {
   private refreshList() {
     const waiting = this.catchup.waiting(this.now());
     if (this.waitingChanged(waiting)) this.patch({ held: waiting !== null, waiting });
-    if (this.hold()) this.list.hold();
+    if (this.hold() || this.stays) this.list.hold();
     else {
+      this.lookAtStartAgain();
       this.list.see(this.listed(), this.replay.pinned, this.replay.walking);
       this.analyzeData();
       this.lookForStart();
     }
     this.syncList();
+  }
+
+  /**
+   * «Different start» holds only while the inputs differ: a version taken before its script put the choice into the page (a
+   * page drawn by the server, a script still on its way) opened with no other one. The page still as it opened, with no
+   * step in it, and the inputs alike — it is over, before the list looks, so that the list has what differs now. After a step
+   * the inputs may be on another screen: that they are not here says nothing.
+   */
+  private lookAtStartAgain() {
+    if (!this.diverged.apartAtStart || this.journal.trail().inMemory.length || !this.listed())
+      return;
+    if (!startInputs(this.screen.diff).length) this.endDiverged();
   }
 
   /**
@@ -2985,9 +3174,13 @@ export class CompareSession {
     const onlyAlone = !listed && alone !== NOT_ALONE;
     const visible = highlight && (listed || onlyAlone) && !autoHidden;
     const nothingListed = this.tabListsNothing();
+    const { overview } = this.state;
     // The parts of the open change are what the page says, until the person chooses an item of the list.
     const parts = this.partsShown();
-    if (parts) return this.paintParts(parts, highlight && !autoHidden);
+    if (parts) {
+      if (!this.list.lens) this.setClicks(highlight && !this.state.recording ? "one" : null);
+      return this.paintParts(parts, highlight && !autoHidden);
+    }
     // Chosen by a show: the window went out round it, the page does not light it again (`selectShown`). Its lens is as any.
     const unlit = this.isUnlit(this.list.selected) && !this.list.lens;
     // What waits for base's second open is not painted yet: it comes with its item, or not at all.
@@ -3006,6 +3199,7 @@ export class CompareSession {
       }
     }
     let changes: ReturnType<typeof this.changesHere> = null;
+    let numbers: ReadonlyMap<string, number> = new Map();
     // Each live entry's number in the list and the person's verdict, at its own element.
     if (marks) {
       const { shown: entries, held } = this.diverged.split(this.list.entries);
@@ -3029,7 +3223,7 @@ export class CompareSession {
       // The numbers of the panel: the screen's order, a task's changes under it; a difference carries its edit's.
       const rows = this.rows(entries);
       changes = this.changesHere(rows);
-      const numbers = this.numbersOn(rows, changes);
+      numbers = this.numbersOn(rows, changes);
       const order = numberedIn(rows);
       const numbered = (e: ElementEntry, n: number | undefined, v?: object) => {
         for (const side of SIDES) {
@@ -3064,10 +3258,11 @@ export class CompareSession {
         if (!isChecking(e) || order.includes(e)) continue;
         numbered(e, this.edits ? numbers.get(e.checking.root ?? "") : waitingRow(order, e));
       }
+      this.numberOwnPlace(marks);
       // What the branch shows with nothing in base to compare: a frame of its own, or the number on the one it has.
       for (const [uid, nodes] of Object.entries(alone)) {
         const n = numbers.get(uid);
-        const chosen = uid === this.chosenEdit() && !unlit;
+        const chosen = uid === this.chosenEdit() && !unlit && !overview;
         for (const i of nodes) {
           const had = marks.branch.marks.find((m) => m.i === i);
           const mark: Mark = had ?? { i, kind: "added", style: "outline" };
@@ -3080,10 +3275,12 @@ export class CompareSession {
     }
     // One subject of the check — the selected item, else the group pointed at (`compare/highlight.ts`).
     // A tab that lists nothing has no subject on the page (`tabListsNothing`).
-    const picked = nothingListed || unlit ? undefined : this.list.get(this.list.selected);
+    // With every change framed none of them is.
+    const plain = nothingListed || !!overview;
+    const picked = plain || unlit ? undefined : this.list.get(this.list.selected);
     const subject = subjectOf(
       picked ? { uid: picked.uid, label: picked.label, detail: picked.detail } : null,
-      nothingListed ? null : this.groupPointed,
+      plain ? null : this.groupPointed,
       this.memberLit,
     );
     const held = this.list.lens;
@@ -3099,15 +3296,30 @@ export class CompareSession {
         )
       : { base: false, branch: false };
     const open = this.changesTold?.open;
-    if (marks && open && !inLens) {
-      const own = [...(changes ?? [])].flatMap(([uid, c]) => (c.n === open.n ? [uid] : []));
+    const clicks = this.setClicks(this.clicksFor(marks));
+    if (marks && open && !inLens && !overview) {
+      // Of a fold only the row the change is at: by its number, not as the item whole.
+      const seat = this.standsAt();
+      const own = [...(changes ?? [])].flatMap(([uid, c]) =>
+        c.n === open.n && !(seat?.row && uid === seat.uid) ? [uid] : [],
+      );
       const drawn = { base: marks.base.marks, branch: marks.branch.marks };
       markOpen(drawn, open.n, new Set(own), this.list.entries);
     }
+    const hand = marks && !inLens && !nothingListed ? this.inHand(numbers) : null;
+    if (marks && (overview || hand)) frameRepeats(marks, this.list.entries);
+    if (marks && overview) {
+      const told = marks.base.marks.concat(marks.branch.marks);
+      const count = new Set(told.flatMap((m) => m.n ?? [])).size;
+      const back = hand?.n ?? null;
+      if (count !== overview.count || back !== overview.back)
+        this.patch({ overview: { count, back } });
+      this.nameMarks(told, numbers);
+    } else if (marks && hand) keepInHand(marks, hand, this.list.entries);
     if (marks) {
       // The selected element's ghost of base over the branch — where it and its parts stood.
       const [base, branch] = [this.screen.get("base"), this.screen.get("branch")];
-      const part = unlit ? null : this.partNow();
+      const part = unlit || overview ? null : this.partNow();
       // Of another change than the open one, the part is framed as any difference is.
       const ofOpen = !open || changes?.get(this.chosenEdit() ?? "")?.n === open.n;
       if (part && !lens) for (const side of SIDES) this.partMarks(marks[side], part, side, ofOpen);
@@ -3115,6 +3327,7 @@ export class CompareSession {
         marks.branch.marks.push(
           ...ghostMarks(picked.item, base, branch, new Map(diff.pairs), { below: !lens }),
         );
+      if (!inLens && base && branch) this.gapMarks(marks, { base, branch }, !hand || !!overview);
       // The lens is about its element only — no «below», no other item's mark (`lensPaint`).
       if (inLens)
         for (const side of SIDES)
@@ -3125,7 +3338,9 @@ export class CompareSession {
     return SIDES.flatMap((side): Command[] => {
       const s = this.screen.get(side);
       if (!s) return [];
-      const note = marks && visible && !inLens ? subjectNote(subject, side, has) : null;
+      // The line where the one in hand would stand says it is not here.
+      const gap = hand && marks?.[side].seams.some((x) => x.gap);
+      const note = marks && visible && !inLens && !gap ? subjectNote(subject, side, has) : null;
       return [
         {
           side,
@@ -3137,16 +3352,105 @@ export class CompareSession {
             seams: marks?.[side].seams ?? [],
             ...(note ? { note } : {}),
             ...(highlight ? {} : { off: true as const }),
+            ...(clicks ? { clicks } : {}),
           },
         },
       ];
     });
   }
 
+  /** The clicks were Twinfork's when the versions were last compared: it holds while they are compared anew. */
+  private took = false;
+
+  /**
+   * Whose a plain click in the site is: Twinfork's while there is a change to open by it; the site's while the person uses it or
+   * records a way through it. `marks` — every change of the page, before the one in hand is left alone.
+   */
+  private clicksFor(
+    marks: Record<Side, { marks: readonly Mark[] }> | null,
+  ): SessionState["clicks"] {
+    const { highlight, recording, overview, diff } = this.state;
+    if (marks) this.took = SIDES.some((s) => marks[s].marks.some((m) => m.data !== "noise"));
+    else if (!this.hold() && diff.state !== "loading") this.took = false;
+    if (!highlight || recording || !this.took) return null;
+    return overview || !this.hasInHand() ? "all" : "one";
+  }
+
+  private setClicks(clicks: SessionState["clicks"]) {
+    if (clicks !== this.state.clicks) this.patch({ clicks });
+    return clicks;
+  }
+
+  hasInHand(): boolean {
+    return !!this.changesTold?.open || !!this.state.selection || !!this.groupPointed?.chosen;
+  }
+
+  /** What the page frames alone; null — nothing is in hand: every change of the page is framed. */
+  private inHand(numbers: ReadonlyMap<string, number>): InHand | null {
+    const open = this.changesTold?.open;
+    const { selected } = this.list;
+    const edit = this.chosenEdit();
+    const uids = new Set(selected ? [selected] : []);
+    if (open) return { uids, n: open.n };
+    if (this.state.selection) {
+      const n = numbers.get(edit ?? selected ?? "");
+      // An edit is seen by several differences: they carry its number.
+      if (n !== undefined) for (const [uid, m] of numbers) if (m === n) uids.add(uid);
+      const nodes = edit ? this.state.alone[edit] : undefined;
+      return { uids, ...(n === undefined ? {} : { n }), ...(nodes ? { nodes } : {}) };
+    }
+    // One the pointer only passes over is not in hand.
+    return this.groupPointed?.chosen ? { uids: new Set(this.groupPointed.uids) } : null;
+  }
+
+  /** What each numbered frame is called, for the pointer on it. */
+  private nameMarks(marks: readonly Mark[], numbers: ReadonlyMap<string, number>) {
+    const names = new Map<number, string>();
+    for (const c of this.changesTold?.list ?? []) if (c.name) names.set(c.n, c.name);
+    if (!this.changesTold)
+      for (const [uid, n] of numbers) {
+        const edit = this.edits?.edits.find((e) => e.id === uid)?.subject;
+        const name = edit?.kind === "edit" ? edit.label : this.list.get(uid)?.label;
+        if (name && !names.has(n)) names.set(n, name);
+      }
+    for (const m of marks) {
+      const name = names.get(m.n ?? m.of ?? -1);
+      if (name) m.name = name;
+    }
+  }
+
+  /** What only one version has: where it would stand in the other, a dashed line with its number (and, alone, the words). */
+  private gapMarks(
+    marks: Record<Side, { marks: Mark[]; seams: Seam[] }>,
+    screens: Record<Side, Snapshot>,
+    all: boolean,
+  ) {
+    const { pairs } = this.state.diff;
+    for (const side of SIDES) {
+      let across: ReadonlyMap<number, number> | null = null;
+      const there = other(side);
+      const kind = side === "branch" ? "added" : "removed";
+      if (marks[there].marks.some((m) => m.style === "ghost")) continue;
+      const seen = new Set<string>();
+      for (const m of marks[side].marks) {
+        if (m.n === undefined || m.kind !== kind || m.data) continue;
+        across ??= new Map(side === "base" ? pairs : pairs.map(([b, r]) => [r, b]));
+        const at = besideOf(screens[side], m.i, across);
+        const key = JSON.stringify([m.n, at]);
+        if (!at || seen.has(key)) continue;
+        seen.add(key);
+        const label = all ? "" : ITEM_NOTE.notIn(there);
+        marks[there].seams.push({ ...at, kind, label, gap: { n: m.n } });
+      }
+    }
+  }
+
   /** The page says the open change's parts: until the person chooses an item of the list. Null — it says the list's marks. */
   private partsShown(): PartsView | null {
     const { parts } = this.state;
     const { selected, lens } = this.list;
+    // Every change of the page is framed: the open one as one of them.
+    if (this.state.overview) return null;
     if (!parts?.entries.length || !this.partsAsked?.listed) return null;
     const theirs = lens ? partOf(liveElement(lens)) !== null : !selected || this.isUnlit(selected);
     return theirs ? parts : null;
@@ -3159,18 +3463,28 @@ export class CompareSession {
       const seq = this.screen.get(side)?.seq;
       if (seq === undefined) return [];
       const marks = this.list.lens ? [] : partMarks(view, accepted, side);
-      const off = this.state.highlight ? {} : { off: true as const };
-      return [{ side, msg: { type: "highlight", seq, visible, marks, seams: [], ...off } }];
+      const { highlight } = this.state;
+      const off = highlight ? {} : { off: true as const };
+      const clicks = this.state.clicks ? { clicks: this.state.clicks } : {};
+      return [
+        { side, msg: { type: "highlight", seq, visible, marks, seams: [], ...off, ...clicks } },
+      ];
     });
   }
 
   /** The node of the branch's page the portal has the open change's card at; null — none, or not known on this page yet. */
   private stood: { seq: number; i: number } | null = null;
 
-  /** The difference on screen that is the place the open change's telling names; null — none is, or it names none. */
-  private standsAt(): Entry | null {
+  /** What answers on screen for the place the open change's telling names; null — nothing does, or it names none. */
+  private standsAt(): Seat | null {
     const look = this.changesTold?.open?.look;
-    return look ? placeOf(look, this.list.entries.filter(onScreen)) : null;
+    return look ? this.seatAt(look) : null;
+  }
+
+  private seatAt(look: Place): Seat | null {
+    const nodes = this.nodesShown();
+    const drawn = drawnAt(look, nodes, this.resolveIn);
+    return seatOf(look, drawn, nodes, this.list.entries, this.mates);
   }
 
   /**
@@ -3185,13 +3499,9 @@ export class CompareSession {
       const n = i === null || i === undefined ? undefined : nodes?.[i];
       return n?.visible && n.rect.w > 0 && n.rect.h > 0 ? n : null;
     };
-    const named = () => {
-      const at = this.standsAt();
-      return (
-        (at && isElement(at) ? drawn(at.item.branch) : null) ??
-        (open?.look && nodes ? drawn(this.resolveIn("branch", open.look)) : null)
-      );
-    };
+    const named = () =>
+      drawn(this.standsAt()?.at.branch) ??
+      (open?.look && nodes ? drawn(this.resolveIn("branch", open.look)) : null);
     // The parts of a change carry numbers of their own.
     const numbered = () =>
       (this.partsShown() ? [] : cmds)
@@ -3219,7 +3529,17 @@ export class CompareSession {
     if (JSON.stringify(told) === JSON.stringify(this.changesTold)) return [];
     // Where another change stood says nothing of this one.
     if (told?.open?.n !== this.changesTold?.open?.n) this.stood = null;
+    if (JSON.stringify(told?.same) !== JSON.stringify(this.changesTold?.same)) {
+      this.screen.tellPairs(told?.same ?? []);
+      this.partsFoundIn = [];
+    }
+    if (told?.open && told.open.n !== this.changesTold?.open?.n)
+      this.patch({ highlight: true, overview: null });
     this.changesTold = told;
+    if (this.stays && this.stays.n !== (told?.open?.n ?? null)) {
+      this.endStay(this.stays.strolled);
+      return this.recompute();
+    }
     return this.paint();
   }
 
@@ -3233,8 +3553,31 @@ export class CompareSession {
     // The place its telling names is known for sure: it was walked to.
     const open = told.list.find((c) => c.n === told.open?.n);
     const at = open && this.standsAt();
-    if (open && at) out.set(at.uid, open);
+    if (open && at?.uid) out.set(at.uid, open);
     return out;
+  }
+
+  /** The nodes of the open change's place when no item's number stands there: it is no item, or one row of a fold. */
+  private ownPlace(): At | null {
+    const seat = this.standsAt();
+    return seat && (seat.row || seat.uid === null) ? seat.at : null;
+  }
+
+  /** Its number at that very place, on the frame it has or on one of its own. */
+  private numberOwnPlace(marks: Record<Side, { marks: Mark[] }>) {
+    const { n } = this.changesTold?.open ?? {};
+    const at = this.ownPlace();
+    if (!at || n === undefined) return;
+    const accepted = this.changesTold?.list.find((c) => c.n === n)?.accepted;
+    const kind = !("base" in at) ? "added" : !("branch" in at) ? "removed" : "changed";
+    for (const side of SIDES) {
+      const i = at[side];
+      if (i === undefined) continue;
+      const had = marks[side].marks.find((m) => m.i === i && m.style !== "ghost");
+      const mark: Mark = had ?? { i, kind, style: "outline" };
+      if (!had) marks[side].marks.push(mark);
+      Object.assign(mark, { n }, accepted ? { verdict: "accepted" } : {});
+    }
   }
 
   /** The number each row and each difference carries on the site: the panel's, whichever count the panel decides by. */
@@ -3252,8 +3595,16 @@ export class CompareSession {
     return of.accepted ? { verdict: "accepted" as const } : undefined;
   }
 
+  /** The row of the list that carries the number. */
+  uidOfNumber(n: number): string | null {
+    const numbers = this.numbersOn(this.rows(this.shown()));
+    return [...numbers].find(([, m]) => m === n)?.[0] ?? null;
+  }
+
   /** The number of the change drawn at this node; null — it carries none. */
   changeNumberAt(side: Side, seq: number, i: number): number | null {
+    const open = this.changesTold?.open;
+    if (open && this.screen.get(side)?.seq === seq && this.ownPlace()?.[side] === i) return open.n;
     const uid = this.changeAt(side, seq, i);
     return (uid && this.changesHere(this.rows(this.shown()))?.get(uid)?.n) || null;
   }
@@ -3271,16 +3622,25 @@ export class CompareSession {
   }
 
   private readonly resolveIn: Resolve = (side, look) =>
-    (isByCode(look)
+    (isByCode(look) && look.entry !== SCROLLED
       ? this.list.liveItem(look.entry)?.[side]
-      : this.screen.anchors(side)?.resolve(look)?.i) ?? null;
+      : this.screen.nodeNamed(side, look)) ?? null;
+
+  private readonly mates: Mates = {
+    twin: (side, i) => this.screen.twinOf(side, i),
+    pair: (side, i) => this.screen.pairedWith(side, i),
+  };
 
   /**
    * Where this code shows on the page on screen: of the differences it made for sure (`change-numbers.ts`), the first down the page.
    * Null — none; undefined — whose a difference there is, is still being told (`late` — that is waited for no more): one above
    * what is found already may turn out to be its own too.
    */
-  private madeBy(code: CodeOf, late: boolean): ByCode | null | undefined {
+  private madeBy(
+    code: CodeOf,
+    late: boolean,
+    look: Anchor | null = null,
+  ): ByCode | null | undefined {
     const entries = this.shown().filter(onScreen);
     const { edits } = this;
     if (!late && (!edits || entries.some((e) => isChecking(e) || isWaiting(e, edits))))
@@ -3298,7 +3658,70 @@ export class CompareSession {
         : [];
     });
     const [first] = found.sort((a, b) => a.rect.y - b.rect.y || a.rect.x - b.rect.x);
-    return first?.place ?? null;
+    return first?.place ?? this.scrolledBy(code, look);
+  }
+
+  /**
+   * The box this code left scrolled differently, where it made no difference the list has: one no other change's file draws, else one
+   * that holds what the telling's words (`look`) are of; null — none.
+   */
+  private scrolledBy({ own, others }: CodeOf, look: Anchor | null): ByCode | null {
+    const { base, branch } = this.nodesShown();
+    if (!base || !branch) return null;
+    const mate = (i: number) => this.mates.pair("branch", i);
+    const drawnBy = (i: number) => this.screen.drawnBy(i);
+    const its = scrolledApart(
+      { base, branch, mate, drawnBy },
+      new Set(own.map((p) => p.file)),
+      new Set(others.map((p) => p.file)),
+    );
+    const at = its.find((x) => x.sure || (look && holdsWords(x.branch, branch, look)));
+    const n = at && branch[at.branch];
+    const anchor = n && this.screen.anchors("branch")?.anchorOf(n.i);
+    return n && anchor ? { ...anchor, entry: SCROLLED, label: nodeLabel(n) } : null;
+  }
+
+  /** Whether the versions differ at the place (`ReplayHost.differsAt`). */
+  private differsAt(look: Place | null, code: CodeOf | undefined, late: boolean): boolean | null {
+    if (this.screen.lone) return true;
+    // On two addresses the other version is sent over next (`syncApart`): what they differ in is told once it came, or does not stay
+    // there. Where it is not sent, each stands where its own way led it.
+    if (!samePage(this.screen.get("base")?.path ?? "", this.screen.get("branch")?.path ?? "")) {
+      const sent = this.state.mirror && !this.journal.onPosted();
+      return this.screen.standApart || (!sent && late) || null;
+    }
+    const { diff } = this.screen;
+    if (this.hold() || diff.state === "loading") return null;
+    // What a version has not drawn yet is no difference: its place is on its way (the skeleton of the page base was sent over to).
+    if (this.catchup.undrawn(this.now()).length) return null;
+    if (apartAsWhole(diff)) return true;
+    if (diff.state !== "normal" || !look) return false;
+    const [nodes, { edits }] = [this.nodesShown(), this];
+    const at = this.withMate(drawnAt(look, nodes, this.resolveIn), nodes);
+    const live = this.list.entries.filter((e) => onScreen(e) && !edits?.itself.has(e.uid));
+    const here = live.flatMap((e) => {
+      const item = this.list.liveItem(e.uid);
+      return item ? [{ item, whose: whoseIs(e, code, edits) }] : [];
+    });
+    if (differsThere(at, nodes, here)) return true;
+    // The list does not read everything a style does: the pages say how the place is drawn. Where another change's difference stands,
+    // it is drawn differently by that one.
+    const theirs = here
+      .filter((x) => x.whose === "others")
+      .map((x) => ({ ...x, whose: "unknown" as const }));
+    if (this.sighting.apart() && !differsThere(at, nodes, theirs)) return true;
+    const told = !!edits && !live.some((e) => isChecking(e) || isWaiting(e, edits));
+    return told || late ? false : null;
+  }
+
+  /** A place drawn in one version by its words, and the element the comparison takes for the same in the other, if that draws it. */
+  private withMate(at: At, nodes: Nodes): At {
+    const [side, ...both] = SIDES.filter((x) => at[x] !== undefined);
+    const i = side && !both.length ? this.mates.pair(side, at[side] ?? -1) : null;
+    if (!side || i === null) return at;
+    const of = other(side);
+    const n = nodes[of]?.[i];
+    return n?.visible && n.rect.w > 0 && n.rect.h > 0 ? { ...at, [of]: i } : at;
   }
 
   /** The parts where the pages have them now; a part that left the page takes its lens with it. */
@@ -3306,7 +3729,7 @@ export class CompareSession {
     const asked = this.partsAsked;
     const { parts: was } = this.state;
     const { base, branch } = this.nodesShown();
-    const by = [asked, base, branch, asked && this.list.entries, asked && this.edits];
+    const by = [asked, base, branch, asked && this.list.entries, asked && this.edits, this.stays];
     if (by.every((x, k) => x === this.partsFoundIn[k])) return;
     this.partsFoundIn = by;
     const now =
@@ -3319,8 +3742,11 @@ export class CompareSession {
         branch ? (this.screen.get("branch")?.path ?? "") : "",
         was?.of === asked.of ? was.chosen : null,
         (code) => this.madeBy(code, true) ?? null,
+        this.mates,
+        this.stays !== null,
       );
-    this.list.parts = now?.entries ?? [];
+    // A place before the part of its name: it has both versions' elements.
+    this.list.parts = now ? [...now.places, ...now.entries] : [];
     if (JSON.stringify(now) !== JSON.stringify(was)) this.patch({ parts: now });
     const held = liveElement(this.list.lens);
     if (partOf(held) !== null && !this.list.liveItem(held)) {
@@ -3670,8 +4096,29 @@ export class CompareSession {
     return this.paint();
   }
 
+  /** The site in use, or back to the changes. The lens lies over the site: it closes as the site is taken. */
   toggleHighlight(): Command[] {
-    this.patch({ highlight: !this.state.highlight });
+    this.patch({ highlight: !this.state.highlight, overview: null });
+    return !this.state.highlight && this.list.lens ? this.openLens(null) : this.paint();
+  }
+
+  /** Every change of the page framed, or — again — the one in hand. With nothing in hand they are all framed as it is. */
+  toggleOverview(on = !this.state.overview): Command[] {
+    if (on && (!this.hasInHand() || this.state.overview)) return [];
+    if (!on) return this.oneChange();
+    this.patch({ highlight: true, overview: { count: null, back: null } });
+    return this.paint();
+  }
+
+  /** Back to the change in hand: from the overview, and from the site in use. */
+  oneChange(): Command[] {
+    if (this.state.highlight && !this.state.overview) return [];
+    this.patch({ highlight: true, overview: null });
+    return this.paint();
+  }
+
+  /** The page drawn as it stands now: what a click there does has changed. */
+  repaint(): Command[] {
     return this.paint();
   }
 
@@ -3697,7 +4144,15 @@ export class CompareSession {
     this.backwards = back;
     try {
       // Chosen by a show already, now by the person: lit from here on, though the choice is the same.
-      return [...(wasUnlit ? this.paint() : []), ...this.pick(uid)];
+      // Chosen, it is the one in hand; whoever was using the site is back at the changes.
+      return [
+        ...(uid === null ? [] : this.oneChange()),
+        ...(uid !== null && (this.state.scenarios.texts || this.state.scenarios.logs)
+          ? this.dropTexts()
+          : []),
+        ...(wasUnlit ? this.paint() : []),
+        ...this.pick(uid),
+      ];
     } finally {
       this.backwards = false;
     }
@@ -3711,7 +4166,7 @@ export class CompareSession {
     const e = this.list.get(uid);
     if (!e || !onScreen(e) || this.hiddenWay(uid)?.length) return [];
     this.unlit = uid;
-    return this.pick(uid);
+    return [...this.oneChange(), ...this.pick(uid)];
   }
   private unlit: string | null = null;
   private isUnlit(uid: string | null): boolean {
@@ -3922,7 +4377,8 @@ export class CompareSession {
    */
   selectTask(uid: string | null): Command[] {
     this.list.openLens(null);
-    const painted = this.choose(this.tasks.has(uid) ? asTask(uid) : null);
+    const back = this.tasks.has(uid) ? this.oneChange() : [];
+    const painted = [...back, ...this.choose(this.tasks.has(uid) ? asTask(uid) : null)];
     // Its page not on screen: open it, as an entry of another page is gone to.
     const path = uid ? this.tasks.pageOf(uid) : undefined;
     const away =
@@ -4011,6 +4467,12 @@ export class CompareSession {
     return [...cmds, ...shown, ...this.holdMoved()];
   }
 
+  /** The person goes on from the server's answers over the pages: the pages are there again. */
+  dropTexts(): Command[] {
+    this.replay.dropTexts();
+    return this.afterReplay([]);
+  }
+
   // ---------- the show of a change (showing.ts) ----------
 
   private showing = new Showing();
@@ -4035,9 +4497,13 @@ export class CompareSession {
         return !!s && !s.loading && !s.unanswered;
       };
       out.push(...this.replay.showStep(lacking.filter(rested)));
-    } else if (next && !this.showing.view && !this.showing.resting)
+    } else if (next && !this.showing.points && !this.showing.resting)
       out.push(...(isPointed(next.step.step) ? this.pointAtStep(next) : this.replay.showStep([])));
-    else if (!next && this.showing.view?.kind === "step") out.push(...this.showing.end());
+    else if (!next && this.showing.points === "step") out.push(...this.showing.end());
+    // The way is over, or being told anew: its place is shown no more, and no step comes after the last.
+    const { active, arrived } = this.replay.queueView;
+    if (active && !arrived && this.showing.points === "place") out.push(...this.showing.end());
+    if (!active && !this.showing.points) this.showing.fade(this.now());
     if (this.showing.view !== this.state.showing) this.patch({ showing: this.showing.view });
     return out;
   }
@@ -4054,7 +4520,7 @@ export class CompareSession {
 
   /** A show has arrived: the window goes out round `place` in each version that has it, and comes back by itself. */
   showPlace(place: Place): Command[] {
-    if (this.hushed || this.replay.active) return [];
+    if (this.hushed || (this.replay.active && !this.replay.queueView.arrived)) return [];
     return this.outRound(this.aimsAt(place));
   }
 
@@ -4073,13 +4539,21 @@ export class CompareSession {
       : this.list.entries;
     const at =
       differsIn(place, nodes, this.resolveIn, inside, windows) ??
-      (isByCode(place) ? drawnAt(place, nodes, this.resolveIn) : null);
+      (isByCode(place) ? drawnAt(place, nodes, this.resolveIn) : this.namedElsewhere(place));
     if (at) return { base: this.aimAt(at, "base"), branch: this.aimAt(at, "branch") };
     const whole = (side: Side): Aim | null => {
       const look = this.placeIn(side, place);
       return look && { look };
     };
     return { base: whole("base"), branch: whole("branch") };
+  }
+
+  /** The place's nodes where its words alone do not lead to them in both versions: a row of a fold, a pair of the telling. */
+  private namedElsewhere(place: Place): At | null {
+    const seat = this.seatAt(place);
+    return seat && (seat.row || (seat.uid === null && this.changesTold?.same?.length))
+      ? seat.at
+      : null;
   }
 
   /** The element in `side`; not drawn there — where it would stand; null — neither can be named, or that version is not on screen. */
@@ -4236,12 +4710,13 @@ export class CompareSession {
 
   // ---------- scenarios (the file layer is src/scenarios) ----------
 
-  /** Play scenarios one after another; the summary comes in state.scenarios at the end. */
-  playScenarios(items: PlayItem[], mode: "all" | "step", auto = false): Command[] {
+  /** Play scenarios one after another; the summary comes in state.scenarios at the end. `opened` — `Replay.playScenarios`. */
+  playScenarios(items: PlayItem[], mode: "all" | "step", auto = false, opened = false): Command[] {
     this.hushed = false;
     this.answers = null;
+    this.press = null;
     const cleared = this.showing.end();
-    const played = this.afterReplay(this.replay.playScenarios(items, mode, auto));
+    const played = this.afterReplay(this.replay.playScenarios(items, mode, auto, opened));
     return [...cleared, ...played];
   }
 
@@ -4250,6 +4725,31 @@ export class CompareSession {
     if (this.signing.sides.length) return "nobody";
     const { active, current } = this.replay.queueView;
     return active && current?.steps.length ? "show" : "own";
+  }
+
+  /** The person signed in with their own hand (`SigningIn.byHand`): of this tab's session, the browser keeps it longer. */
+  get signedByHand(): boolean {
+    return this.signing.byHand;
+  }
+
+  /**
+   * What the versions keep in the browser may go: whoever is signed in there, the agent signs in again. Not where it could not:
+   * the person did it by hand (`SigningIn.byHand`), or the site asks for more — each try sends them another code.
+   */
+  get signsInAgain(): boolean {
+    const gaveUp = SIDES.some((s) => ["failed", "guest"].includes(this.state.login[s]));
+    return !this.signing.byHand && !gaveUp;
+  }
+
+  /** The versions open as somebody else from now on: who signed in there before, and how, is no word on them. */
+  openedAnother() {
+    this.signing.byHand = false;
+  }
+
+  /** The person signed in in a window of its own: where the app led a guest says nothing of them. */
+  signedInMyself() {
+    this.signing.byHand = true;
+    this.patch({ redirects: [] });
   }
 
   /** Grows as a run is ended or another begins (`Replay.stops`). */
@@ -4272,7 +4772,7 @@ export class CompareSession {
     const stopped = this.stopRun();
     this.recorded = { start: this.journal.address(), since: this.now(), mark: this.journal.mark() };
     this.patch({ recording: { since: this.recorded.since, steps: 0 } });
-    return stopped;
+    return [...stopped, ...this.paint()];
   }
 
   /** The recorded steps from where recording began; null if nothing was recording. */
@@ -4467,6 +4967,8 @@ export class CompareSession {
   /** The lens opened, closed or changed what it holds: its rects anew, the marks, the agents' focus. */
   private lensOpened(): Command[] {
     this.patch(LENS_CLEARED);
+    // A lens is on a change: the site is in use no more.
+    if (this.list.lens && !this.state.highlight) this.patch({ highlight: true });
     // An item a state shows opens the lens on that state.
     const item = this.list.liveItem(liveElement(this.list.lens));
     const own = item ? stateOf(item.changes) : null;
@@ -4526,23 +5028,25 @@ export class CompareSession {
    * «Start over»: the session as on the first opening — on `path`, no page looked at, nothing found, the review as the
    * keeper has it now.
    */
-  startOver(path: string, app: string | null) {
+  startOver(path: string, app: string | null): Command[] {
     this.seenBy.clear();
-    this.reset(path, app);
+    this.signing.byHand = false;
+    const lifted = this.reset(path, app);
     this.patch({ visited: [], redirects: [], walk: NO_WALK });
+    return lifted;
   }
 
   /**
    * Another app of the pair (or the same one anew): new frames, nothing carried over. `app` — the
-   * web app they show.
+   * web app they show. What a scenario held in the proxies — an answer, a date — is lifted by the commands it returns.
    */
-  reset(path: string, app: string | null) {
+  reset(path: string, app: string | null): Command[] {
     this.app = app;
     this.screen.clear();
     this.journal.reset(path, this.now());
     // The holds of the frames that are gone go with them (`hold()`): the run, the catchup and its reason; a paused
     // version stays paused — its service is still down.
-    this.replay.stop();
+    const lifted = this.replay.stop();
     this.showing.end();
     this.hushed = false;
     this.mirroring.clear();
@@ -4552,6 +5056,10 @@ export class CompareSession {
     this.screen.compareHovers(this.repeats.ready);
     this.look.clear();
     this.dataDeps.clear();
+    this.ferried = null;
+    this.press = null;
+    this.stays = null;
+    this.stayed = null;
     this.apart.forget();
     this.along = null;
     this.afterSignIn = null;
@@ -4602,6 +5110,7 @@ export class CompareSession {
     // are back at once, not live, as after a load.
     this.review.reset();
     this.restoreReview();
+    return lifted;
   }
 }
 

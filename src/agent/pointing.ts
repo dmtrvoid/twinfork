@@ -3,12 +3,13 @@
 // the performer's own rule; it is brought into view, told once it stands still, and told again whenever it moves. Nothing is
 // drawn on the page and nothing is done to it but the scroll. A press of the person's meanwhile is told at once.
 import { HELD_KEYS } from "../compare/keytable.js";
-import type { AgentMessage, PortalMessage, Rect, Sight } from "../compare/protocol.js";
+import type { AgentMessage, Drawn, PortalMessage, Rect, Sight } from "../compare/protocol.js";
 import type { Step } from "../compare/steps.js";
 import { clip } from "../text/labels.js";
-import { SHOW_NAME_MAX, SIGHT_LOOK_MS } from "../text/rules.js";
+import { DRAWN_STILL_MS, DRAWN_WAIT_MS, SHOW_NAME_MAX, SIGHT_LOOK_MS } from "../text/rules.js";
 import { mostlyClear } from "./covered.js";
 import { drawnText, parentOf } from "./dom.js";
+import { drawnOf } from "./drawn.js";
 
 export interface PointingHost {
   post(m: AgentMessage): void;
@@ -95,6 +96,14 @@ export class Pointing {
   /** The last `sight` asked for: an earlier one answers no more. */
   private sought = 0;
 
+  /** A press kept from the page ends what is pointed at, as any press does; false — nothing is. */
+  ends(): boolean {
+    if (!this.now) return false;
+    this.off();
+    this.host.post({ type: "point-over" });
+    return true;
+  }
+
   constructor(private host: PointingHost) {
     const over = (e: Event) => {
       const key = e instanceof KeyboardEvent ? e.key : undefined;
@@ -129,10 +138,32 @@ export class Pointing {
         if (!found) return say("absent");
         await this.host.bring(seenOf(found), true);
       }
-      if (isSeen(seenOf(found))) return say("seen");
+      if (isSeen(seenOf(found))) {
+        say("seen");
+        return this.tellDrawn(m.n, seenOf(found));
+      }
       if (performance.now() - since > SIGHT_LOOK_MS) return say("hidden");
       await new Promise((done) => setTimeout(done, SIGHT_EACH_MS));
     }
+  }
+
+  /** How the place seen is drawn, once it stood still; null — it does not, or it left the page. */
+  private async tellDrawn(n: number, el: Element) {
+    const since = performance.now();
+    let was = "";
+    let drawn: Drawn | null = null;
+    while (performance.now() - since < DRAWN_WAIT_MS && el.isConnected) {
+      const now = drawnOf(el);
+      const key = JSON.stringify(now);
+      if (now && key === was) {
+        drawn = now;
+        break;
+      }
+      was = key;
+      await new Promise((done) => setTimeout(done, DRAWN_STILL_MS));
+      if (this.sought !== n) return;
+    }
+    this.host.post({ type: "sighted", n, sight: "seen", drawn });
   }
 
   async point(m: Extract<PortalMessage, { type: "point" }>) {

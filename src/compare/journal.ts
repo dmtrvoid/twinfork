@@ -5,6 +5,7 @@
 // last arrival; a recording is the journal from the moment it started. An inspection (a click that did
 // nothing) is logged, but it is no step of either until it turns out it did
 // something in the other version.
+import { withoutFragment } from "../text/address.js";
 import { anchorKey } from "./anchor.js";
 import {
   describeStep,
@@ -145,10 +146,11 @@ export class Journal {
 
   /**
    * The versions arrived at `path` without a step of theirs. Arriving where the journal already
-   * is changes nothing unless `force` (a fresh load of the same page starts its state anew).
+   * is changes nothing unless `force` (a fresh load of the same page starts its state anew). `path` comes with its `#…`:
+   * the way back opens it whole — a hash router keeps the page there, and without it the way led to the app's first page.
    */
   arrive(path: string, now: number, force = false, asked = false) {
-    if (!force && path === this.address()) return;
+    if (!force && withoutFragment(path) === this.address()) return;
     this.pristine = false;
     this.cached = null;
     this.answer = null;
@@ -195,7 +197,7 @@ export class Journal {
    */
   got(path: string, now: number, fresh: boolean) {
     const last = this.log[this.log.length - 1];
-    if (fresh || !last || last.arrival || path !== this.address())
+    if (fresh || !last || last.arrival || withoutFragment(path) !== this.address())
       return this.arrive(path, now, fresh);
     this.cached = null;
     last.step.document = "got";
@@ -266,6 +268,20 @@ export class Journal {
     this.cached = null;
   }
 
+  /**
+   * The leading version shows `address` (whole, with its `#…`). Nothing done since the arrival — that is the address which
+   * opens what is shown: a move between two pages of a hash router keeps the page's key, so its snapshot may come before
+   * the journal hears of the move, and what is found on the new page would get the way to the old one.
+   */
+  shows(address: string) {
+    const here = this.log[this.from];
+    if (!here?.arrival || here.step.document === "posted" || this.steps().length > 1) return;
+    if (withoutFragment(address) !== here.step.urlAfter) return;
+    if (here.step.step.type !== "goto" || here.step.step.path === address) return;
+    here.step = { ...here.step, ...gotoStep(address) };
+    this.cached = null;
+  }
+
   /** The first document reports where it is: before anything happened, that is the start. */
   started(path: string, now: number): string | null {
     if (!this.pristine) return null;
@@ -282,11 +298,17 @@ export class Journal {
    * stays at the journal's address.
    */
   walk(s: TrailStep, navTo: string | null, now: number) {
-    // An answer rule is its scenario's, lifted when it ends — a route that kept it
+    // An answer rule and a date are their scenario's, lifted when it ends — a route that kept one
     // would set a state nobody lifts. Not part of the way.
-    if (s.step.type === "answer") return;
-    if (s.step.type === "goto") this.arrive(navTo ?? s.step.path, now, true, true);
-    else this.push({ ...s, urlAfter: navTo ?? this.address() }, now, now);
+    if (s.step.type === "answer" || s.step.type === "date") return;
+    // A command runs only as the person presses: a way back to an item never runs one by itself.
+    if (s.step.type === "command") return;
+    if (s.step.type === "goto") {
+      const { path } = s.step;
+      // `navTo` is a page's key: the same page keeps the `#…` it was opened with, another one was the app's choice.
+      const to = navTo === null || navTo === withoutFragment(path) ? path : navTo;
+      this.arrive(to, now, true, true);
+    } else this.push({ ...s, urlAfter: navTo ?? this.address() }, now, now);
   }
 
   /** A position to cut a recording from. */

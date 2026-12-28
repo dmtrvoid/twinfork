@@ -53,7 +53,7 @@ function useResetDbs(close: () => void) {
     return () => clearTimeout(t);
   }, [said]);
 
-  const points = state.pair ? wholePoints(state.pair) : [];
+  const points = state.pair ? wholePoints(state.pair).filter((p) => !p.guest) : [];
 
   const act = async (kind: "reset" | "save", run: () => Promise<Said>) => {
     close();

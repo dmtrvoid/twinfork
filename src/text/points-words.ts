@@ -4,6 +4,9 @@
 /** The point the pair makes itself, right after the seed of a fresh database. */
 export const AFTER_SEEDS = { id: "after_seeds", name: "after seeds" } as const;
 
+/** The point before the review's user is made (`login.create`): what a guest is shown. */
+export const BEFORE_USER = { id: "before_user", name: "before the review's user" } as const;
+
 export const POINTS_WORDS = {
   button: "Reset DBs",
   heading: "Reset both databases to…",
@@ -51,3 +54,6 @@ export const journalSaved = (name: string) => `database saved as the point “${
 export const journalAuto = `database saved as the point “${AFTER_SEEDS.name}”`;
 export const journalAutoFailed = (error: string) =>
   `the point “${AFTER_SEEDS.name}” was not saved: ${error}`;
+export const journalGuest = `database saved as the point “${BEFORE_USER.name}”`;
+export const journalGuestFailed = (error: string) =>
+  `the point “${BEFORE_USER.name}” was not saved, a change only a guest sees is shown on the data with the user: ${error}`;

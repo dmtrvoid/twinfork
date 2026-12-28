@@ -9,6 +9,7 @@ import { Note } from "@/components/work";
 import { cn } from "@/lib/utils";
 import { NOT_ALONE } from "../../../compare/alone.js";
 import { SILENT_MS, silentReason, type Unavailable } from "../../../compare/answering.js";
+import { ledFrom } from "../../../compare/sign-in.js";
 import { shellQuote } from "../../../shell.js";
 import { DIVERGED } from "../../../text/diverged-words.js";
 import { plural } from "../../../text/labels.js";
@@ -147,38 +148,51 @@ function RemovedBanner({ discarded, branch }: { discarded: boolean; branch: stri
 }
 
 /**
- * The config says `login: null` and both versions
- * stand on a sign-in page — the review was started without a terminal and took the default. Said over the site; «Show how»
- * opens the example of the config's key. Nothing is asked here: the password is a line of the person's file.
+ * The config says `login: null` and both versions ask to sign in: nobody made a way past it, so the person signs in, in a window of
+ * its own (hand-sign-in.ts). The password is typed there, to the app; nothing is asked here.
  */
 function SignInBanner() {
-  const { state } = useCompare();
-  const [open, setOpen] = useState(false);
-  const { view, signIn, status, paused } = state;
-  if (status !== "ready" || !signIn || !view || view.login || paused.length) return null;
-  const path = state.path.split(/[?#]/)[0] || "/";
+  const { state, actions } = useCompare();
+  const { view, signInAsked, signedByHand, path, redirects, handSignIn, status, paused } = state;
+  if (status !== "ready" || !view || view.login) return null;
+  if (handSignIn) {
+    const { side, blocked } = handSignIn;
+    return (
+      <div data-hand-sign-in={side} data-testid="sign-in-banner">
+        <Note
+          icon={
+            <span
+              aria-hidden
+              className="flex size-3.75 items-center justify-center rounded-full bg-side-branch text-micro font-semibold text-side-branch-foreground"
+            >
+              {SIDES.indexOf(side) + 1}
+            </span>
+          }
+          title={blocked ? SIGN_IN.blocked : SIGN_IN.now(side)}
+          text={blocked ? SIGN_IN.unblock : side === "base" ? SIGN_IN.next : SIGN_IN.last}
+          actions={
+            <>
+              <NoteButton onClick={() => actions.signInMyself()}>{SIGN_IN.again}</NoteButton>
+              <NoteButton onClick={() => actions.cancelSignIn()}>{SIGN_IN.cancel}</NoteButton>
+            </>
+          }
+        />
+      </div>
+    );
+  }
+  if (!signInAsked || paused.length) return null;
+  // Signed in, the person opened the sign-in page to look at it: the app did not lead them there.
+  if (signedByHand && ledFrom(path, redirects) === null) return null;
   return (
     <div data-sign-in data-testid="sign-in-banner">
       <Note
         tone="error"
         title={SIGN_IN.title}
-        text={
-          <>
-            <Said pieces={[...SIGN_IN.body]} />
-            {open && (
-              <pre
-                data-sign-in-example
-                className="mt-1.5 overflow-x-auto rounded-md bg-sunk px-2 py-1.5 font-mono text-caption whitespace-pre text-foreground"
-              >
-                {SIGN_IN.example(path)}
-              </pre>
-            )}
-          </>
-        }
+        text={<Said pieces={[...SIGN_IN.body]} />}
         actions={
-          <NoteButton onClick={() => setOpen(!open)} aria-expanded={open}>
-            {open ? SIGN_IN.hide : SIGN_IN.show}
-          </NoteButton>
+          <Button size="22" onClick={() => actions.signInMyself()}>
+            {SIGN_IN.button}
+          </Button>
         }
       />
     </div>
@@ -383,7 +397,7 @@ function PageBanner() {
   }
 
   // The same address, and still no page of base's rewritten: the branch came here through what it added.
-  if (settled && diff.state === "rewritten" && state.lone === "branch") {
+  if (settled && state.lone === "branch") {
     return (
       <Note
         icon={<ItemTile kind="added" />}

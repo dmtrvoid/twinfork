@@ -402,7 +402,8 @@ function editLines(
     if (s.alone || s.led) return [...out, `- ${EDIT_WORDS.newInBranchForAgent}`];
     if (s.drawn) return [...out, `- ${EDIT_WORDS.drawnSame}${opened}`];
     if (s.been) return [...out, `- ${EDIT_WORDS.shownBefore}`];
-    if (s.unread?.length) return [...out, `- ${EDIT_WORDS.unread(s.unread.map(code))}`];
+    if (s.unread?.length)
+      return [...out, ...EDIT_WORDS.unread(s, (on) => on.map(code)).map((l) => `- ${l}`)];
     return [...out, `- ${pages.length ? EDIT_WORDS.notThere(pages) : EDIT_WORDS.notShown}`];
   }
   out.push(`- On screen (${evidence.length}):`);

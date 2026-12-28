@@ -53,3 +53,46 @@ export function unprefixCookies(header: string, prefix: string): string | undefi
   }
   return mine.length ? mine.join("; ") : undefined;
 }
+
+/** The name of a mark of Twinfork's own in the jar: of one port, for the jar is of them all (`browserMark`, src/agent/cookies.ts). */
+export const ofPort = (name: string, port: number | string): string => `${name}_${port}`;
+
+/** The path a `Set-Cookie` names; null — it names none, or one the browser does not take. */
+const pathOf = (cookie: string): string | null =>
+  /;\s*path\s*=\s*(\/[^;]*)/i.exec(cookie)?.[1]?.trim() ?? null;
+
+/**
+ * Where a version's cookies are kept: a cookie is let go only at the path it was set for, and a request names no paths. What the
+ * proxy handed on is remembered; of the others — an app's script set them, or another run of the keeper — the root is taken.
+ */
+export class CookiePaths {
+  private readonly at = new Map<string, Set<string>>();
+
+  /** `cookie` — as it goes to the browser, `url` — the answer it goes with: the path of a cookie that names none is that one's folder. */
+  handed(cookie: string, url: string) {
+    const name = split(cookie.split(";")[0] ?? "")[0].trim();
+    const path = pathOf(cookie) ?? (/^(\/.*)\/[^/]*$/.exec(url.split(/[?#]/)[0] ?? "")?.[1] || "/");
+    const paths = this.at.get(name);
+    if (paths) paths.add(path);
+    else this.at.set(name, new Set([path]));
+  }
+
+  /** The `Set-Cookie`s that let go of all the version (`prefix`, on `port`) has in the jar; `header` — a request's `Cookie`. */
+  gone(header: string, prefix: string, port: number): string[] {
+    const here = header
+      .split(";")
+      .map((c) => split(c.trim())[0])
+      .filter(
+        (name) =>
+          appName(name, prefix) !== null ||
+          (name.startsWith("__twinfork") && name.endsWith(ofPort("", port))),
+      );
+    // Of the login mode this is asked in: the other one's cookies are its own.
+    const known = [...this.at.keys()].filter((name) => appName(name, prefix) !== null);
+    return [...new Set([...here, ...known])].flatMap((name) =>
+      [...new Set(["/", ...(this.at.get(name) ?? [])])].map(
+        (path) => `${name}=; Path=${path}; Max-Age=0${CHECKED.test(name) ? "; Secure" : ""}`,
+      ),
+    );
+  }
+}

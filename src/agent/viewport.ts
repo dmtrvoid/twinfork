@@ -104,6 +104,12 @@ const putBack = (s: Scrolled) => {
   s.box?.scrollTo({ top: s.top, behavior: "instant" as ScrollBehavior });
 };
 
+/**
+ * How often the focused element's place is looked at once it is said. A font, a picture or a sheet that comes late moves the page
+ * with no change of the DOM, no scroll and no resize: nothing else tells of it.
+ */
+const PLACE_LOOK_MS = 250;
+
 /** The longest a glide to the selection is waited for: past it, the place is said as it is. */
 const GLIDE_LIMIT_MS = 900;
 
@@ -148,6 +154,9 @@ export class Viewport {
   private stood: { at: Scrolled | null; back: () => void } | null = null;
   /** The last focus asked for: one that came while a glide was under way answers instead of it. */
   private asked: Extract<PortalMessage, { type: "focus" }> | null = null;
+
+  /** The place last said, and the one seen since: a new one is said once it is the same twice — an element on the move never is. */
+  private place: { said: string; seen: string; from: Scrolled; timer: number } | null = null;
 
   constructor(
     private page: Page,
@@ -251,6 +260,7 @@ export class Viewport {
     this.highlight = m;
     // The person's switch is not about one capture: it holds while the marks of a new one are on their way.
     this.overlay.setOff(m.off === true);
+    this.overlay.setClicks(m.clicks ?? null);
     this.applyHighlight();
   }
 
@@ -283,6 +293,7 @@ export class Viewport {
   /** Scroll an element into view and spotlight it; say where it ended up. */
   focus(m: Extract<PortalMessage, { type: "focus" }>) {
     this.asked = m;
+    this.unwatched();
     const el = this.page.element(m.seq, m.i);
     if (!el) {
       this.post({ type: "focused", seq: this.page.seq, i: m.i, rect: null });
@@ -413,18 +424,42 @@ export class Viewport {
 
   /** Where the focused element stands now, said to the portal (once the page stopped gliding). */
   private said(m: Extract<PortalMessage, { type: "focus" }>, el: Element) {
+    const rect = standing(el, m.place);
     this.post({
       type: "focused",
       seq: this.page.seq,
       i: m.i,
-      rect: standing(el, m.place),
+      rect,
       ...(m.text ? { words: textRects(el, m.text) } : {}),
     });
+    this.unwatched();
+    const at = JSON.stringify(rect);
+    const timer = window.setInterval(() => this.lookAgain(m, el), PLACE_LOOK_MS);
+    this.place = { said: at, seen: at, from: scrolledFor(el), timer };
+  }
+
+  /** The page moved the element by itself: the portal's crop and the frames go with it. Scrolled away, it is left alone. */
+  private lookAgain(m: Extract<PortalMessage, { type: "focus" }>, el: Element) {
+    const { place } = this;
+    if (!place) return;
+    if (!el.isConnected || !sameScroll(place.from)) return this.unwatched();
+    const at = JSON.stringify(standing(el, m.place));
+    const still = at === place.seen;
+    place.seen = at;
+    if (!still || at === place.said) return;
+    this.overlay.schedule();
+    this.said(m, el);
+  }
+
+  private unwatched() {
+    clearInterval(this.place?.timer);
+    this.place = null;
   }
 
   blur() {
     this.asked = null;
     this.centred = null;
+    this.unwatched();
     this.overlay.setFocus(null);
   }
 }

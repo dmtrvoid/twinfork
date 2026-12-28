@@ -4,7 +4,7 @@
 // old place, reworked ones outlined with dots on the changed parts, repeats as small dots.
 
 import type { NodePair } from "../data/analyze.js";
-import type { ItemKind, Mark, MarkStyle, Seam, Snapshot } from "./protocol.js";
+import type { ItemKind, Mark, MarkStyle, Seam, SnapNode, Snapshot } from "./protocol.js";
 import type { DiffItem, PageDiff, SideMarks } from "./types.js";
 
 const STYLE: Record<ItemKind, MarkStyle> = {
@@ -36,17 +36,45 @@ function seamFor(
     : now && now.rect.y < self.rect.y
       ? "↑"
       : "↓";
-  const label = `${arrow} ${item.label} moved`;
-  const siblings = base.nodes.filter((n) => n.parent === self.parent && n.i !== self.i);
-  for (const n of siblings.filter((n) => n.i < self.i).reverse()) {
-    const r = b2r.get(n.i);
-    if (r !== undefined) return { after: r, kind: "moved", label };
+  const at = besideOf(base, self.i, b2r);
+  const of = item.branch === undefined ? {} : { of: item.branch };
+  return at && { ...at, kind: "moved", label: `${arrow} ${item.label} moved`, ...of };
+}
+
+/** Where node `i` of one version would stand in the other: by the nearest neighbour both have; null — it has none there. */
+export function besideOf(
+  has: Snapshot,
+  i: number,
+  across: ReadonlyMap<number, number>,
+): Pick<Seam, "after" | "before"> | null {
+  const beside = siblingsIn(has).get(has.nodes[i]?.parent) ?? [];
+  const own = beside.indexOf(i);
+  for (const n of beside.slice(0, Math.max(0, own)).reverse()) {
+    const after = across.get(n);
+    if (after !== undefined) return { after };
   }
-  for (const n of siblings.filter((n) => n.i > self.i)) {
-    const r = b2r.get(n.i);
-    if (r !== undefined) return { before: r, kind: "moved", label };
+  for (const n of beside.slice(own + 1)) {
+    const before = across.get(n);
+    if (before !== undefined) return { before };
   }
   return null;
+}
+
+type Parent = SnapNode["parent"] | undefined;
+const siblings = new WeakMap<Snapshot, Map<Parent, number[]>>();
+
+/** The children of each node, in order: found once for a snapshot, however many marks ask. */
+function siblingsIn(s: Snapshot): Map<Parent, number[]> {
+  const known = siblings.get(s);
+  if (known) return known;
+  const of = new Map<Parent, number[]>();
+  for (const n of s.nodes) {
+    const row = of.get(n.parent);
+    if (row) row.push(n.i);
+    else of.set(n.parent, [n.i]);
+  }
+  siblings.set(s, of);
+  return of;
 }
 
 /**

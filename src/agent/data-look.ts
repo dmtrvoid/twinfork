@@ -10,6 +10,7 @@ import { Network } from "./network.js";
 import { setOwn } from "./own.js";
 import { Page } from "./page.js";
 import { Performer } from "./performer.js";
+import { probePointer } from "./repeat.js";
 import { keepApart } from "./second-look.js";
 
 /** How long one step may look for its target: the page on screen found it, so it is there or it is not. */
@@ -58,6 +59,7 @@ export function startDataLook(cfg: AgentConfig) {
     },
     page,
     net,
+    pointer: probePointer(),
     login: () => "none",
     // A step that would load another document ends this frame's agent: such a state is not reached here.
     navigate: () => {

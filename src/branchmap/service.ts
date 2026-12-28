@@ -935,6 +935,9 @@ export class BranchMaps {
     const s = await this.stateOf(pair);
     const web = await this.deps.webServices(pair);
     const own = app && web.includes(app) ? app : null;
+    // Whose folder the addresses are from: with several apps and none named they may be another's.
+    const its = own ?? (web.length === 1 ? web[0] : undefined);
+    if (its) await this.mapperOf(s, side, its, this.deps.config()).learn(urls);
     return { urls, s, web, own, key: pageKey(page, own) };
   }
 

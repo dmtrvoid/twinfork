@@ -1424,8 +1424,9 @@ const RULES: { [K in Cause["kind"]]: Rule<Extract<Cause, { kind: K }>> } = {
     screen: false,
     key: (c) => `api␟${c.pair.method} ${c.pair.resource}␟${c.field}`,
     code: (c, pr) => {
-      const code = pr.locator.backendCode(c.field);
-      return code ? { code } : { code: null, noCode: NO_SERVER_CHANGE };
+      const code = pr.locator.backendCode(c.field, c.pair.base.path);
+      if (code) return { code };
+      return { code: null, noCode: pr.locator.serverChanged() ? NO_PLACE : NO_SERVER_CHANGE };
     },
     head: (c, b, pr) => requestHeadline(b, pr, fieldLeaves(c)),
     describe: describeBackend,
@@ -1464,7 +1465,7 @@ const RULES: { [K in Cause["kind"]]: Rule<Extract<Cause, { kind: K }>> } = {
     key: (c) => `noise␟${c.pair.request}␟${c.leaf.place}`,
     // Not the branch's doing: its place only when the branch changed the server there too.
     code: (c, pr) => {
-      const code = pr.locator.backendCode(c.leaf.field);
+      const code = pr.locator.backendCode(c.leaf.field, c.pair.base.path);
       return code ? { code } : { code: null, noCode: NO_CODE.noise };
     },
     head: (c, b, pr) => requestHeadline(b, pr, [c.leaf]),

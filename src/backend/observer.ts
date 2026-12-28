@@ -324,6 +324,21 @@ export class PairObserver {
     }
   }
 
+  /**
+   * The keeper writes to the version's database itself, till the result is called: a scenario's rows, a command of it. No
+   * request is in flight then, and unsaid those writes are the app's own work while idle — a table it is learned to write so
+   * parts nothing from then on, and its rows are nobody's (tables.ts, `WriteNoise.idled`).
+   */
+  onWriting(side: Side): () => void {
+    if (side === "base") this.repeats.busy();
+    this.started(side);
+    let over = false;
+    return () => {
+      if (!over) this.ended(side);
+      over = true;
+    };
+  }
+
   /** Hook of the proxy: the page request that started at `t0` was answered at `at`. */
   onPage(side: Side, t0: number, at: number): void {
     this.sides[side].pages.answered(t0, at);

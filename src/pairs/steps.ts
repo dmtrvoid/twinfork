@@ -1,6 +1,14 @@
 // What each start-up step does for one version on this machine: git worktree, dependencies,
 // its own Postgres, migrations, seed, services, and the HTTP check that they answer.
-import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  cpSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, isAbsolute, join, relative } from "node:path";
 import { parseNameStatus } from "../basetests/select.js";
 import type { Config, ServiceConfig } from "../config/schema.js";
@@ -26,6 +34,7 @@ import {
 } from "../env.js";
 import { fileEventsSettled } from "../fs-settled.js";
 import { addWorktree, fileAt, git, OWN_LOCK, orphanedWorktree } from "../git/index.js";
+import { dropSession, readSession, sessionFile } from "../login-session.js";
 import { portFree } from "../ports.js";
 import {
   groupAlive,
@@ -41,8 +50,16 @@ import { cacheRoot } from "../state.js";
 import { pagesFolder, serviceCommand, serviceLabel } from "../static-site/index.js";
 import { HELD_PORT_WORDS, heldPortOf } from "../text/held-port-words.js";
 import { causeAndNext, causeNext, LIFE_WORDS, signalOf } from "../text/life-words.js";
-import { AFTER_SEEDS, journalAuto, journalAutoFailed } from "../text/points-words.js";
+import {
+  AFTER_SEEDS,
+  BEFORE_USER,
+  journalAuto,
+  journalAutoFailed,
+  journalGuest,
+  journalGuestFailed,
+} from "../text/points-words.js";
 import { SAME_DATA_WORDS } from "../text/same-data-words.js";
+import { SESSION_ENV, SESSION_WORDS } from "../text/session-words.js";
 import {
   clusterName,
   type Pair,
@@ -298,6 +315,7 @@ export function versionSteps(ctx: VersionContext): StepExecutor {
   const afterSeeds = async (io: StepIO) => {
     if (!config.database) return;
     st.filledAt = Date.now();
+    delete pair.onPoint;
     try {
       await savePoint(pgInstance(pair, side, config.database.url), AFTER_SEEDS.id);
       notePoint(pair, side, { ...AFTER_SEEDS, auto: true }, st.sha);
@@ -338,14 +356,19 @@ export function versionSteps(ctx: VersionContext): StepExecutor {
     if (startedAt) st.pidStarts = { ...st.pidStarts, [name]: startedAt };
   };
 
-  const shell = async (command: string, step: Step, io: StepIO) => {
+  const shell = async (
+    command: string,
+    step: Step,
+    io: StepIO,
+    own?: { service?: string; vars: NodeJS.ProcessEnv },
+  ) => {
     io.command(command);
     await askPnpm(io);
     for (let attempt = 1; ; attempt++) {
       const tail: string[] = [];
       const r = await runCommand(command, {
         cwd: st.dir,
-        env: env(io, dbService()),
+        env: { ...env(io, own?.service ?? dbService()), ...own?.vars },
         signal: io.signal,
         onLine: (l) => {
           tail.push(l);
@@ -456,6 +479,17 @@ export function versionSteps(ctx: VersionContext): StepExecutor {
     await pg.start(inst, io.log, io.signal);
   };
 
+  /** The database before the review's user is made: a change only a guest sees is shown on it. */
+  const beforeUser = async (url: string, io: StepIO) => {
+    try {
+      await savePoint(pgInstance(pair, side, url), BEFORE_USER.id);
+      notePoint(pair, side, { ...BEFORE_USER, auto: true, guest: true }, st.sha);
+      io.log(journalGuest);
+    } catch (e) {
+      io.log(journalGuestFailed((e as Error).message));
+    }
+  };
+
   /** The review's own user (`login.create`), in the version's database that is being filled. */
   const makeUser = async (step: Step, io: StepIO) => {
     const create = config.login?.create;
@@ -463,7 +497,27 @@ export function versionSteps(ctx: VersionContext): StepExecutor {
     refuseOtherDatabase("seed");
     for (const f of bringUserFiles(mainRoot, st.dir, create))
       io.log(`${f} brought to this version`);
-    await shell(create, step, io);
+    // A database seeded over an older one may have the user already.
+    if (st.filling && config.database) await beforeUser(config.database.url, io);
+    // The session of a user made before is not this one's.
+    dropSession(st);
+    // It makes what the app itself checks: of an app that is one service it has all that one has, the secret a session is signed by.
+    const [service, ...others] = Object.keys(config.services);
+    await shell(create, step, io, {
+      service: others.length ? undefined : service,
+      vars: { [SESSION_ENV]: sessionFile(st) },
+    });
+    if (io.signal.aborted) return;
+    let made = false;
+    try {
+      made = readSession(sessionFile(st)) !== null;
+    } catch (e) {
+      throw new Error(SESSION_WORDS.bad((e as Error).message));
+    }
+    if (made) {
+      chmodSync(sessionFile(st), 0o600);
+      io.log(SESSION_WORDS.made);
+    } else if (config.login?.password === undefined) throw new Error(SESSION_WORDS.none);
   };
 
   return async (step, io) => {
@@ -521,6 +575,7 @@ export function versionSteps(ctx: VersionContext): StepExecutor {
         if ((await pg.status(inst.dataDir)) === "absent") {
           st.seeded = false;
           delete st.loginUser;
+          dropSession(st);
           dropCopy(inst.dataDir);
           copied = side === "branch" && (await fromBase(inst.dataDir, io));
           if (io.signal.aborted) return "done";
@@ -528,6 +583,12 @@ export function versionSteps(ctx: VersionContext): StepExecutor {
           if (copied) {
             st.seeded = pair.sides.base.seeded;
             st.loginUser = pair.sides.base.loginUser;
+            // The user came with the data, and the session is of a row there or of a key both versions have.
+            const session = sessionFile(pair.sides.base);
+            if (existsSync(session)) cpSync(session, sessionFile(st));
+            // The point came with the copy, as base's migrations left it: put back, it is migrated by the branch's (`resetTo`).
+            const guest = pair.points?.find((p) => p.guest && p.sides.base);
+            if (guest) notePoint(pair, side, guest, pair.sides.base.sha);
           }
         }
         await makeDatabase(url, io);

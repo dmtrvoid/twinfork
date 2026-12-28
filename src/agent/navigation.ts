@@ -1,5 +1,6 @@
 // Navigation of the app's page: noticing it (history API, popstate, hashchange) and doing it
 // (`go`: a pushState the app's router follows, a real load as the fallback).
+import { realNow } from "./clock.js";
 import { here } from "./dom.js";
 import type { Page } from "./page.js";
 
@@ -97,14 +98,14 @@ export class Navigation {
       const orig = history[name];
       history[name] = function (this: History, ...args: Parameters<History["pushState"]>) {
         const r = orig.apply(this, args);
-        const at = Date.now();
+        const at = realNow();
         queueMicrotask(() => changed(at));
         return r;
       };
     }
     // Only the browser's own is trusted: `go` below and a router's dispatch are not a move of the history.
-    addEventListener("popstate", (e) => changed(Date.now(), e.isTrusted));
-    addEventListener("hashchange", () => changed(Date.now()));
+    addEventListener("popstate", (e) => changed(realNow(), e.isTrusted));
+    addEventListener("hashchange", () => changed(realNow()));
   }
 
   /**

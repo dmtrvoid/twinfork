@@ -21,6 +21,7 @@ export function codeOfEntry(e: Entry, files: readonly MapFile[]): SelfCheckEntry
       line: e.code.line,
       name: e.code.name,
       ...(e.code.by ? { by: e.code.by } : {}),
+      ...(e.code.inside ? { inside: true as const } : {}),
     };
   }
   if (e.kind === "data") {

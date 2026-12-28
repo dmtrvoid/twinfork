@@ -134,6 +134,59 @@ export function markOpen(
   }
 }
 
+/** What the person has in hand: its entries, its number in the panel's list, the nodes it stands at without an entry. */
+export interface InHand {
+  uids: ReadonlySet<string>;
+  n?: number;
+  nodes?: readonly number[];
+}
+
+/**
+ * One frame on the page: of both sides' paint only what is in hand stays — its elements, its number, what followed from it, the
+ * line where it stood. The values the person points at in the block of noise are their own question, and stay.
+ */
+export function keepInHand(
+  paint: Record<Side, SideMarks>,
+  hand: InHand,
+  entries: readonly Entry[],
+): void {
+  const { uids, n, nodes = [] } = hand;
+  const subject: Subject = { kind: "group", members: uids, label: "", lit: null };
+  const data = entries.filter((e) => e.kind === "data" && e.live && uids.has(e.uid));
+  for (const side of SIDES) {
+    const { own } = ownNodes(subject, side, entries);
+    for (const e of data)
+      if (e.kind === "data" && e.marks) for (const d of dataNodes(e.marks, side)) own.add(d.i);
+    if (side === "branch") for (const i of nodes) own.add(i);
+    const mine = (m: Mark) =>
+      own.has(m.i) ||
+      m.data === "noise" ||
+      (n !== undefined && [m.n, m.of, m.effectOf].includes(n));
+    paint[side].marks = paint[side].marks.filter(mine);
+    paint[side].seams = paint[side].seams.filter((s) => s.of !== undefined && own.has(s.of));
+  }
+}
+
+/**
+ * The change stands on several alike elements, and each of them is a place of it: framed as its first one is. The dot they carry
+ * otherwise keeps the page readable while the frames of everything are on it unasked.
+ */
+export function frameRepeats(paint: Record<Side, SideMarks>, entries: readonly Entry[]): void {
+  for (const side of SIDES) {
+    const at = new Map<number, Mark[]>();
+    for (const m of paint[side].marks) at.set(m.i, [...(at.get(m.i) ?? []), m]);
+    for (const e of entries) {
+      if (!isElement(e) || !e.live || !e.item.repeat) continue;
+      const marks = e.item.repeat[side].flatMap((i) => at.get(i) ?? []);
+      const n = marks.find((m) => m.n !== undefined)?.n;
+      for (const m of marks) {
+        if (m.style === "dot") m.style = "outline";
+        if (m.n === undefined && n !== undefined) m.of = n;
+      }
+    }
+  }
+}
+
 /**
  * What a side says over its page when the subject has no element there: the elements are in the other version only, or
  * (a group) the group's items are all in other states of the page. null — the subject is on this side, or none, or an item

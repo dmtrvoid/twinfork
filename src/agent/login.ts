@@ -18,8 +18,17 @@
 // Once the session has stayed signed in, the login page is the person's: a logout lands there
 // and must stay there, otherwise the form would sign straight back in. That is of one run of the
 // pair (`AgentConfig.run`): a new pair of the same branch in the same tab signs in again.
-
-import { AGENT_LOGIN_PATH, type AgentConfig, type LoginState } from "../compare/protocol.js";
+// So is a login page the portal leads a signed-in version to (`led`): it is asked for to be seen — a page the branch changed —
+// and is not filled. An app that takes its user away from there, or brings them back to the form by itself, does as before.
+// Where the project's own code made the user's session (`LoginAs.session`), the form is not filled but passed by: at the moment it
+// would be sent the page goes for the session (`passBy`), and the rest — the tries, the way back — is the same.
+import {
+  AGENT_LOGIN_PATH,
+  type AgentConfig,
+  type LoginState,
+  SESSION_PATH,
+  withSession,
+} from "../compare/protocol.js";
 import { bare, isLoginPage } from "../compare/sign-in.js";
 import {
   LOGIN_BLOCKED_MAX,
@@ -29,6 +38,7 @@ import {
   LOGIN_TRIES,
   PAGE_LOAD_MAX_MS,
 } from "../text/rules.js";
+import { realNow } from "./clock.js";
 import { browserMark } from "./cookies.js";
 import { here, setFieldValue as setValue, isVisible as visible } from "./dom.js";
 import { submitForm } from "./own-dom.js";
@@ -88,10 +98,27 @@ export interface LoginEnv {
   answered(): number | null;
 }
 
-/** The real thing: Date, sessionStorage, location and the document's form. `answered` — of the page's requests. */
+/**
+ * The user's session in place of a form. It goes back to the page it was asked on — the app may know where it led the guest
+ * from —, and from a sign-in page that stands there for the signed-in too, to the first page of the app.
+ */
+function passBy(signIn: boolean): LoginForm {
+  return {
+    signIn,
+    fill() {},
+    submit() {
+      const been = document.referrer.startsWith(location.origin + SESSION_PATH);
+      const back = !been && (signIn || location.search !== "");
+      location.assign(withSession(back ? here() + location.hash : "/"));
+    },
+  };
+}
+
+/** The real thing: Date, sessionStorage, location and the document's form. `answered` — of the page's requests; `session` — `LoginAs`'s. */
 export function pageEnv(
   go: (path: string) => void = (path) => location.assign(path),
   answered: () => number | null = () => 0,
+  session = false,
 ): LoginEnv {
   // A form the browser sends itself, or a `location` set by the app: the answer is the next document.
   let leaving = false;
@@ -105,7 +132,7 @@ export function pageEnv(
   }
   return {
     answered: () => (leaving ? null : answered()),
-    now: () => Date.now(),
+    now: () => realNow(),
     storage: {
       get: (k) => sessionStorage.getItem(k),
       set: (k, v) => sessionStorage.setItem(k, v),
@@ -124,6 +151,7 @@ export function pageEnv(
       if (same) location.reload();
     },
     async password() {
+      if (session) return "";
       const res = await (nativeFetch ?? fetch)(AGENT_LOGIN_PATH, {
         cache: "no-store",
         credentials: "omit",
@@ -133,53 +161,58 @@ export function pageEnv(
       return typeof body.password === "string" ? body.password : null;
     },
     form() {
-      const passwords = [
-        ...document.querySelectorAll<HTMLInputElement>('input[type="password"]'),
-      ].filter(visible);
-      const password = passwords[0];
-      if (!password) return null;
-      const scope: ParentNode = password.form ?? document;
-      const named = (i: HTMLInputElement) => USER_NAME.test(i.name + i.id);
-      const user = [...scope.querySelectorAll<HTMLInputElement>("input")].find(
-        (i) =>
-          i !== password && visible(i) && (["email", "text", "tel"].includes(i.type) || named(i)),
+      if (session) return passBy(formOf()?.signIn ?? false);
+      return formOf();
+    },
+  };
+}
+
+/** The visible sign-in form of the document. */
+function formOf(): LoginForm | null {
+  const passwords = [
+    ...document.querySelectorAll<HTMLInputElement>('input[type="password"]'),
+  ].filter(visible);
+  const password = passwords[0];
+  if (!password) return null;
+  const scope: ParentNode = password.form ?? document;
+  const named = (i: HTMLInputElement) => USER_NAME.test(i.name + i.id);
+  const user = [...scope.querySelectorAll<HTMLInputElement>("input")].find(
+    (i) => i !== password && visible(i) && (["email", "text", "tel"].includes(i.type) || named(i)),
+  );
+  return {
+    // A getter: only a form off the login page is asked, on each check of the page.
+    get signIn() {
+      const says =
+        !!user &&
+        (/^(username|email)$/i.test(user.autocomplete) || user.type === "email" || named(user));
+      return says && passwords.length === 1 && !/new-password/i.test(password.autocomplete);
+    },
+    fill(u, p) {
+      if (user) setValue(user, u);
+      setValue(password, p);
+    },
+    submit(unhandled) {
+      const form = password.form;
+      // If the app does not take the submit (not hydrated yet), the browser would send the
+      // form itself — a GET puts the password into the URL. Stop that; the caller retries. A form the server takes
+      // by POST (Django, Go templates, Rails: no script at all) is the browser's to send: the password goes in
+      // the body, and holding it back left every server-rendered sign-in on its login page.
+      if (form) {
+        const guard = (e: Event) => {
+          if (e.defaultPrevented || postsItself(e)) return;
+          e.preventDefault();
+          unhandled();
+        };
+        addEventListener("submit", guard, { once: true });
+        setTimeout(() => removeEventListener("submit", guard), 0);
+      }
+      const button = scope.querySelector<HTMLElement>(
+        'button[type="submit"], input[type="submit"], button:not([type])',
       );
-      return {
-        // A getter: only a form off the login page is asked, on each check of the page.
-        get signIn() {
-          const says =
-            !!user &&
-            (/^(username|email)$/i.test(user.autocomplete) || user.type === "email" || named(user));
-          return says && passwords.length === 1 && !/new-password/i.test(password.autocomplete);
-        },
-        fill(u, p) {
-          if (user) setValue(user, u);
-          setValue(password, p);
-        },
-        submit(unhandled) {
-          const form = password.form;
-          // If the app does not take the submit (not hydrated yet), the browser would send the
-          // form itself — a GET puts the password into the URL. Stop that; the caller retries. A form the server takes
-          // by POST (Django, Go templates, Rails: no script at all) is the browser's to send: the password goes in
-          // the body, and holding it back left every server-rendered sign-in on its login page.
-          if (form) {
-            const guard = (e: Event) => {
-              if (e.defaultPrevented || postsItself(e)) return;
-              e.preventDefault();
-              unhandled();
-            };
-            addEventListener("submit", guard, { once: true });
-            setTimeout(() => removeEventListener("submit", guard), 0);
-          }
-          const button = scope.querySelector<HTMLElement>(
-            'button[type="submit"], input[type="submit"], button:not([type])',
-          );
-          // Through the prototype — a control named «requestSubmit» must not shadow it.
-          if (form && "requestSubmit" in HTMLFormElement.prototype)
-            submitForm(form, button instanceof HTMLButtonElement ? button : undefined);
-          else button?.click();
-        },
-      };
+      // Through the prototype — a control named «requestSubmit» must not shadow it.
+      if (form && "requestSubmit" in HTMLFormElement.prototype)
+        submitForm(form, button instanceof HTMLButtonElement ? button : undefined);
+      else button?.click();
     },
   };
 }
@@ -218,6 +251,8 @@ export class AutoLogin {
   private due = false;
   /** On the way back from the visit (`comeBack`): where from, and since when. */
   private returning: { from: string; at: number } | null = null;
+  /** This document has stood on the login page `shown` to the person: once off it, that is over. */
+  private stood = false;
   /** The last word on `signsIn`. */
   private told: boolean;
 
@@ -283,12 +318,17 @@ export class AutoLogin {
     if (!this.cfg.login) return;
     const was = this.env.storage.get(`${this.key}_state`);
     if (this.onLoginPage()) {
+      if (this.shown && was === "ok") {
+        this.state = "ok";
+        return;
+      }
       // The form was sent in the document before, or the agent came here from the page it left.
       if (was === "trying" && (this.back !== null || this.tries > 0)) this.state = "trying";
       // «Failed» of a form that went is said again once this document stands without one (`look`).
       else if (was !== UNANSWERED) this.keep("none");
       return;
     }
+    this.shown = false;
     // Not signed in after its tries: so on every page until a retry.
     if (was === "guest" || was === "failed") {
       this.state = "guest";
@@ -317,7 +357,7 @@ export class AutoLogin {
   private beginOnce(name: string) {
     const { storage } = this.env;
     if (storage.get(`${this.key}_of`) === name) return;
-    for (const of of ["", "_state", "_left", "_own", "_back", "_visited"])
+    for (const of of ["", "_state", "_left", "_own", "_back", "_visited", "_shown"])
       storage.remove(`${this.key}${of}`);
     storage.set(`${this.key}_of`, name);
     this.env.session.set(this.key, false);
@@ -348,6 +388,16 @@ export class AutoLogin {
   private set back(address: string | null) {
     if (address === null) this.env.storage.remove(`${this.key}_back`);
     else this.env.storage.set(`${this.key}_back`, address);
+  }
+
+  /** The portal led this version, signed in, to the login page: it is there to be looked at. Of the tab, over once left. */
+  private get shown(): boolean {
+    return this.env.storage.get(`${this.key}_shown`) === "1";
+  }
+  private set shown(v: boolean) {
+    this.stood = false;
+    if (v) this.env.storage.set(`${this.key}_shown`, "1");
+    else this.env.storage.remove(`${this.key}_shown`);
   }
 
   /** The agent went to the login page by itself in this tab: it does so once. */
@@ -428,6 +478,7 @@ export class AutoLogin {
     const login = this.cfg.login;
     if (!login) return;
     if (this.renewing && this.env.now() - this.renewing < PAGE_LOAD_MAX_MS) return;
+    if (this.showing()) return;
     if (!this.ready) {
       this.announce();
       return;
@@ -524,6 +575,19 @@ export class AutoLogin {
     });
   }
 
+  /** The version stands on the login page it was led to signed in: nothing here is the agent's to do. */
+  private showing(): boolean {
+    if (!this.shown || this.state !== "ok") return false;
+    if (this.onLoginPage()) {
+      this.stood = true;
+      this.due = false;
+      this.formless = 0;
+      return true;
+    }
+    if (this.stood) this.shown = false;
+    return false;
+  }
+
   /**
    * The form sent from this document is not to be judged yet: its answer is still to come, or came a moment ago and the
    * app has not acted on it. No longer than a page may load; no answer by then is a failure of its own.
@@ -573,23 +637,15 @@ export class AutoLogin {
   }
 
   /**
-   * The portal takes the page to `path`. A form there is no bounce of a session the app refused — it was asked for —: it
-   * spends none of the tries, and no submit of the sign-in before is waited for. Signed in a moment ago, a version led to the
-   * sign-in page the branch changed stood there for a while, compared, and was taken away from what was found.
+   * The portal takes the page to `path`. Signed in, a version led to the login page is there to show it: filled again, it was
+   * taken away from what the branch changed there.
    */
   led(path: string) {
     const login = this.cfg.login;
-    if (!login || this.state !== "ok") return;
+    if (!login) return;
     const [address = "", hash = ""] = path.split("#");
-    if (isLoginPage(login, address.split("?")[0] ?? "", hash && `#${hash}`)) {
-      this.tries = 0;
-      this.lastTry = 0;
-    }
-  }
-
-  /** The app's storage goes (`forgetStorage`), the session in it too: the next document signs in anew. */
-  forget() {
-    this.env.session.set(this.key, false);
+    this.shown =
+      this.state === "ok" && isLoginPage(login, address.split("?")[0] ?? "", hash && `#${hash}`);
   }
 
   retry() {
@@ -602,6 +658,7 @@ export class AutoLogin {
     this.password = null;
     this.refused = false;
     this.handedOver = false;
+    this.shown = false;
     this.state = "none";
     this.keep("none");
     const login = this.cfg.login;

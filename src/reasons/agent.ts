@@ -10,6 +10,9 @@
 //       "parts": [ { "name": "…", "what": "…", "code": [ … ], "look": { … } },              ← on the reason's screen
 //                  { "name": "…", "code": [ … ], "scenario": { "start": "/", … } } ] } ] }  ← on a screen of its own
 //
+// Beside `reasons`, for the whole branch — which element of base is which of the branch, where the pages do not say it:
+//       "same": [ { "base": { "role": "heading", "text": "By category" }, "branch": { "role": "heading", "text": "Categories" } } ]
+//
 // What no scenario can show has `cannot` in place of `scenario` (cannot.ts), a reason's or a part's:
 //       "cannot": { "why": "clock", "before": "…", "after": "…", "test": "due.test.ts › at midnight" }
 // A reason is shown or read, never both: one told as both is parted as it is read (`parted`).
@@ -21,12 +24,15 @@
 // before.
 import { z } from "zod";
 import type { Anchor } from "../compare/anchor.js";
-import { parseScenario } from "../scenarios/format.js";
+import { SCREEN_SAID } from "../compare/lone.js";
+import { commandsOf } from "../compare/steps.js";
+import { parseAnchor, parseScenario } from "../scenarios/format.js";
 import { formFault, jsonLine, OWN_WORDS, unreadable } from "../text/form-words.js";
 import { type Cannot, readCannot } from "./cannot.js";
 import { spanOf } from "./span.js";
 import type {
   Decision,
+  ElementPair,
   Fragment,
   Named,
   Reason,
@@ -54,6 +60,10 @@ const ScenarioSchema = z.object({
   steps: z.array(z.unknown()),
   look: z.record(z.string(), z.unknown()).optional(),
   note: z.string().optional(),
+  // Read by itself (`scenarioOf`): a wrong word takes no steps with it.
+  screen: z.unknown().optional(),
+  signedOut: z.unknown().optional(),
+  log: z.unknown().optional(),
 });
 /**
  * Read one by one (`decisionsOf`): a wrong one is said, and takes neither the others nor the telling with it. A place that cannot
@@ -91,6 +101,7 @@ const ReasonSchema = z
 const AgentSchema = z.object({
   version: z.literal(1),
   reasons: z.array(z.unknown()).min(1),
+  same: z.unknown().optional(),
 });
 
 type Code = z.infer<typeof CodeSchema>;
@@ -98,7 +109,13 @@ type ToldReason = z.infer<typeof ReasonSchema>;
 type ToldPart = z.infer<typeof PartSchema>;
 
 export type AgentReasons =
-  | { ok: true; file: ReasonsFile; errors: string[] }
+  | {
+      ok: true;
+      file: ReasonsFile;
+      errors: string[];
+      /** «Reason → part», each part no way leads to: no steps, no place on its reason's screen, no word that it cannot be shown. */
+      unled: string[];
+    }
   | { ok: false; error: string };
 
 /** The ranges a code place names, inclusive; null — the whole file. */
@@ -112,6 +129,23 @@ function rangesOf(lines: string | number | undefined): [number, number][] | null
       const a = Number(m?.[1]);
       return [a, Number(m?.[2] ?? a)] as [number, number];
     });
+}
+
+/** The pairs of a right form; a wrong one is said, and takes only itself with it. */
+function pairsOf(told: unknown, errors: string[]): ElementPair[] {
+  if (told === undefined || told === null) return [];
+  if (!Array.isArray(told)) {
+    errors.push("`same`: a list of pairs is needed");
+    return [];
+  }
+  return (told as unknown[]).flatMap((one, k) => {
+    const { base, branch } = (one ?? {}) as { base?: unknown; branch?: unknown };
+    const [was, now] = [parseAnchor(base), parseAnchor(branch)];
+    if (was.ok && now.ok) return [{ base: was.anchor, branch: now.anchor }];
+    if (!was.ok) errors.push(`Pair ${k + 1} of \`same\` is not taken — base: ${was.error}`);
+    if (!now.ok) errors.push(`Pair ${k + 1} of \`same\` is not taken — branch: ${now.error}`);
+    return [];
+  });
 }
 
 /** A piece lies in a place: the same file, its branch lines (or, for a removal, where it stood) inside the range. */
@@ -186,6 +220,8 @@ interface Taken {
   id: string;
   cannot?: Cannot | undefined;
   parts: TakenPart[];
+  /** The name of the reason it was told in, of a part that stands as its own. */
+  of?: string;
 }
 
 /** The word «cannot be shown» of a reason or a part. A wrong one, or one its own telling speaks `against`, is said and not taken. */
@@ -239,7 +275,14 @@ function parted(read: readonly { r: ToldReason; i: number }[], errors: string[])
     }
     const leave = ({ p, said, id, cannot }: TakenPart) => {
       const { name, what, code, decisions } = p;
-      left.push({ r: { name, what, where: "", code, decisions }, said, id, cannot, parts: [] });
+      left.push({
+        r: { name, what, where: "", code, decisions },
+        said,
+        id,
+        cannot,
+        parts: [],
+        of: whole.r.name,
+      });
     };
     // Nothing of it is shown: its first part stays, and keeps the reason's place in the list.
     const none = !stay.length && !r.scenario;
@@ -366,19 +409,40 @@ export function readAgentReasons(
     said: string,
   ): ReasonScenario | undefined => {
     if (!s) return undefined;
-    const checked = parseScenario({ ...s, name, source: "agent" });
+    const checked = parseScenario({ ...s, name, source: "agent" }, {}, true);
     if (!checked.ok) {
       errors.push(`${said}, scenario: ${checked.error}`);
       return undefined;
     }
+    // The place is what the versions are compared at after the command: with none, any run of it would pass for a change shown.
+    if (!s.look && commandsOf(checked.scenario.steps).length) {
+      errors.push(
+        `${said}, scenario: a command needs \`look\`, the place where the versions differ after it — the scenario is not taken`,
+      );
+      return undefined;
+    }
+    const screen = SCREEN_SAID.find((x) => x === s.screen);
+    if (s.screen !== undefined && !screen)
+      errors.push(`${said}, scenario: \`screen\` is "new" or "changed" — read as not said`);
+    if (s.signedOut !== undefined && typeof s.signedOut !== "boolean")
+      errors.push(`${said}, scenario: \`signedOut\` is true or false — read as not said`);
+    const log = typeof s.log === "string" ? s.log.trim() : "";
+    if (s.log !== undefined && !log)
+      errors.push(
+        `${said}, scenario: \`log\` — words of the line the service writes — read as not said`,
+      );
     return {
       start: checked.scenario.start,
       steps: checked.scenario.steps,
+      ...(screen ? { screen } : {}),
+      ...(s.signedOut === true ? { signedOut: true as const } : {}),
       ...(s.look ? { look: s.look as Anchor } : {}),
+      ...(log ? { log } : {}),
       ...(s.note ? { note: s.note } : {}),
     };
   };
-  const reasons = parted(read, errors).map(({ r, said, id, cannot, parts: told }): Reason => {
+  const unled: string[] = [];
+  const reasons = parted(read, errors).map(({ r, said, id, cannot, parts: told, of }): Reason => {
     const scenario = scenarioOf(r.scenario, id, said);
     const parts = told.map(({ p, said, id }): ReasonPart => {
       const own = scenarioOf(p.scenario, id, said);
@@ -391,6 +455,10 @@ export function readAgentReasons(
         ...(own ? { scenario: own } : {}),
       };
     });
+    if (of && !cannot) unled.push(`${of} → ${r.name}`);
+    for (const p of cannot ? [] : parts)
+      if (!p.scenario && !(scenario && p.look && parseAnchor(p.look).ok))
+        unled.push(`${r.name} → ${p.name}`);
     return {
       name: r.name,
       what: r.what,
@@ -403,6 +471,7 @@ export function readAgentReasons(
       ...(parts.length ? { parts } : {}),
     };
   });
+  const same = pairsOf(parsed.data.same, errors);
   return {
     ok: true,
     file: {
@@ -411,8 +480,10 @@ export function readAgentReasons(
       by: { who: "agent" },
       fragments: [...fragments],
       reasons,
+      ...(same.length ? { same } : {}),
       ...(errors.length ? { errors } : {}),
     },
     errors,
+    unled,
   };
 }

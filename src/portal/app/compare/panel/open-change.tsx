@@ -18,10 +18,11 @@ import {
   useState,
 } from "react";
 import { canPlay } from "../../../../compare/answering.js";
-import { hasLens, onScreen } from "../../../../compare/list.js";
-import { type Place, placeOf } from "../../../../compare/look-entry.js";
-import { partOf, partUid } from "../../../../compare/parts-here.js";
+import { hasLens } from "../../../../compare/list.js";
+import type { Place } from "../../../../compare/look-entry.js";
+import { partOf, partUid, type SeatBox } from "../../../../compare/parts-here.js";
 import type { ElementBoxes } from "../../../../compare/session.js";
+import { commandsOf, sameCommand } from "../../../../compare/steps.js";
 import { codeOf, piecesNamed } from "../../../../reasons/code-of.js";
 import { allKeys, partKeys } from "../../../../reasons/key.js";
 import type { Reason, ReasonsFile } from "../../../../reasons/types.js";
@@ -40,12 +41,13 @@ import { isAnswered, type Said, saidOf } from "../../../../review/notes.js";
 import { acceptedNow, standOf } from "../../../../review/told.js";
 import type { LinesAt, Round } from "../../../../review/types.js";
 import { BRANCH_UID } from "../../../../review/uid.js";
-import type { ResultLine } from "../../../../scenarios/replay-types.js";
+import { offPage, type ResultLine } from "../../../../scenarios/replay-types.js";
+import { COMMAND_WORDS } from "../../../../text/command-words.js";
 import { LADDER_WORDS } from "../../../../text/place-words.js";
 import { seededPoint } from "../../../../types.js";
 import { keeper } from "../../../keeper";
 import { modalLayerOpen } from "../../shell/layers";
-import { useLensAdds } from "../auto-lens";
+import { isAutoLens, useLensAdds } from "../auto-lens";
 import { useIsWide } from "../hooks";
 import { openLens } from "../lens-view";
 import { canDecide, useCompare } from "../model";
@@ -77,7 +79,7 @@ import { rowSaid } from "./change-notes";
 import { Decided } from "./Decided";
 import type { PartLine } from "./PartsList";
 import type { ReadBlock, SameBlock } from "./PileBlocks";
-import { notReached, type ReasonCardProps, wayWords } from "./ReasonCard";
+import { type CommandsOf, notReached, type ReasonCardProps, wayWords } from "./ReasonCard";
 import { useBlockRows, useReasonBlocks } from "./reason-blocks";
 import {
   type ChangeKey,
@@ -105,9 +107,16 @@ import {
   shownOf,
   type Target,
 } from "./shown-of";
+import { useCommands } from "./use-commands";
 
 /** One for every drawing before the review is told. */
 const NO_ROUNDS: readonly Round[] = [];
+
+/** The commands on the ways of a change, its parts' too. */
+const commandsOn = (r: Reason) =>
+  commandsOf([r, ...(r.parts ?? [])].flatMap((x) => x.scenario?.steps ?? []));
+/** A change that runs a command, itself or in a part: it is played as the person presses, never by itself. */
+const byPress = (r: Reason | undefined): boolean => !!r && commandsOn(r).length > 0;
 
 /** The name a reason's or a part's way is played under: the verdict's key. */
 const runName = (r: Pick<Reason, "name">, ...at: number[]) =>
@@ -332,24 +341,72 @@ function useOpenChangeOf(): OpenChange {
     if (file && round !== null && focus === null && !allDecided) openNext(-1, accepted, commented);
   }, [file, readAt, round, hash, focus, allDecided]);
   const can = state.status === "ready" && canPlay(state.answering);
+  const commands = useCommands(hash, !!file?.reasons.some(byPress), focus);
+  /** What the card says of a change's commands; null — it runs none. */
+  const commandsIn = (r: Reason): CommandsOf | null => {
+    const all = commandsOn(r);
+    if (!all.length) return null;
+    return {
+      when: [...new Set(all.map((c) => c.when))],
+      asked: all.filter(
+        (c, k) =>
+          all.findIndex((x) => sameCommand(x, c)) === k &&
+          !commands.allowed.some((x) => sameCommand(x, c)),
+      ),
+      databases: commands.databases,
+    };
+  };
   /**
    * The way of a reason, or of its part that is on a screen of its own, played in both versions: `quick` — as a change that
    * opened by itself; `slow` — each step pointed at first (compare/showing.ts). `putBack` — on the data the review began with,
    * whatever the person changed since: their own word (fresh-play.ts).
    */
-  const show = (i: number, how: "quick" | "slow", j?: number, putBack = false) => {
+  const show = (
+    i: number,
+    how: "quick" | "slow",
+    j?: number,
+    putBack = false,
+    /** The person has just said yes to its commands. */
+    allowed = false,
+  ) => {
     const r = file?.reasons[i];
     const of = j === undefined ? r : r?.parts?.[j];
-    if (!file || !of?.scenario) return;
+    if (!file || !r || !of?.scenario) return;
+    // Its question is in the card: folded away, it is shown before anything is run.
+    const asked = allowed ? [] : (commandsIn(r)?.asked ?? []);
+    if (asked.length) {
+      if (!state.panelOpen) return actions.setPanelOpen(true);
+      if (allowing.current) return;
+      allowing.current = true;
+      void attempt(lineOf("change", keyOf(r)), () => commands.allow(asked)).then((ok) => {
+        allowing.current = false;
+        // Another change was opened meanwhile: this one runs when it is pressed there.
+        if (ok && inFocus.current === r.name) shows.current(i, how, j, putBack, true);
+      });
+      return;
+    }
     played.current = playsAs;
     if (j === undefined) before.current = verdictOf(i);
     const name = j === undefined ? runName(of, i) : runName(of, i, j);
-    const { start, steps, look } = of.scenario;
+    const { start, steps, look, log, screen, signedOut } = of.scenario;
+    pressedFor.current.set(name, pressMark(of));
     partWay.current = j === undefined ? null : { name, look, key: keyOf(of) };
-    const place = look ? { place: look, code: codeOf(file, i, j) } : {};
+    const place = { ...(look ? { place: look } : {}), code: codeOf(file, i, j) };
     const play = () =>
       void actions.playAfresh(
-        [{ name, start, steps, beyond: true, show: true, ...place }],
+        [
+          {
+            name,
+            start,
+            steps,
+            beyond: true,
+            show: true,
+            ...(screen ? { screen } : {}),
+            ...(signedOut ? { signedOut } : {}),
+            ...(log === undefined ? {} : { log }),
+            ...place,
+          },
+        ],
         how === "slow" ? "step" : "all",
         putBack,
       );
@@ -359,12 +416,17 @@ function useOpenChangeOf(): OpenChange {
     else keepPage(Math.min(2, window.devicePixelRatio), play);
     leavePlace();
   };
+  const allowing = useRef(false);
+  /** `show` of the render that is on screen when the keeper has the person's yes. */
+  const shows = useRef(show);
+  shows.current = show;
   /** What is chosen on the site is of the place left behind; its lens would stand over what is shown next. */
   const leavePlace = () => {
     if (state.selection || state.lensSubject) actions.select(null);
   };
   // Another change opened, or none is left to: the site is lit by the open one or by nothing — whether or not a way leads to it.
   // It plays anew however it was opened, and the verdict it has is of a walk before. Before the effect that plays it.
+  // The person signed in to the versions themselves: the open one is shown again, its page is no longer closed.
   // biome-ignore lint/correctness/useExhaustiveDependencies: once a change opened; the rest is read as it is then
   useEffect(() => {
     if (!file) return;
@@ -372,12 +434,14 @@ function useOpenChangeOf(): OpenChange {
     placed.current = null;
     before.current = focus === null ? undefined : verdictOf(focus);
     leavePlace();
-    if (!focused?.scenario) dropPage();
+    const plays = !!focused?.scenario && !byPress(focused);
+    if (!plays) dropPage();
     // The walk to the one before goes on no longer, nor is one still being prepared begun; a way of its own takes the place of a
     // walk by itself.
-    if (state.preparing || (!focused?.scenario && (state.scenarios.active || state.showing)))
-      actions.stopRun();
-  }, [focus]);
+    if (state.preparing || (!plays && (state.scenarios.active || state.showing))) actions.stopRun();
+    // What only a guest sees is behind; a change with a way is signed in for as it is played.
+    if (!plays && state.view?.login?.guest) void actions.signInAgain();
+  }, [focus, state.handSigned]);
   // The reason in focus plays by itself once the versions answer: open it, and both are already there.
   // biome-ignore lint/correctness/useExhaustiveDependencies: `show` is this render's; the trigger is the focus
   useEffect(() => {
@@ -386,27 +450,36 @@ function useOpenChangeOf(): OpenChange {
       !can ||
       !playsAs ||
       readAt !== (sha ?? null) ||
-      played.current === playsAs
+      played.current === playsAs ||
+      byPress(file?.reasons[focus])
     )
       return;
     show(focus, "quick");
-  }, [focus, can, playsAs, readAt]);
+  }, [focus, can, playsAs, readAt, state.handSigned]);
 
   // The walk is done: the reason opens with the lens. A place base has too — its item selected, the automatic lens opens on it
   // with both versions side by side; a page only the branch has — the session shows it alone, the «NEW» panel where the lens stands.
   const focused = focus !== null ? file?.reasons[focus] : undefined;
   inFocus.current = focused?.name ?? null;
+  const focusKey = focused ? keyOf(focused) : null;
+  const adds = useLensAdds(useIsWide());
+  /** Where the open change and its parts are on the pages, once its way is walked. */
+  const here = state.parts?.of === focusKey ? state.parts : null;
   /** The open one is a row of a block, not a card. */
   const inBlock = focus !== null && (piles.same.has(focus) || piles.reads.has(focus));
+  /** What each way was that the person pressed for (`pressMark`), by the name it is played under. */
+  const pressedFor = useRef(new Map<string, string>());
+  const pressMark = (of: Pick<Reason, "scenario">) => `${playsAs}|${JSON.stringify(of.scenario)}`;
   /** Of the change, or of its part with a way of its own. */
   const verdictOf = (i: number, j?: number) => {
     const r = file?.reasons[i];
     const of = j === undefined ? r : r?.parts?.[j];
     const name = of && (j === undefined ? runName(of, i) : runName(of, i, j));
     // About to be played again: what the walk before came to is over.
-    return name && !state.preparing?.names.includes(name)
-      ? state.scenarios.verdicts[name]
-      : undefined;
+    if (!name || state.preparing?.names.includes(name)) return undefined;
+    // What plays by itself is played again on a new commit or a mended scenario; what waits for a press is, till then, not shown.
+    if (byPress(r) && pressedFor.current.get(name) !== pressMark(of)) return undefined;
+    return state.scenarios.verdicts[name];
   };
   /**
    * What was shown on this commit, since the review began or was started over: `whole` — a change at the end of its way, `part` — a
@@ -433,10 +506,33 @@ function useOpenChangeOf(): OpenChange {
   // Of the change open now: the one before had walked to a page this one is not on.
   const endedHere = ended?.of === focus ? ended : null;
   const arrived = !!endedHere?.ok;
+  /** The part whose way of its own is being walked. */
+  const partWay = useRef<{ name: string; look: Place | undefined; key: string } | null>(null);
+  /** The verdict whose place the window went out round already. */
+  const lit = useRef<object | null>(null);
+  // The way is walked and the place seen: the window goes out round it at once, while the versions are still watched for one of
+  // them leaving the page — taken back then with the verdict (session.ts, `syncShow`). The person writing, or deciding in a
+  // dialog, is not taken from it. It is in the server's answers or in a log: nothing on the pages is looked at.
+  const goOutRound = (verdict: NonNullable<typeof verdictNow>, look: Place | undefined) => {
+    if (lit.current === verdict) return;
+    lit.current = verdict;
+    if (look && !offPage(verdict) && !boxShown && !modalLayerOpen()) actions.showPlace(look);
+  };
   /** The change is still to be chosen in the list, once the window is back. */
   const [toChoose, setToChoose] = useState(false);
   const reachedNew = arrived && state.lone === "branch";
   const met = state.diff.state !== "loading" && !state.held;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the trigger is the verdict told
+  useEffect(() => {
+    const { active, arrived, current, verdicts } = state.scenarios;
+    // Walked anew, or its verdict taken back: the next one is shown for itself.
+    if (active && !arrived) lit.current = null;
+    const verdict = arrived && current ? verdicts[current.name] : undefined;
+    if (!verdict?.ok || !met || !focused) return;
+    const part = partWay.current;
+    if (part?.name === current?.name) goOutRound(verdict, verdict.byCode ?? part?.look);
+    else if (verdict === verdictNow) goOutRound(verdict, lookOf(focused));
+  }, [state.scenarios, met]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: the trigger is the verdict; entries are read as they are then
   useEffect(() => {
     if (!focused || !verdictNow || state.scenarios.active) return;
@@ -450,13 +546,11 @@ function useOpenChangeOf(): OpenChange {
     if (focus !== null) setEnded({ of: focus, ok: verdictNow.ok });
     if (!verdictNow.ok) return;
     markSeen("whole", keyOf(focused));
-    // The window goes out round the place first. The person writing, or deciding in a dialog, is not taken from it.
-    const look = lookOf(focused);
-    if (look && !boxShown && !modalLayerOpen()) actions.showPlace(look);
+    goOutRound(verdictNow, lookOf(focused));
+    if (offPage(verdictNow)) return;
     setToChoose(!state.lone && !focused.parts?.length);
   }, [verdictNow, state.scenarios.active, met, focused, hash]);
   // A part on a screen of its own, shown by its row: the same, and nothing is chosen.
-  const partWay = useRef<{ name: string; look: Place | undefined; key: string } | null>(null);
   // biome-ignore lint/correctness/useExhaustiveDependencies: once the part's way is walked
   useEffect(() => {
     const way = partWay.current;
@@ -465,25 +559,28 @@ function useOpenChangeOf(): OpenChange {
     partWay.current = null;
     if (!verdict.ok) return;
     markSeen("part", way.key);
-    const look = verdict.byCode ?? way.look;
-    if (look && !boxShown && !modalLayerOpen()) actions.showPlace(look);
+    goOutRound(verdict, verdict.byCode ?? way.look);
   }, [state.scenarios, met]);
-  // …and once it is back the change is chosen: a reason with parts has its parts for a lens; one thing — the list's item where
-  // it is, the automatic lens on it.
-  const shown = state.showing !== null;
+  // …and as it comes back — the lens opens while the last of the dimness goes — the change is chosen: a reason with parts has its
+  // parts for a lens; one thing — the list's item where it is, the automatic lens on it.
+  const shown = state.showing !== null && state.showing.phase !== "out";
   // biome-ignore lint/correctness/useExhaustiveDependencies: once the window is back; the entries are read as they are then
   useEffect(() => {
-    if (!toChoose || shown) return;
+    if (!toChoose || shown || !here) return;
     setToChoose(false);
     // Chosen meanwhile by the person — theirs stays; its code is read — no lens takes its place.
     if (state.selection || codeOpen) return;
     // Of what is on screen: the same name may stand in another state of the page too, and the choice is of what was shown.
-    const item = placeOf(placeNow, state.entries.filter(onScreen));
-    if (item) actions.selectShown(item.uid);
-  }, [toChoose, shown]);
+    const uid = here.seat?.uid;
+    if (!uid) return;
+    // No item is that very place: its own lens, as the automatic one opens on an item.
+    if (partOf(uid) === null) actions.selectShown(uid);
+    else if (isAutoLens() && adds(here.seat?.boxes)) openLens(actions, uid);
+  }, [toChoose, shown, here]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: another reason in focus — its place is still to be found
   useEffect(() => {
     setEnded(null);
+    actions.dropTexts();
     partWay.current = null;
     setToChoose(false);
     writeOn(toWrite.current ? "whole" : null);
@@ -518,14 +615,11 @@ function useOpenChangeOf(): OpenChange {
   // lists it, with the numbers on the site: judged once, as it opens, the rows under the site not there yet to take of its size.
   const walking = state.scenarios.active;
   const [listed, setListed] = useState<{ of: string; is: boolean } | null>(null);
-  const focusKey = focused ? keyOf(focused) : null;
   /** The open change's number. */
   const n = (focus ?? -1) + 1;
   /** What the review refused of the open change: an accept or its taking back, by any entry, else a comment. */
   const error = useRefusal(...(focusKey ? [lineOf("change", focusKey)] : [])) ?? notSaid;
   const inCard = listed !== null && listed.of === focusKey && listed.is && !reachedNew;
-  const adds = useLensAdds(useIsWide());
-  const here = state.parts?.of === focusKey ? state.parts : null;
   // The card keeps its list while a way is walked again.
   const lastHere = useRef(here);
   if (here) lastHere.current = here;
@@ -576,12 +670,14 @@ function useOpenChangeOf(): OpenChange {
     if (prepares) setLetGo(null);
     else if (was === nameNow && !state.scenarios.active && !verdictNow) setLetGo(was);
   }, [prepares, nameNow]);
+  /** Its own way is walked now. */
+  const walksNow = state.scenarios.active && state.scenarios.current?.name === nameNow;
   const wholeShown: Shown = focused
     ? shownOf({
         way: !!focused.scenario,
         seen: seen.has(seenAs("whole", keyOf(focused))),
         verdict: verdictNow,
-        coming: nameNow !== letGo,
+        coming: byPress(focused) ? prepares || walksNow : nameNow !== letGo,
       })
     : "no";
   /** The change's screen came, and the part was on it neither by its words nor by its code: nobody has seen it. */
@@ -680,13 +776,20 @@ function useOpenChangeOf(): OpenChange {
   const onPart = here?.chosen ?? shownPart;
   /** Where each part is looked at: on this screen — by its words or by its code —, else where its own way ends. */
   const { verdicts } = state.scenarios;
-  const partPlaces = useMemo(
+  const ownPlaces = useMemo(
     () =>
       (focused?.parts ?? []).map((p, j): Place | undefined => {
         const own = p.scenario && focus !== null && verdicts[runName(p, focus, j)]?.byCode;
-        return here?.parts[j]?.byCode ?? p.look ?? (own || p.scenario?.look);
+        return own || p.scenario?.look;
       }),
-    [focused, focus, here, verdicts],
+    [focused, focus, verdicts],
+  );
+  const partPlaces = useMemo(
+    () =>
+      (focused?.parts ?? []).map(
+        (p, j): Place | undefined => here?.parts[j]?.byCode ?? p.look ?? ownPlaces[j],
+      ),
+    [focused, here, ownPlaces],
   );
   const codePlace =
     focused && arrived && !walking
@@ -697,13 +800,14 @@ function useOpenChangeOf(): OpenChange {
       return actions.placeParts(null);
     actions.placeParts({
       of: focusKey,
+      name: focused.name,
       whole: placeNow ?? null,
       listed: inCard,
       parts: (focused.parts ?? []).map((p, j) => ({
         name: p.name,
         look: p.scenario ? null : (p.look ?? null),
         accepted: accepted.has(keyOf(p)),
-        ...(p.scenario ? {} : { code: codeOf(file, focus, j) }),
+        ...(p.scenario ? { own: ownPlaces[j] } : { code: codeOf(file, focus, j) }),
       })),
     });
   }, [
@@ -712,6 +816,7 @@ function useOpenChangeOf(): OpenChange {
     focused,
     focusKey,
     placeNow,
+    ownPlaces,
     arrived,
     walking,
     inCard,
@@ -727,10 +832,12 @@ function useOpenChangeOf(): OpenChange {
     actions.tellChanges({
       list: file.reasons.map((r, i) => ({
         n: i + 1,
+        name: r.name,
         accepted: accepted.has(keyOf(r)),
         pieces: piecesNamed(r.fragments, file),
       })),
       open: focusKey ? { n, look: codePlace } : null,
+      ...(file.same ? { same: file.same } : {}),
     });
   }, [file, accepted, keyOf, focusKey, n, codePlace, actions]);
   useEffect(() => () => actions.tellChanges(null), [actions]);
@@ -758,20 +865,27 @@ function useOpenChangeOf(): OpenChange {
   }, [focusKey, picked, onPick]);
 
   // The lens of the open change: its place on screen; of one with parts — the first part's not decided that has a place.
-  const place = useMemo(() => {
-    if (!focused || !arrived) return null;
-    const drawn = state.entries.filter(hasLens);
-    const at = (look: Place | undefined) => placeOf(look, drawn)?.uid;
+  const placeSeat = useMemo(() => {
+    if (!focused || !arrived || !here) return null;
+    const at = (seat: SeatBox | null | undefined) => {
+      if (!seat) return null;
+      const own = partOf(seat.uid) !== null;
+      const lens = own
+        ? adds(seat.boxes)
+        : state.entries.some((e) => e.uid === seat.uid && hasLens(e));
+      return lens ? seat : null;
+    };
     const parts = (focused.parts ?? []).map((p, j) => ({
-      look: partPlaces[j],
+      seat: here.parts[j]?.seat,
       taken: accepted.has(keyOf(p)),
     }));
     for (const p of [...parts.filter((x) => !x.taken), ...parts.filter((x) => x.taken)]) {
-      const uid = at(p.look);
-      if (uid) return uid;
+      const seat = at(p.seat);
+      if (seat) return seat;
     }
-    return at(placeNow) ?? null;
-  }, [focused, placeNow, partPlaces, arrived, state.entries, accepted, keyOf]);
+    return at(here.seat);
+  }, [focused, here, adds, arrived, state.entries, accepted, keyOf]);
+  const place = offPage(verdictNow) ? null : (placeSeat?.uid ?? null);
   const lensOpen = state.lensSubject !== null;
   // The part whose place the lens stands on; -1 — none (or the change is one thing).
   const lensUid = state.lensSubject?.kind === "item" ? state.lensSubject.uid : null;
@@ -779,9 +893,8 @@ function useOpenChangeOf(): OpenChange {
     if (!lensUid || !focused?.parts?.length) return -1;
     const own = partOf(lensUid);
     if (own !== null) return own;
-    const drawn = state.entries.filter(hasLens);
-    return partPlaces.findIndex((look) => placeOf(look, drawn)?.uid === lensUid);
-  }, [lensUid, focused, partPlaces, state.entries]);
+    return here?.parts.findIndex((p) => p.seat?.uid === lensUid) ?? -1;
+  }, [lensUid, focused, here]);
   /** What the lens's own buttons and box are about. */
   const lensOn = lensPart >= 0 ? lensPart : "whole";
   const inLens = lensOpen && box === lensOn;
@@ -799,7 +912,9 @@ function useOpenChangeOf(): OpenChange {
     if (at >= 0 && !boxShown) setFocus(at);
   }, [refusal, boxShown]);
   // The page shows the place as large as the lens would: no button, and Z opens nothing. A lens that is open can be closed.
-  const lensAdds = !!place && adds(state.boxes[place], !!state.inState[place]);
+  const lensAdds =
+    !!place &&
+    adds(partOf(place) === null ? state.boxes[place] : placeSeat?.boxes, !!state.inState[place]);
   const chosenPart = here?.chosen ?? null;
   /** The part the buttons over the site are of: the lens's, else — with no card in the panel — the one shown on the site; -1 — none. */
   const sitePart =
@@ -823,7 +938,10 @@ function useOpenChangeOf(): OpenChange {
 
   /** The way to the change is walked, or is to be, or its place is being shown: where it ends is not known yet. */
   const onTheWay =
-    walking || shown || toChoose || (!endedHere && !!focused?.scenario && can && focus !== null);
+    walking ||
+    shown ||
+    toChoose ||
+    (!endedHere && !!focused?.scenario && !byPress(focused) && can && focus !== null);
   // Where its card stands with the panel folded, once the way to it is over: at its place on the page, as the session has found it.
   const card =
     onTheWay || state.stand === null ? null : state.stand === "here" ? "place" : "corner";
@@ -923,7 +1041,7 @@ function useOpenChangeOf(): OpenChange {
       about,
       error,
       main: siteMain,
-      way: wayWords(focused, wasShown),
+      way: wayOf(focused),
     });
     setSiteHands({
       main: () => press(siteMain, focus, j),
@@ -1062,6 +1180,12 @@ function useOpenChangeOf(): OpenChange {
     if (settled(i, left, said)) openNext(i, left, said);
     return true;
   };
+  /** What the button that shows the change is called: of one that runs a command, whether the press is a yes to it. */
+  const wayOf = (r: Reason): string | null => {
+    const its = commandsIn(r);
+    if (its?.asked.length) return COMMAND_WORDS.run;
+    return its && !wasShown ? COMMAND_WORDS.show : wayWords(r, wasShown);
+  };
   /** «Show the way»: the whole change's, whatever part was shown last. */
   const showWay = (i: number) => {
     setShownPart(null);
@@ -1131,7 +1255,9 @@ function useOpenChangeOf(): OpenChange {
       openNext(focus, accepted, commented);
     else if (key === "accept") {
       const now = sitePart >= 0 ? partMain(sitePart) : main;
-      if (now.is !== "put-back") press(now, focus, sitePart >= 0 ? sitePart : undefined);
+      // Nor does the key that takes one change after another run a command, allowed or not: its button does, or R.
+      const runs = now.is === "show" && byPress(focused ?? undefined);
+      if (now.is !== "put-back" && !runs) press(now, focus, sitePart >= 0 ? sitePart : undefined);
     } else if (key === "remark") writeOn(siteOn);
     else if (key === "code") toggleCode();
     else if (focused?.scenario && !state.recording) show(focus, "slow");
@@ -1190,7 +1316,8 @@ function useOpenChangeOf(): OpenChange {
       id: key,
       reason: r,
       verdict: verdictOf(i),
-      way: wayWords(r, wasShown),
+      way: wayOf(r),
+      commands: commandsIn(r),
       playing: playingName === runName(r, i) ? stepNow : null,
       isNew: reachedNew,
       accepted: accepted.has(key),

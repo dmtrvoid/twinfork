@@ -259,6 +259,11 @@ export interface AdapterContext {
   /** Do the two commits of the repository at `cwd` differ in the project's code (`codeMoved`, src/git)? */
   codeMoved(cwd: string, from: string, to: string): Promise<boolean>;
   /**
+   * The parts of changes told in the folder's `.twinfork/reasons.json` that no way leads to (`AgentReasons.unled`); none — the branch
+   * has no review, is not told as reasons, or every part has its way. Reads only.
+   */
+  partsWithoutWay(cwd: string): Promise<string[]>;
+  /**
    * The block for the agent's instructions (src/adapters/agents-block.ts) when the repository of
    * `cwd` is reviewed in Twinfork (has `.twinfork/config.yml`); null otherwise. Reads only.
    */

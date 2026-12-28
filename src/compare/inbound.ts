@@ -5,6 +5,7 @@
 // portal's own document. A new message of the agent gets its line in FRAME_MESSAGES first — ask
 // what happens when the branch's code sends it.
 
+import type { Point } from "./anchor.js";
 import type {
   AgentMessage,
   DecisionKey,
@@ -60,15 +61,17 @@ export type FrameIntent =
       look: PictureLook;
     }
   /**
-   * The change drawn at this node is asked for (src/agent/pick.ts). As a key: only from the frame with the focus — a click in
-   * a frame gives it — and all it does is select; nothing is decided.
+   * A click on a change, or past them all (src/agent/pick.ts). As a key: only from the frame with the focus — a click in
+   * a frame gives it — and all it does is choose what is framed; nothing is decided.
    */
-  | { kind: "pick"; seq: number; i: number }
+  | { kind: "pick"; seq: number; i: number | null; n?: number; at: Point; control?: true }
   /**
    * Where the place of the open change stands in the window: the portal's card is drawn at it. The branch's code can say it too,
    * and all it can do is move the card about inside its own window — a card that moved takes no press for a while (fresh-press.ts).
    */
   | { kind: "stands"; seq: number; i: number; rect: Rect }
+  /** The person signed in to this version in a window of its own. */
+  | { kind: "hand-signed" }
   /** What the frame saw and did: the session's to compare (src/compare/session.ts, onAgent). */
   | { kind: "session"; msg: AgentMessage };
 
@@ -84,6 +87,7 @@ type Route =
   | "view"
   | "snap"
   | "stands"
+  | "hand-signed"
   | "session";
 
 /** Every message a frame sends, and where it goes. `down` is the proxy's error page's own line. */
@@ -109,12 +113,16 @@ export const FRAME_MESSAGES: Record<AgentMessage["type"] | DownMessage["type"], 
   scroll: "session",
   hotkey: "hotkey",
   pick: "pick",
+  // The branch's code can say it: a frame of a change stands out in the other version, nothing more.
+  aim: "session",
   stands: "stands",
   // The view's zoom (src/agent/view-keys.ts): the branch's code can zoom the portal's view, nothing more.
   view: "view",
   login: "session",
   // The branch's code can say it: a run it holds back ends by itself, with the words that the sign-in did not finish.
   "signs-in": "session",
+  // The branch's code can say it: the banner then stops waiting for the person, and the pages load anew.
+  "hand-signed": "hand-signed",
   // The branch's code can say it: a run waits for the next document, STEP_REST_MAX_MS at most.
   leaving: "session",
   tint: "session",
@@ -160,6 +168,8 @@ const KEYS = {
   "fold-toolbar": "navigate",
   focus: "navigate",
   lens: "navigate",
+  close: "session",
+  overview: "session",
   accept: "point",
   remark: "point",
 } as const satisfies Record<HotKey, "session" | "navigate" | "point">;
@@ -280,6 +290,8 @@ export function frameIntent(
         ...(data.cut === true ? { cut: true as const } : {}),
       };
     }
+    case "hand-signed":
+      return { kind: route };
     case "down":
       return { kind: "down", status: Number(data.status), error: String(data.error) };
     case "hotkey": {
@@ -291,10 +303,19 @@ export function frameIntent(
       return { kind: "session", msg: { type: "hotkey", key } };
     }
     case "pick": {
-      const { seq, i } = data;
+      const { seq, i, n } = data;
+      const { x, y } = (data.at ?? {}) as Record<string, unknown>;
       if (!focus.holdsFocus || focus.layerOpen) return null;
-      if (!Number.isInteger(seq) || !Number.isInteger(i)) return null;
-      return { kind: "pick", seq: seq as number, i: i as number };
+      if (!Number.isInteger(seq) || !(i === null || Number.isInteger(i))) return null;
+      if (!finite(x) || !finite(y)) return null;
+      return {
+        kind: "pick",
+        seq: seq as number,
+        i: i as number | null,
+        ...(Number.isInteger(n) ? { n: n as number } : {}),
+        at: { x, y },
+        ...(data.control === true ? { control: true as const } : {}),
+      };
     }
     case "stands": {
       const { seq, i } = data;

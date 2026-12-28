@@ -70,6 +70,8 @@ export interface ElementCode {
    * one that has it — its page has not said yet. Absent — saved before it was asked.
    */
   by?: Partial<Record<Side, DrawnBy | null>>;
+  /** The element's own code is not the branch's: the component stands inside the block one version alone has (`codeInside`). */
+  inside?: true;
 }
 
 /** The way from a component down to an element it draws: what of its markup leads there, as the page tells it. */
@@ -112,7 +114,49 @@ export interface PageRead {
   nodes: ReadonlyArray<{ parent: number }>;
 }
 
-/** The code of an item's element (`codeOfNode`), of the branch first, with the way down to it in each version that has it. */
+/**
+ * The changed component inside the block at `node`: of those that stand in no other changed one, what draws the most of it — the
+ * first on the page of equal ones —, and the node it begins at; null — none.
+ */
+function codeInside(
+  { front, nodes }: PageRead,
+  node: number,
+  changed: (served: string) => boolean,
+): { code: ElementCode; at: number } | null {
+  const found = new Map<number, { code: ElementCode; at: number; drawn: number }>();
+  /** Of a node inside: the found component it is in. In preorder a parent is met first, and past the block a node's is before it. */
+  const inOf = new Map<number, number | undefined>([[node, undefined]]);
+  const own = new Map<number, ElementCode | null>();
+  for (let n = node + 1; n < nodes.length; n++) {
+    const parent = nodes[n]?.parent ?? -1;
+    if (parent < node) break;
+    let at = inOf.get(parent);
+    const owner = front.owner[n] ?? -1;
+    if (at === undefined && owner >= 0) {
+      let code = own.get(owner);
+      if (code === undefined) {
+        code = codeOfNode(front, n, changed);
+        if (code && !changed(code.file)) code = null;
+        own.set(owner, code);
+      }
+      if (code) {
+        at = n;
+        found.set(n, { code, at: n, drawn: 0 });
+      }
+    }
+    inOf.set(n, at);
+    const of = at === undefined ? undefined : found.get(at);
+    if (of) of.drawn++;
+  }
+  let most: { code: ElementCode; at: number; drawn: number } | null = null;
+  for (const f of found.values()) if (!most || f.drawn > most.drawn) most = f;
+  return most;
+}
+
+/**
+ * The code of an item's element (`codeOfNode`), of the branch first, with the way down to it in each version that has it. A block
+ * one version alone has may be put on the page by a file the branch left alone, and drawn inside by one it wrote: that one is its code.
+ */
 export function codeOfElement(
   item: Pick<DiffItem, Side>,
   pages: Record<Side, PageRead | null>,
@@ -120,7 +164,16 @@ export function codeOfElement(
 ): ElementCode | null {
   const side: Side = item.branch !== undefined ? "branch" : "base";
   const [node, page] = [item[side], pages[side]];
-  const code = node === undefined || !page ? null : codeOfNode(page.front, node, changed);
+  if (node === undefined || !page) return null;
+  const code = codeOfNode(page.front, node, changed);
+  const other: Side = side === "branch" ? "base" : "branch";
+  if (item[other] === undefined && !(code && changed(code.file))) {
+    const inner = codeInside(page, node, changed);
+    if (inner) {
+      const way = drawnBy(page.front, page.nodes, inner.at, inner.code);
+      return { ...inner.code, by: { [side]: way }, inside: true };
+    }
+  }
   if (!code) return null;
   const by: NonNullable<ElementCode["by"]> = {};
   for (const at of SIDES) {

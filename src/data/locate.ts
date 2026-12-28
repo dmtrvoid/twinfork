@@ -13,6 +13,7 @@
 import type { MapFile } from "../branchmap/types.js";
 import { NO_CODE } from "../text/data-words.js";
 import { ownerOf, ownPath, servedFile, servedPath, tailOf, under } from "../text/folders.js";
+import { escapeRe } from "../text/regex.js";
 import type { CodeRef, CompFact, SourceRef } from "./types.js";
 
 export const NO_SOURCE = NO_CODE.prod;
@@ -41,6 +42,16 @@ export const isPackageFile = (served: string): boolean =>
 /** A declaration's name: `const OPEN …`, `export function rate(…`, `class Grid`. */
 const DECLARES =
   /^\s*(?:export\s+)?(?:declare\s+)?(?:const|let|var|function\*?|class|enum|type|interface)\s+([A-Za-z_$][\w$]*)/;
+
+/** The request goes to that route, under whatever the app is mounted at (`/app/api/x` — to `/api/x`). */
+function goesTo(path: string, route: string): boolean {
+  const steps = route.split("/").filter(Boolean);
+  const own = steps.map((s) => {
+    if (s.endsWith("*")) return "(?:/.*)?";
+    return s.startsWith(":") ? "/[^/]+" : `/${escapeRe(s)}`;
+  });
+  return new RegExp(`${own.join("") || "^"}/?$`).test(path.replace(/[?#].*$/, ""));
+}
 
 const hunkAt = (f: MapFile, line: number) =>
   f.hunks.find((h) => h.lines > 0 && line >= h.start && line < h.start + h.lines);
@@ -223,9 +234,17 @@ export class Locator {
     );
   }
 
-  /** Backend: the changed server line that names the field, else the first changed server line. */
-  backendCode(field: string): CodeRef | null {
-    const server = this.files.filter((f) => f.layer === "backend" && f.status !== "deleted");
+  /**
+   * Backend: the changed server line that names the field, else the first changed server line. Never of a file that answers
+   * other addresses alone (`MapFile.answers`): a login's token is not made by the route of the metrics.
+   */
+  backendCode(field: string, path: string): CodeRef | null {
+    const server = this.files.filter(
+      (f) =>
+        f.layer === "backend" &&
+        f.status !== "deleted" &&
+        (!f.answers || f.answers.some((own) => goesTo(path, own))),
+    );
     const word = new RegExp(`(?<![\\w$])${lastKey(field).replace(/[$]/g, "\\$")}(?![\\w$])`);
     for (const f of server) {
       const line = f.addedLines?.find((l) => word.test(l.text));

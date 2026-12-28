@@ -37,6 +37,8 @@ async function pagesOf(hash: string, wanted: () => boolean): Promise<WayCheck | 
   }
   if (seen.state !== "ready") return null;
   const { apps, login } = seen.view;
+  // Open for a guest, on data without the user, the versions are not as the ways are walked; signed in again, they start anew.
+  if (login?.guest) return null;
   const ports = await keeper.places.ports(hash);
   const app = ports.apps.find((a) => a.service === apps[0]?.service);
   if (!app) return null;

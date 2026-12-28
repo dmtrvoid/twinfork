@@ -3,8 +3,8 @@
 import { fragmentsAround } from "../text/fragment.js";
 import { isGeneratedSegment } from "../text/ids.js";
 import { clip } from "../text/labels.js";
-import { coloursLine, coloursSide, fontLine } from "../text/look-words.js";
-import { LOOK_COLOURS, LOOK_FONT } from "../text/rules.js";
+import { coloursLine, coloursSide, fontLine, layoutWords } from "../text/look-words.js";
+import { LOOK_COLOURS, LOOK_FONT, LOOK_LAYOUT } from "../text/rules.js";
 import type { GeometryKind, SnapNode } from "./protocol.js";
 import type { DiffItem, FieldChange } from "./types.js";
 
@@ -234,6 +234,7 @@ export function fieldWords(c: FieldChange): FieldWords {
           after: `font ${c.after}`,
           line: fontLine(c.before, c.after),
         };
+      if (name === LOOK_LAYOUT) return layoutWords(c.before, c.after);
       const side = sides(30);
       return {
         before: `${name}: ${side.before}`,

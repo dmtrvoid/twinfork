@@ -5,34 +5,41 @@
 // The session asks one thing — what runs and how it goes — and acts on what it is told.
 
 import type { ScenarioSource } from "../scenarios/format.js";
-import type { ResultLine } from "../scenarios/replay-types.js";
+import { offPage, type ResultLine } from "../scenarios/replay-types.js";
 import { readableAddress } from "../text/address.js";
 import { ELEMENT_HIDDEN, NO_OPTION, ONE_VERSION } from "../text/one-version-words.js";
 import {
   APART_WAIT_MS,
   ASKED_AGAIN_MS,
   LANDING_MS,
+  PAGE_LOAD_MAX_MS,
   QUEUE_SETTLE_MS,
   STEP_TIMEOUT_MS,
 } from "../text/rules.js";
+import { SERVICE_LOG_WORDS } from "../text/service-log-words.js";
 import { SIDES, type Side } from "../types.js";
 import type { Anchor } from "./anchor.js";
 import type { CodeOf } from "./change-numbers.js";
 import { type Command, performIn } from "./engine.js";
+import type { ScreenSaid } from "./lone.js";
 import type { ByCode, Place } from "./look-entry.js";
 import { OnePage } from "./one-page.js";
 import type { AgentMessage, Sight } from "./protocol.js";
 import { type RunGoal, Runner, type RunnerHost, type RunOutcome } from "./runner.js";
+import { type LogMarks, LogWatch, type PairLogs, type ShownLogs } from "./service-log.js";
 import {
   type AskedAgain,
   describeStep,
   gotoStep,
   LIFT_ANSWERS,
+  LIFT_DATE,
   type Route,
   type RouteStatus,
   type Step,
+  stepSubject,
   type TrailStep,
 } from "./steps.js";
+import type { TextDiff } from "./text-answer.js";
 
 /** What a scenario queue plays: a scenario file's start and steps, under its name. */
 export interface PlayItem {
@@ -56,10 +63,16 @@ export interface PlayItem {
    * show; step by step — the slow one: each step is pointed at before it is taken (showing.ts), by the session's clock.
    */
   show?: true;
+  /** Whose screen the steps end on, as the agent says (lone.ts). */
+  screen?: ScreenSaid;
+  /** Played logged out, on the data without the review's user (`ReasonScenario.signedOut`). */
+  signedOut?: true;
   /** Elements named to be looked at where the steps end: whether each is there goes into the verdict (`ResultLine.looks`). */
   looks?: { name: string; look: Anchor; code?: CodeOf }[];
   /** The place of the change the way is to. The steps done and the place not on screen — it was not reached. */
   place?: Anchor;
+  /** Words of the line of a service's log the change is seen in (`ReasonScenario.log`): nothing on the page is looked for. */
+  log?: string;
   /** The change's own lines: its place is what they made on the page, when `place` names nothing there. */
   code?: CodeOf;
   /**
@@ -105,6 +118,12 @@ export interface QueueView {
   length: number;
   verdicts: Record<string, ResultLine>;
   summary: RunSummary | null;
+  /** The way of a change is walked and its verdict told; it is still watched for a version leaving the page (`placing.held`). */
+  arrived: boolean;
+  /** The text answers the last way ended at, where the versions differ: they stand over the pages; null — none do. */
+  texts: readonly TextDiff[] | null;
+  /** What the services wrote otherwise at the last way's end: it stands under the pages; null — the way was not for it. */
+  logs: ShownLogs | null;
 }
 
 /**
@@ -114,9 +133,10 @@ export interface QueueView {
 export const playsSteps = (q: Pick<QueueView, "active" | "current">): boolean =>
   q.active && !!q.current?.steps.length;
 
-/** A change's way is shown slowly: each step pointed at before it is taken. */
-export const showsSlowly = (q: Pick<QueueView, "active" | "current" | "mode">): boolean =>
-  q.active && !!q.current?.show && q.mode === "step";
+/** A change's way is shown slowly: each step pointed at before it is taken. Arrived, no step is left to show. */
+export const showsSlowly = (
+  q: Pick<QueueView, "active" | "current" | "mode" | "arrived">,
+): boolean => q.active && !q.arrived && !!q.current?.show && q.mode === "step";
 
 /** The steps a route runs: the jump and what memory needs, or the whole chain. */
 function plan(route: Route): { steps: TrailStep[]; via: "jump" | "steps" } {
@@ -136,8 +156,11 @@ export const IDLE_QUEUE: QueueView = {
   mode: "all",
   index: 0,
   length: 0,
+  arrived: false,
   verdicts: {},
   summary: null,
+  texts: null,
+  logs: null,
 };
 
 export interface ReplayHost extends RunnerHost {
@@ -164,13 +187,21 @@ export interface ReplayHost extends RunnerHost {
   differs(): boolean | null;
   /** The version whose page the other one has not at all; null — both have it, or it is not known. */
   lone(): Side | null;
+  /** The way led the branch alone to another page, and base is left where it stayed: that is the change (own-move.ts). */
+  leftBehind(): boolean;
   /** Whether the element is drawn on screen now, in either version. */
   drawn(look: Place): boolean;
   /**
-   * What this code made on the page on screen, the first down it; null — nothing; undefined — whose a difference is, is being told.
-   * `late` — it is waited for no more: of what is told.
+   * Whether the versions differ at the place (differs-there.ts); of no place — whether what is on screen is one version's whole,
+   * or another page altogether. Null — it cannot be told yet: a version still draws its page, or (not `late`) whose a difference
+   * is, is being told. `code` — the change's own.
    */
-  madeBy(code: CodeOf, late: boolean): ByCode | null | undefined;
+  differsAt(look: Place | null, code: CodeOf | undefined, late: boolean): boolean | null;
+  /**
+   * What this code made on the page on screen, the first down it; null — nothing; undefined — whose a difference is, is being told.
+   * `late` — it is waited for no more: of what is told. `look` — the words its telling names it by.
+   */
+  madeBy(code: CodeOf, late: boolean, look: Anchor | null): ByCode | null | undefined;
   /**
    * The element is brought into view in each version, and looked at there: `sight` tells what came of it. `anew` — a new look;
    * else the one going on is only aimed again, if what is on screen now says to look elsewhere.
@@ -178,6 +209,8 @@ export interface ReplayHost extends RunnerHost {
   bring(look: Place, anew: boolean): Command[];
   /** Whether the person sees the element last brought; null — not told yet. It is always told in the end. */
   sight(): Sight | null;
+  /** The services' logs are read by the keeper, from `since` (null — only where they end): `Replay.logsTold` with this `n`. */
+  readLogs(n: number, since: LogMarks | null): void;
   /** An agent's scenario passed and its end was looked at: `same` — nothing differs there. */
   ended(item: PlayItem, same: boolean): void;
   now(): number;
@@ -206,13 +239,21 @@ interface Queue {
     /** All were looked at: until then they are to be looked at anew, should base leave the page. */
     held?: number;
   } | null;
-  /** The way of a change is walked: its place is looked for until `until`, and then the verdict is told (`PlayItem.place`). */
+  /** The way of a change is walked: its place is looked for until `until`, and then the verdict is told (`PlayItem.show`). */
   placing: {
     until: number;
     line: ResultLine;
     /** Its place was seen, and the verdict told: until then it is taken back, should base leave the page. */
     held?: number;
+    /** It was told by where base stayed: should base come after the branch yet, it is taken back as well. */
+    moved?: boolean;
+    /** What is said if nothing differs there. */
+    same: string;
   } | null;
+  /** `QueueView.arrived`: of the item playing now, until the next one begins or the queue ends. */
+  arrived: boolean;
+  /** The way is walked, and the change is looked for in the services' log (`PlayItem.log`). */
+  logging: { until: number; line: ResultLine } | null;
   /** The steps are done with base on another page (`OnePage`): waited for until then; `whole` — it has no such page at all. */
   strayed: number | "whole" | null;
 }
@@ -259,14 +300,25 @@ const NO_PLACE = "every step done, but the place it names was not found on the p
 const UNSEEN_PLACE =
   "every step done, but the place it names is not seen: the page covers it or keeps it closed";
 
+/** The date was set, the place is there, and the versions are alike: the clock that counts there is most likely not the page's. */
+const DATE_NOT_FELT =
+  "every step done, but nothing differs there on that date: it is set for the page alone, not for the server or the database";
+
+/** The command ran in both, the place is there, and the versions are alike. */
+const COMMAND_NOT_FELT = "every step done, but the versions are alike there after the command";
+
 /** Where each version stands, when it is not one page. */
 const PARTED = (at: Record<Side, string>): string =>
   `the versions are on different pages: base is on ${readableAddress(at.base)}, the branch on ${readableAddress(at.branch)}`;
 
-/** The steps done, what the look at the change's place says of it. */
-function seenAs(line: ResultLine, sight: Sight, byCode: ByCode | undefined): ResultLine {
-  if (sight === "seen") return byCode ? { ...line, byCode } : line;
-  return { ...line, ok: false, detail: sight === "hidden" ? UNSEEN_PLACE : NO_PLACE };
+/** What came of the look at a place: `same` — it is seen, and nothing says the versions differ there. */
+type Found = Sight | "same";
+
+/** The steps done, what the look at the change's place says of it; `same` — the words for «nothing differs». */
+function seenAs(line: ResultLine, found: Found, byCode: ByCode | undefined, same: string) {
+  if (found === "seen") return byCode ? { ...line, byCode } : line;
+  const detail = { hidden: UNSEEN_PLACE, absent: NO_PLACE, same }[found];
+  return { ...line, ok: false, detail };
 }
 
 /** Every step was done, and what it was all for is not there. */
@@ -284,6 +336,10 @@ const OF_NO_ELEMENT = new Set([
   "schema",
   "test",
 ]);
+
+/** The step a change's line is written to the log at: a pause after it only waits for the line. None — the page's opening. */
+const lastStepOf = (item: PlayItem): Step | undefined =>
+  item.steps.filter((s) => s.type !== "wait").at(-1);
 
 export class Replay {
   private runner: Runner;
@@ -306,22 +362,30 @@ export class Replay {
   private queues = 0;
   private verdicts: Record<string, ResultLine> = {};
   private summary: RunSummary | null = null;
+  private texts: readonly TextDiff[] | null = null;
+  private logs: ShownLogs | null = null;
+  /** The log of the way being walked (`PlayItem.log`), from its last step on. */
+  private watch: LogWatch | null = null;
+  /** Counts what the keeper was asked of the logs: a late reply is of another way. */
+  private reads = 0;
   /** The scenario playing now or played last. */
   private last: Played | null = null;
   /** The queue's view as last built: the same object until the queue changes. */
   private shown: QueueView | null = IDLE_QUEUE;
   /**
-   * The scenario playing has an answer step — its rules are lifted in both versions
-   * once it is over, however it ends: outside a scenario the answers are real.
+   * What lifts the answers and the date the scenario playing sets, in both versions, once it is over, however it ends:
+   * outside a scenario the answers and the clock are real.
    */
-  private answering = false;
+  private lifting: Step[] = [];
   /** The element brought into view to be looked at; null — none is. */
   private seeing: Place | null = null;
   /** The words of a place name nothing where the steps ended: what its code made is looked for until `until`; null — they may yet. */
-  private coding: { until: number; place: ByCode | null } | null = null;
+  private coding: { until: number; place: ByCode | null; same: boolean } | null = null;
+  /** The place named is seen: whether the versions differ there is being told, `until` — the longest a page is waited for. */
+  private judging: { until: number; told: number } | null = null;
 
   constructor(private host: ReplayHost) {
-    this.runner = new Runner(host);
+    this.runner = new Runner(host, (at) => this.marksLog(at));
   }
 
   /** What runs or ran last; null — nothing, or the person dismissed it. */
@@ -340,8 +404,11 @@ export class Replay {
       mode: q?.mode ?? "all",
       index: q?.index ?? 0,
       length: q?.items.length ?? 0,
+      arrived: !!q?.arrived,
       verdicts: this.verdicts,
       summary: this.summary,
+      texts: this.texts,
+      logs: this.logs,
     };
     return this.shown;
   }
@@ -366,6 +433,11 @@ export class Replay {
       this.runner.goal?.kind === "scenario" &&
       q?.items[q.index]?.steps.length === 0
     );
+  }
+
+  /** `Runner.awaits`: false — whoever does the step for a version may leave it, the walk went on or was stopped. */
+  awaits(act: number): boolean {
+    return this.runner.awaits(act);
   }
 
   /** A step is out and not every version has done it yet: the versions may stand at different steps. */
@@ -398,8 +470,16 @@ export class Replay {
     return [...lifted, ...cmds, ...this.update()];
   }
 
-  /** Play scenarios one after another; a single one may go step by step. `auto` — the screen started them (`QueueView.auto`). */
-  playScenarios(items: PlayItem[], mode: "all" | "step", auto = false): Command[] {
+  /** The page opened for the run is on its way (`Runner.awaitsOpened`). */
+  get awaitsOpened(): boolean {
+    return this.runner.awaitsOpened;
+  }
+
+  /**
+   * Play scenarios one after another; a single one may go step by step. `auto` — the screen started them (`QueueView.auto`).
+   * `opened` — both versions were just loaded anew on the page the first one starts from: it is not loaded again.
+   */
+  playScenarios(items: PlayItem[], mode: "all" | "step", auto = false, opened = false): Command[] {
     const lifted = this.stop();
     if (!items.length) return lifted;
     const names = new Set(items.flatMap((i) => (i.trial ? [] : [i.name])));
@@ -422,20 +502,28 @@ export class Replay {
       settleUntil: null,
       looking: null,
       placing: null,
+      arrived: false,
+      logging: null,
       strayed: null,
     };
-    return [...lifted, ...this.playCurrent(), ...this.update()];
+    return [...lifted, ...this.playCurrent(opened), ...this.update()];
   }
 
-  private playCurrent(): Command[] {
+  private playCurrent(opened = false): Command[] {
     const q = this.queue;
     const item = q?.items[q.index];
     if (!q || !item) return [];
     q.t0 = this.host.now();
     q.strayed = null;
+    q.arrived = false;
+    this.watch = null;
     this.last = { item, login: false };
     this.shown = null;
-    this.answering = item.steps.some((s) => s.type === "answer");
+    const sets = (type: Step["type"]) => item.steps.some((s) => s.type === type);
+    this.lifting = [
+      ...(sets("answer") ? [LIFT_ANSWERS] : []),
+      ...(sets("date") ? [LIFT_DATE] : []),
+    ];
     const trail = [gotoStep(item.start), ...item.steps.map((step) => ({ step, urlAfter: "" }))];
     const goal: RunGoal = {
       kind: "scenario",
@@ -444,7 +532,43 @@ export class Replay {
       of: q.items.length,
       ...(item.beyond ? { beyond: true as const } : {}),
     };
-    return this.runner.start(goal, trail, "steps", q.mode, this.host.now());
+    // Its line is written as the page opens: opened before the log was marked, it opens again.
+    const byOpening = item.log !== undefined && !lastStepOf(item);
+    return this.runner.start(goal, trail, "steps", q.mode, this.host.now(), opened && !byOpening);
+  }
+
+  /**
+   * The step the change's line is written at: where the logs end is told before it goes out. Pauses after it only wait for the line.
+   */
+  private marksLog(at: number): boolean {
+    const q = this.queue;
+    const item = q?.items[q.index];
+    if (item?.log === undefined || this.runner.goal?.kind !== "scenario") return false;
+    const step = lastStepOf(item);
+    if (at !== (step ? item.steps.lastIndexOf(step) + 1 : 0)) return false;
+    if (!this.watch) {
+      const after = step ? stepSubject(step) : SERVICE_LOG_WORDS.opening(item.start);
+      this.watch = new LogWatch(item.log, after, (since) => {
+        this.host.readLogs(++this.reads, since);
+        return this.reads;
+      });
+      this.watch.mark(this.host.now());
+    }
+    return this.watch.marking(this.host.now());
+  }
+
+  /** The keeper's word on the logs asked for as `n`; null — it could not tell. */
+  logsTold(n: number, logs: PairLogs | null): Command[] {
+    this.watch?.told(n, logs, this.host.now());
+    return this.poll();
+  }
+
+  /** The person goes on to something on the pages: the answers over them, and the log under them, are put away. */
+  dropTexts() {
+    if (!this.texts && !this.logs) return;
+    this.texts = null;
+    this.logs = null;
+    this.shown = null;
   }
 
   /** Step mode: the next step; `rest` — the remaining ones without pausing. */
@@ -487,11 +611,14 @@ export class Replay {
     this.landing = null;
     this.seeing = null;
     this.coding = null;
+    this.judging = null;
+    this.watch = null;
+    this.dropTexts();
     const q = this.queue;
     const item = q?.items[q.index];
     // Its place still being looked for is on the way too: nobody has seen it.
     // Seen and told already, it stands.
-    const looked = !!q?.placing && q.placing.held === undefined;
+    const looked = !!q?.logging || (!!q?.placing && q.placing.held === undefined);
     if (q && item && (goal?.kind === "scenario" || looked)) {
       this.verdict(item, {
         name: item.name,
@@ -507,12 +634,12 @@ export class Replay {
     return this.lift();
   }
 
-  /** The scenario had an answer step: every rule lifted in both versions (sent before what follows). */
+  /** What the scenario set is lifted in both versions (sent before what follows). */
   private lift(): Command[] {
-    if (!this.answering) return [];
-    this.answering = false;
-    return SIDES.map((side) =>
-      performIn(side, this.host.nextAct(), LIFT_ANSWERS, null, STEP_TIMEOUT_MS),
+    const steps = this.lifting;
+    this.lifting = [];
+    return steps.flatMap((step) =>
+      SIDES.map((side) => performIn(side, this.host.nextAct(), step, null, STEP_TIMEOUT_MS)),
     );
   }
 
@@ -540,7 +667,12 @@ export class Replay {
     this.where();
     const o = this.runner.take();
     // An agent's scenario's end is looked at before the view: the queue may go on to the next one.
-    const out: Command[] = [...(o ? this.outcome(o) : []), ...this.look(), ...this.placed()];
+    const out: Command[] = [
+      ...(o ? this.outcome(o) : []),
+      ...this.logged(),
+      ...this.look(),
+      ...this.placed(),
+    ];
     // After the outcome: a queue may already be playing its next scenario. The view changes
     // only when something did — every agent message passes here during a run.
     const goal = this.runner.goal;
@@ -598,6 +730,7 @@ export class Replay {
     }
     this.seeing = null;
     this.coding = null;
+    this.judging = null;
     q.strayed ??= now + APART_WAIT_MS + LANDING_MS;
     if (now < q.strayed && !this.page.forGood) return "wait";
     if (!this.host.lone()) return this.page.strayed;
@@ -618,14 +751,34 @@ export class Replay {
     const q = this.queue;
     const item = q?.items[q.index];
     if (!q || !item) return [];
+    if (item.log !== undefined && (o.kind !== "stopped" || reachedAt(o.status))) {
+      this.view = { goal: o.goal, status: { state: "done", via: "steps" } };
+      const now = this.host.now();
+      const reached = o.kind === "stopped" ? reachedAt(o.status) : beyondAt(o);
+      const line = { name: item.name, ok: true, steps: item.steps.length, ms: now - q.t0 };
+      q.logging = { until: now + LANDING_MS, line: reached ? { ...line, reached } : line };
+      return this.lift();
+    }
+    const answers = (o.kind === "steps-done" && o.texts) || null;
+    if (item.show) this.texts = answers;
+    this.shown = null;
+    const texts = answers && { texts: answers.map(({ path, lines }) => ({ path, lines })) };
     const ms = this.host.now() - q.t0;
     const reached = o.kind === "stopped" ? reachedAt(o.status) : beyondAt(o);
-    if (item.place && (o.kind !== "stopped" || reached)) {
+    if (item.show && texts) {
+      // What the way was for is in the answers: they are shown, and no place on the page under them is looked for.
+      this.view = { goal: o.goal, status: { state: "done", via: "steps" } };
+      this.verdict(item, { name: item.name, ok: true, steps: item.steps.length, ms, ...texts });
+      return [...this.lift(), ...this.advance(q)];
+    }
+    if (item.show && (o.kind !== "stopped" || reached)) {
       this.view = { goal: o.goal, status: { state: "done", via: "steps" } };
       const line = { name: item.name, ok: true, steps: item.steps.length, ms };
+      const did = (type: Step["type"]) => !reached && item.steps.some((s) => s.type === type);
       q.placing = {
         until: this.host.now() + LANDING_MS,
         line: reached ? { ...line, reached } : line,
+        same: did("command") ? COMMAND_NOT_FELT : did("date") ? DATE_NOT_FELT : NOT_THERE,
       };
       return this.lift();
     }
@@ -645,7 +798,7 @@ export class Replay {
       });
     } else {
       this.view = { goal: o.goal, status: { state: "done", via: o.via } };
-      this.verdict(item, { name: item.name, ok: true, steps: item.steps.length, ms });
+      this.verdict(item, { name: item.name, ok: true, steps: item.steps.length, ms, ...texts });
     }
     const lifted = this.lift();
     if ((o.kind !== "stopped" || reached) && item.source === "agent") {
@@ -654,6 +807,30 @@ export class Replay {
       return lifted;
     }
     return [...lifted, ...this.advance(q)];
+  }
+
+  /** The way of a change seen in the services' log is walked: it is shown when its line tells the versions apart. */
+  private logged(): Command[] {
+    const q = this.queue;
+    const item = q?.items[q.index];
+    const p = q?.logging;
+    if (!q || !p || item?.log === undefined) return [];
+    const now = this.host.now();
+    const found = this.watch ? this.watch.look(now, p.until) : { not: "unread" as const };
+    if (!found) return [];
+    q.logging = null;
+    if ("not" in found) {
+      const detail = SERVICE_LOG_WORDS.not(found.not, item.log);
+      this.verdict(item, { ...p.line, ok: false, detail });
+      return this.advance(q);
+    }
+    const { diffs } = found;
+    if (item.show && this.watch) this.logs = { after: this.watch.after, of: diffs };
+    const logs = diffs.map(({ path, lines }) => ({ service: path, lines }));
+    this.verdict(item, { ...p.line, logs });
+    if (item.show || !item.looks) return this.advance(q);
+    q.looking = { from: now + QUEUE_SETTLE_MS, until: now + LANDING_MS, looked: [] };
+    return [];
   }
 
   /** The next scenario of the queue, or — all played — the settle time before it is counted. */
@@ -691,16 +868,16 @@ export class Replay {
       }));
     // One after another: the page is scrolled to each.
     for (let x = item.looks?.[l.looked.length]; x; x = item.looks?.[l.looked.length]) {
-      const { cmds, sight, byCode } = this.find(x.look, x.code, l.until);
-      if (!sight) return cmds;
+      const { cmds, found, byCode } = this.find(x.look, x.code, l);
+      if (!found) return cmds;
       l.looked.push({
         name: x.name,
-        found: sight === "seen" && !byCode,
-        ...(sight === "hidden" ? { hidden: true as const } : {}),
-        ...(byCode && sight !== "absent" ? { byCode } : {}),
+        found: found === "seen" && !byCode,
+        ...(found === "hidden" ? { hidden: true as const } : {}),
+        ...(byCode && found !== "absent" ? { byCode } : {}),
       });
     }
-    const differs = this.host.held() ? null : this.host.differs();
+    const differs = this.host.held() ? null : offPage(q.results.at(-1)) || this.host.differs();
     if (differs === null && now < l.until) return [];
     if (item.looks && !apart) {
       l.held ??= this.holdUntil();
@@ -714,35 +891,60 @@ export class Replay {
   }
 
   /**
-   * Whether the person sees the place: by its words, and when these name nothing by the end of the wait — by what its own code
-   * made on the page (`byCode`). The one answer to «where is this change»: the card, the lens and the show go by it.
+   * Whether the person sees the change at its place: the place its words name, where the versions differ — else, once the wait is
+   * out, what its own code made on the page (`byCode`). The one answer to «where is this change»: the card, the lens and the show go
+   * by it. `look` null — its telling names no place. `line` — the verdict of a change's way, `reached` in it: base has nothing to set
+   * beside it. Absent — an element the agent asks about (`looks`): that it is seen is all that is told of it.
    */
   private find(
-    look: Anchor,
+    look: Anchor | null,
     code: CodeOf | undefined,
-    until: number,
-  ): { cmds: Command[]; sight: Sight | null; byCode?: ByCode } {
+    { until, line }: { until: number; line?: ResultLine },
+  ): { cmds: Command[]; found: Found | null; byCode?: ByCode } {
     if (!this.coding) {
-      const named = this.see(look, until);
-      if (named.sight !== "absent" || !code) return named;
-      this.coding = { until: this.host.now() + LANDING_MS, place: null };
+      if (look && !this.judging) {
+        const { cmds, sight } = this.see(look, until);
+        if (sight !== "seen" && (sight !== "absent" || !code)) return { cmds, found: sight };
+        if (sight === "seen" && (!line || line.reached)) return { cmds, found: sight };
+        if (sight === "absent") this.coding = this.byItsCode(false);
+      }
+      if (!this.coding) {
+        const now = this.host.now();
+        this.judging ??= { until: now + PAGE_LOAD_MAX_MS, told: Math.max(until, now) };
+        const late = now >= this.judging.told;
+        const differs = !!line?.reached || this.host.differsAt(look, code, late);
+        if (differs === null && now < this.judging.until) return { cmds: [], found: null };
+        if (differs === false && !late) return { cmds: [], found: null };
+        this.judging = null;
+        if (differs) return { cmds: [], found: "seen" };
+        // Not told to the end of the wait — a version never drew its page: nobody saw a difference.
+        if (!code || differs === null) return { cmds: [], found: "same" };
+        this.coding = this.byItsCode(true);
+      }
     }
     const c = this.coding;
+    const none = c.same ? "same" : "absent";
     const late = this.host.now() >= c.until;
     // Drawn anew with other words meanwhile (a count came), it is another item of the list; gone for a moment — the same one still.
     if (code && (!c.place || (!late && !this.host.drawn(c.place)))) {
-      const made = this.host.held() ? undefined : this.host.madeBy(code, late);
-      if (!c.place && made === undefined && !late) return { cmds: [], sight: null };
+      const made = this.host.held() ? undefined : this.host.madeBy(code, late, look);
+      if (!c.place && made === undefined && !late) return { cmds: [], found: null };
       c.place = made ?? c.place;
     }
     if (!c.place) {
       this.coding = null;
-      return { cmds: [], sight: "absent" };
+      return { cmds: [], found: none };
     }
     const { cmds, sight } = this.see(c.place, c.until);
     if (sight) this.coding = null;
-    return { cmds, sight, byCode: c.place };
+    return { cmds, found: sight === "absent" ? none : sight, byCode: c.place };
   }
+
+  private byItsCode = (same: boolean) => ({
+    until: this.host.now() + LANDING_MS,
+    place: null,
+    same,
+  });
 
   /**
    * Whether the person sees the element: waited for until `until`, once drawn — brought into view in both versions and looked at
@@ -768,13 +970,21 @@ export class Replay {
     const q = this.queue;
     const item = q?.items[q.index];
     const p = q?.placing;
-    if (!q || !item?.place || !p) return [];
+    if (!q || !item || !p) return [];
     const apart = this.strayed(q);
     if (apart && p.held !== undefined) {
       delete p.held;
+      q.arrived = false;
       this.untold(item);
     }
     if (apart === "wait") return [];
+    if (p.held !== undefined && p.moved && !this.host.leftBehind()) {
+      delete p.held;
+      p.moved = false;
+      p.until = this.host.now() + LANDING_MS;
+      q.arrived = false;
+      this.untold(item);
+    }
     if (p.held !== undefined) {
       if (this.holds(p.held)) return [];
       q.placing = null;
@@ -783,22 +993,24 @@ export class Replay {
     let line: ResultLine;
     if (apart) line = { ...p.line, ok: false, detail: `every step done, but ${PARTED(apart)}` };
     else {
-      const { cmds, sight, byCode } = this.find(item.place, item.code, p.until);
-      if (!sight) return cmds;
-      line = seenAs(p.line, sight, byCode);
+      const { cmds, found, byCode } = this.find(item.place ?? null, item.code, p);
+      if (!found) return cmds;
+      line = seenAs(p.line, found, byCode, p.same);
     }
     this.verdict(item, line);
     if (line.ok) {
-      p.held = this.holdUntil();
+      p.moved = this.host.leftBehind();
+      p.held = this.holdUntil(p.moved);
+      q.arrived = true;
       return [];
     }
     q.placing = null;
     return this.advance(q);
   }
 
-  /** What was seen is held this long, base may leave the page yet: longer once it has, and was brought back. */
-  private holdUntil(): number {
-    return this.host.now() + (this.page.wandered ? APART_WAIT_MS : QUEUE_SETTLE_MS);
+  /** What was seen is held this long, base may leave the page yet: longer once it has and was brought back, or was left behind. */
+  private holdUntil(moved = false): number {
+    return this.host.now() + (moved || this.page.wandered ? APART_WAIT_MS : QUEUE_SETTLE_MS);
   }
 
   /** It is held still: its time is not out, or a version's next document is on its way. */

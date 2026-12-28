@@ -481,7 +481,7 @@ const BLOCKING = new Set([
   "number",
 ]);
 
-const isSubmitButton = (el: Element): el is HTMLButtonElement | HTMLInputElement =>
+export const isSubmitButton = (el: Element): el is HTMLButtonElement | HTMLInputElement =>
   (el instanceof HTMLButtonElement && el.type === "submit") ||
   (el instanceof HTMLInputElement && (el.type === "submit" || el.type === "image"));
 

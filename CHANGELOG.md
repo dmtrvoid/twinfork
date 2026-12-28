@@ -1,9 +1,35 @@
 # Changelog
 
 All notable changes to Twinfork are listed here. Pre-release versions are named exactly
-(`npx twinfork@0.1.0-beta.6`); a range such as `^0.1.0` does not pick them.
+(`npx twinfork@0.1.0-beta.7`); a range such as `^0.1.0` does not pick them.
 
 ## Unreleased
+
+## 0.1.0-beta.7 — 2026-12-28
+
+### Changed
+
+- **If you pasted Twinfork's block into `AGENTS.md` or `CLAUDE.md`, replace it with the new one.** It tells your agent how to use what is new
+  below.
+- **The project's tests now run with no `test:` line in the config. To keep them from running, write `test: null` in
+  `.twinfork/config.yml`.** Twinfork runs the `test` script of `package.json` on the branch and on base, to prove a refactoring.
+- **A click on the page is Twinfork's; to use the site, hold ⌘ (Ctrl off a Mac) or press “Use the site”.** The page frames only the change
+  you are on; click past it to see them all.
+
+### Added
+
+- **More kinds of changes can be shown:** what appears under the mouse, on a certain date, after a nightly job, in a service's log, or only
+  to a guest. You are asked once before a job runs; what it sends outside goes out for real.
+- **Apps with no password form are reviewed signed in.** Your agent makes the test user's session through the project's own code; where it
+  cannot, “Sign in myself” lets you do it in a window of its own.
+
+### Fixed
+
+- **A change is shown, and can be accepted, only where the two versions differ.** Otherwise the card says “Did not reach it”.
+- **Fewer changes are missed:** a press that opens another page in the branch alone, what the server answers to a page a scenario opens, a
+  block laid out another way.
+- **Showing a change is smooth and alike each time.** There is no white page between steps, both versions start with a clean browser, and the
+  lens stays on the change you opened.
 
 ## 0.1.0-beta.6 — 2026-12-27
 

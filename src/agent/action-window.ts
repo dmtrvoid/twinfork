@@ -18,8 +18,8 @@ import {
   PLACE_POLL_MS,
   PLACE_WAIT_MS,
 } from "../text/rules.js";
-
 import { blockedOf } from "./blocking.js";
+import { realNow } from "./clock.js";
 import type { Page } from "./page.js";
 
 /** A node of the published snapshot: where the portal can find an element. */
@@ -181,7 +181,7 @@ export class ActionWindow {
     const reports = this.open !== null;
     this.open?.close("now");
     const act = ++this.act;
-    const t0 = Date.now();
+    const t0 = realNow();
     const since = pressed?.since ?? performance.now();
     // The page's content before the click: at its press when the pointer made it, else now (a key's click).
     const content0 = pressed?.content ?? host.content();

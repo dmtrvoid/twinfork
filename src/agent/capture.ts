@@ -33,8 +33,9 @@ import { maskOwn, maskOwnUrl } from "../text/own.js";
 import { DIALOG_ROLES } from "../text/rules.js";
 import type { Side } from "../types.js";
 import { brokenPage } from "./broken.js";
+import { pageNow } from "./clock.js";
 import { here, type Origin, originOf } from "./dom.js";
-import { type Inherited, inMotion, ownLook, svgColours } from "./look.js";
+import { type Inherited, inMotion, isLaidOut, layoutOf, ownLook, svgColours } from "./look.js";
 import { openersOf } from "./opener.js";
 import { currentOwn } from "./own.js";
 import {
@@ -75,7 +76,7 @@ function timed(raw: string, max: number, key: string, times: Times) {
   return { text, tail };
 }
 /** The page's clock when the capture began: what «now» its words are read against. */
-let capturedAt = Date.now();
+let capturedAt = pageNow();
 /**
  * An own link: the origin goes (normUrl); the ports and folders of the version in its query too (a
  * `redirect_uri` that carries the page's own origin encoded).
@@ -612,7 +613,7 @@ function plan(limit: number): { keep: Set<Element>; of: number } | null {
 }
 
 export function capture(side: Side, seq: number, status: number, login: LoginState): Captured {
-  capturedAt = Date.now();
+  capturedAt = pageNow();
   const origin = location.origin;
   const sx = window.scrollX;
   const sy = window.scrollY;
@@ -691,6 +692,8 @@ function walkPage(keep: Set<Element> | null, origin: string, sx: number, sy: num
     /** It is in a box nobody sees (`unseen`); in a live region. */
     unseen: boolean;
     live: boolean;
+    /** The blocks its parent lays out, each put here by itself (`layoutOf`), and whether one of them is on its way. */
+    blocks: { at: Rect[]; moving: boolean };
   };
   /** Whether `el` went into the snapshot (false: skipped or cut). */
   const walk = (el: Element, parent: number, c: Ctx): boolean => {
@@ -747,6 +750,10 @@ function walkPage(keep: Set<Element> | null, origin: string, sx: number, sy: num
     // An svg says its colours by its shapes (`svgColours`); what is hidden paints nothing.
     const { look, passes } = ownLook(style, c.look, motion.look.has(el));
     if (visible && T !== "SVG" && !announces) Object.assign(attrs, look);
+    if (visible && !announces && r.width > 0 && r.height > 0 && isLaidOut(style)) {
+      c.blocks.at.push(rect);
+      if (moving) c.blocks.moving = true;
+    }
     const i = nodes.length;
     const node: SnapNode = {
       i,
@@ -797,6 +804,7 @@ function walkPage(keep: Set<Element> | null, origin: string, sx: number, sy: num
       moving,
       unseen: hidden,
       live,
+      blocks: { at: [], moving: false },
     };
     let whole = true;
     // What is rendered first: an open shadow root's elements, then the light ones (slotted).
@@ -807,6 +815,8 @@ function walkPage(keep: Set<Element> | null, origin: string, sx: number, sy: num
     }
     for (const k of kidsOf(el)) whole = walk(k, i, inner) && whole;
     if (!whole && keep) node.partial = true;
+    if (whole && visible && !announces && !inner.blocks.moving)
+      Object.assign(attrs, layoutOf(style, inner.blocks.at));
     return true;
   };
   walk(document.documentElement, -1, {
@@ -819,6 +829,7 @@ function walkPage(keep: Set<Element> | null, origin: string, sx: number, sy: num
     inked: false,
     unseen: false,
     live: false,
+    blocks: { at: [], moving: false },
   });
   return { nodes, refs, roots, uncompared, overflow, drew, ends: motion.ends };
 }

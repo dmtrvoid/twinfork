@@ -3,6 +3,15 @@
 /** An address without its `?…` and `#…`: «/projects/a?tab=summary» — «/projects/a». */
 export const pathname = (address: string): string => address.split(/[?#]/)[0] ?? "";
 
+/** The `#…` of an address ("" — none). A page's key never has it; the way back to the page does (a hash router's route). */
+export const fragmentOf = (address: string | undefined): string => {
+  const at = address?.indexOf("#") ?? -1;
+  return address === undefined || at < 0 ? "" : address.slice(at);
+};
+
+/** An address without its `#…` — a page's key. */
+export const withoutFragment = (address: string): string => address.split("#")[0] || "/";
+
 /** An own-origin path: one leading slash — «//host/x» is another origin's address (protocol-relative). */
 export const isOwnPath = (path: string): boolean => path.startsWith("/") && !path.startsWith("//");
 

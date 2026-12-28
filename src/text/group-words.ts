@@ -53,6 +53,8 @@ export const SECTION_WORDS = {
 export const ITEM_NOTE = {
   nothingIn: (label: string, side: string, other: string) =>
     `${label} · nothing of it in ${side} — it is in ${other} only`,
+  /** On the line where it would stand. */
+  notIn: (side: string) => `not in ${side}`,
 } as const;
 
 /** «Just accepted» on top of «Decide»: the newest accepts, each to take back; U — the top one. */

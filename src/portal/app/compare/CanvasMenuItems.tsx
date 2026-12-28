@@ -1,5 +1,5 @@
 // The narrow window's «⋯» menu: what the one line on
-// top has no room for — mirroring, highlights, recording, the databases' reset, «About environments», the sheet of
+// top has no room for — mirroring, the site in use, recording, the databases' reset, «About environments», the sheet of
 // keys, the theme, the environment's status — and then, after a separator, what is not about the canvas: the
 // decision on the branch. The same words as the toolbar's hints, so a
 // person finds each control by the name it has on a wide window. «Reset DBs» and «About environments» open their
@@ -19,6 +19,7 @@ import {
 import { Popover, PopoverAnchor, PopoverContent } from "@/components/ui/popover";
 import { capOf } from "../../../compare/keytable.js";
 import { POINTS_WORDS } from "../../../text/points-words.js";
+import { SITE_USE } from "../../../text/site-use-words.js";
 import { navigate } from "../router";
 import { toggleShortcuts } from "../shell/shortcuts-state";
 import { useThemeToggle } from "../theme";
@@ -27,6 +28,7 @@ import { ENVIRONMENTS_WIDTH, EnvironmentsInfo } from "./chrome-parts";
 import { useCompare } from "./model";
 import { ResetDbsAnchored, useHasDbs } from "./ResetDbs";
 import { toggleRecording } from "./scenarios/runs";
+import { takeSite } from "./site-hint";
 
 /** What a popover under the «⋯» button shows, opened by an item; none — closed. */
 type Under = "reset" | "environments" | null;
@@ -48,11 +50,11 @@ function Items({ hash, ask }: { hash: string; ask: (under: Under) => void }) {
         <DropdownMenuShortcut>{capOf("toggle-mirror")}</DropdownMenuShortcut>
       </DropdownMenuCheckboxItem>
       <DropdownMenuCheckboxItem
-        checked={state.highlight}
-        onCheckedChange={() => actions.toggleHighlight()}
+        checked={!state.highlight}
+        onCheckedChange={() => takeSite(actions)}
         className="h-6.5 py-0 pr-2.25 pl-6.5 text-ui"
       >
-        Highlights
+        {SITE_USE.use}
         <DropdownMenuShortcut>{capOf("toggle-highlight")}</DropdownMenuShortcut>
       </DropdownMenuCheckboxItem>
       <DropdownMenuCheckboxItem

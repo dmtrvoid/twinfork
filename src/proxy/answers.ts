@@ -59,7 +59,7 @@ interface Held {
   at: number;
 }
 
-/** The answer rules of one pair, for every proxy of both versions. */
+/** What a scenario sets for one pair until it ends — the answers of requests, the clock of the pages —, for every proxy of both versions. */
 export class AnswerRules {
   private rules = new Map<string, Held>();
 
@@ -75,6 +75,19 @@ export class AnswerRules {
     if (rule.path === ALL_ANSWERS) this.clear();
     else if (rule.state === "real") this.rules.delete(key);
     else this.rules.set(key, { method, path: rule.path, state: rule.state, at: this.now() });
+  }
+
+  private moved: { shift: number; at: number } | null = null;
+
+  /** A date step: the pages that go out from now on have their clock moved by `shift` ms; null — the real one. */
+  setClock(shift: number | null): void {
+    this.moved = shift === null ? null : { shift, at: this.now() };
+  }
+
+  /** How far the clock of a page that goes out now is moved; null — it is not. */
+  clock(): number | null {
+    if (this.moved && this.now() - this.moved.at > this.ttlMs) this.moved = null;
+    return this.moved?.shift ?? null;
   }
 
   /** Every answer real again. */

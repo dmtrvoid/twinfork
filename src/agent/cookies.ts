@@ -2,7 +2,7 @@
 // version (src/proxy/cookies.ts: the one rule of a name in the jar). The app must not notice:
 // document.cookie shows this version's cookies only, under their app names, and writes get the
 // version's name.
-import { appName, jarName } from "../proxy/cookies.js";
+import { appName, jarName, ofPort } from "../proxy/cookies.js";
 
 /** The jar itself, all of it: taken before a page's `document.cookie` is the version's only. */
 const jar =
@@ -19,16 +19,24 @@ export const browserMark = {
   get: (name: string): boolean =>
     String(jar?.get?.call(document) ?? "")
       .split(/;\s*/)
-      .includes(`${ofPort(name)}=1`),
+      .includes(`${ofPort(name, location.port)}=1`),
   set(name: string, on: boolean): void {
-    jar?.set?.call(document, `${ofPort(name)}=1; Path=/; SameSite=Lax${on ? "" : "; Max-Age=0"}`);
+    jar?.set?.call(
+      document,
+      `${ofPort(name, location.port)}=1; Path=/; SameSite=Lax${on ? "" : "; Max-Age=0"}`,
+    );
   },
 };
 
-const ofPort = (name: string) => `${name}_${location.port}`;
+/** A cookie as the app sets it by a clock moved by `shift` ms, said by the browser's: one set for a week lasts a week. */
+export const untilReal = (cookie: string, shift: number): string =>
+  cookie.replace(/(;\s*expires=)([^;]*)/i, (whole, name: string, until: string) => {
+    const at = Date.parse(until);
+    return Number.isNaN(at) ? whole : name + new Date(at - shift).toUTCString();
+  });
 
-/** document.cookie sees only this version's cookies, under the app's names. */
-export function isolateCookies(prefix: string) {
+/** document.cookie sees only this version's cookies, under the app's names; `shift` — how far the page's clock is moved. */
+export function isolateCookies(prefix: string, shift = 0) {
   const desc = Object.getOwnPropertyDescriptor(Document.prototype, "cookie");
   if (!desc?.get || !desc.set) return;
   const { get, set } = desc;
@@ -44,7 +52,8 @@ export function isolateCookies(prefix: string) {
       return mine.join("; ");
     },
     set(v: string) {
-      const text = String(v).trimStart();
+      const said = String(v).trimStart();
+      const text = shift ? untilReal(said, shift) : said;
       // The name ends at the first `=` of the pair; a pair without one is all name, as always.
       const end = text.indexOf(";") < 0 ? text.length : text.indexOf(";");
       const eq = text.slice(0, end).indexOf("=");

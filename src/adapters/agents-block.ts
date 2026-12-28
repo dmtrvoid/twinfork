@@ -41,15 +41,35 @@ const REASONS_ITEM = `- Tell the branch as reasons in \`.twinfork/reasons.json\`
   also another element's there (a tab and a heading, a button and a title), name it by its \`testid\` or inside its block
   (\`within\`). Name an element in a step or a \`look\` only by words that stay as they are when the app is used — never a
   counter, a score, a progress, a time or a date: if its whole name carries them, name it by a heading inside it
-  (\`within\`) or by its \`testid\`:
+  (\`within\`) or by its \`testid\`. \`"screen"\` in every \`scenario\`, a part's too, says whose screen the steps end on, by the diff: \`"new"\` — the diff
+  adds that page or screen whole; \`"changed"\` — the app had it, even when everything on it is different now (a search, a filter,
+  a default, other data): the person sees both versions side by side, and a new screen alone. The review is signed in as a user
+  made for it. Where only somebody who is not signed in sees the change (the first screen, a registration, a sign-in, a greeting
+  of guests), put \`"signedOut": true\` in that \`scenario\`: it is shown logged out, on data without that user.
+  Where the change is a line a service prints (its stdout or stderr) and no page shows it, end the steps at the one that makes it print, and put
+  \`"log": "Payment sent"\` in that \`scenario\` in place of \`look\`: words of the line, the same in every run — no number, id or time.
+  Twinfork reads what both versions printed at the last step and shows it under the pages, if they differ in the lines with these words:
   \`{ "version": 1, "reasons": [{ "name": "<in the app's words>", "what": "<one sentence>", "where": "<how to get there>",
-  "code": [{ "file": "src/a.ts", "lines": "12-30", "role": "main" }], "scenario": { "start": "/", "steps": [...], "look": {...} } }] }\`;
+  "code": [{ "file": "src/a.ts", "lines": "12-30", "role": "main" }], "scenario": { "start": "/", "steps": [...], "look": {...}, "screen": "changed" } }] }\`;
   a reason with parts: \`"parts": [{ "name": "…", "what": "…", "code": [...], "look": {...} }, { "name": "…", "code": [...],
-  "scenario": { "start": "/", "steps": [...], "look": {...} } }]\` — its own \`code\` then only what no part owns.
+  "scenario": { "start": "/", "steps": [...], "look": {...}, "screen": "new" } }]\` — its own \`code\` then only what no part owns.
+  Where the two versions do not say by themselves which element is which — a heading that got other words; several alike (a menu
+  button in every row) when the branch added, moved or took out one of them — say it beside \`reasons\`, once for the branch:
+  \`"same": [{ "base": { "role": "heading", "text": "By day" }, "branch": { "role": "heading", "text": "By category" } }]\`. Name both
+  as in a step, one of several alike inside its block (\`within\`) or by its place among them (\`nth\`, from 0). A click is repeated
+  on, and the change is shown beside, the element you named. One and the same name in both versions needs no pair.
   A reason is either seen or read, never both. What no scenario can show (“Cannot be shown” below says when that is) is a
   reason of its own — not a part of a reason with steps, nor lines among its \`code\` — with \`cannot\` in place of \`scenario\`:
   \`"cannot": { "why": "outside-answer", "before": "a failed charge was dropped", "after": "it is tried again, three times at most",
   "test": "payment.test.ts › failed charge" }\`.
+  One change often has both: a message that comes up is seen, the timer that takes it away is not. The lines nobody can see are such
+  a reason, the rest stays with its steps.
+  Every part has a way to it. When the reason has no steps of its own, each part needs a \`scenario\`; a part with neither \`look\` nor
+  steps opens nothing, and the person is offered to ask you for them.
+  Twinfork compares words, places, sizes, colours and fonts. A shadow, a gradient, opacity, a picture, \`::before\` and \`::after\` it
+  does not: of such a change say in \`what\` what looks otherwise, and name in \`look\` the very element that has it — the person sees
+  it there in both versions, side by side and enlarged. What is drawn in a canvas or a frame it does not read either: name the
+  canvas or the frame, and end the steps where the change is in view.
   A refactoring is a reason of its own too, with neither steps nor \`cannot\`: its tests speak for it.
   Twinfork checks that every piece of the diff is in a reason and plays each scenario in both versions; past the step whose
   element base lacks, it goes on in the branch alone. Before you commit it, run \`npx --no-install twinfork replay --reasons\`
@@ -65,6 +85,14 @@ const PLAYED = `when the review opens,
 const PLAYED_WITH_REASONS = `when the review opens
   on a branch not told by \`.twinfork/reasons.json\`, Twinfork plays it by itself in both versions and stands on its last
   step (on a told branch “Play all” does)`;
+
+/** Only the card of a change asks the person before a command runs: with no reasons there is no such step. */
+const COMMAND_STEP = `  A job a schedule or a terminal starts takes a \`command\` step in the \`scenario\` of its reason in \`.twinfork/reasons.json\`, and a \`goto\` after it to a
+  page that shows what the job did: \`{ "type": "command", "run": "npm run pay:approved", "cwd": "apps/api", "when": "every night at 3:00" }\`.
+  Twinfork runs it in the folder of each version, on that version's own database, once the person allowed it in the card; \`when\` — when
+  the app itself runs it, in plain words after “it runs”. Name a command the project has: one that does the job once and ends within a
+  minute. Give \`look\`: the place that differs after it. Rows the job needs go into a \`data\` step before it. \`twinfork replay\` does not play such a way: check it by running the command yourself.
+`;
 
 /**
  * A block for the project's CLAUDE.md / AGENTS.md. Twinfork never edits those files itself
@@ -121,6 +149,8 @@ ${reasons ? REASONS_ITEM : ""}- For every visible change that takes steps to rea
   option's value or label), \`{ "type": "keys", "target": {...}, "keys": [{ "text": "…" }, { "key": "ArrowLeft", "shift": true }] }\`
   (an editor — CodeMirror, ProseMirror, a contenteditable block — takes \`keys\`, never \`input\`; Shift with arrows selects),
   \`{ "type": "key", "key": "Escape" }\`, \`{ "type": "drag", "target": {...}, "to": {...} }\`,
+  \`{ "type": "hover", "target": {...} }\` (the pointer comes over the element and stays: a hint, a menu or a look the app
+  draws only under it; when the app draws it after a delay, add a \`wait\` for it),
   \`{ "type": "scroll", "target": {...}, "offset": 0 }\`, \`{ "type": "goto", "path": "/…" }\`,
   \`{ "type": "wait", "target": {...} }\` or \`{ "type": "wait", "ms": 500 }\`,
   \`{ "type": "answer", "path": "/api/projects", "state": "empty" }\` — to reach a state that is hard
@@ -148,13 +178,17 @@ ${reasons ? REASONS_ITEM : ""}- For every visible change that takes steps to rea
   absent; \`"body"\` is sent as JSON, a string as it is; it goes with the test user's cookie session and only to the app itself
   (the path starts with \`/\`). Use it only when no click or input makes the server do the same; if a page shows its result,
   add a \`goto\` to that page after it.
-  A scenario whose steps never run the changed code proves nothing: Twinfork says so and asks for another.
+  A page that shows something by today's date (a deadline that has passed, “Upcoming”) takes a \`date\` step and a \`goto\` after it:
+  \`{ "type": "date", "date": "2026-03-01" }\` (or \`"2026-03-01T23:55"\`) — the pages of both versions opened from then on live on
+  that day. Only the page's own clock moves: what the server or the database counts by today's date does not. For those put a
+  date into the rows of a \`data\` step.
+${reasons ? COMMAND_STEP : ""}  A scenario whose steps never run the changed code proves nothing: Twinfork says so and asks for another.
 - “Cannot be shown” is the last answer, never the short way: write the scenario first — the steps to the change, a \`data\` step
-  for the rows, an \`answer\` step for what the server says, a \`request\` step past the form — and say it only when one of these
-  stands in the way: \`clock\` (it depends on today's date or the time, and no date in a row brings it about), \`outside-answer\` (the
-  server needs a real answer of an outside service), \`not-a-person\` (a schedule or a command runs it, and no request starts it),
+  for the rows, an \`answer\` step for what the server says, a \`request\` step past the form${reasons ? ", a `command` step for a job" : ""} — and say it only when one of these
+  stands in the way: \`clock\` (the server or the database reads today's date or the time itself, or it waits for a long timer, and neither a step that sets the date nor a date in a row brings it about), \`outside-answer\` (the
+  server needs a real answer of an outside service), \`not-a-person\` (nobody can start it by hand: no request and no command of the project runs it, or its command does not end),
   \`two-people\` (it takes two people at the same moment), \`goes-out\` (its result leaves the app: an email, a call to a
-  service), \`log\` (its only result is a line in a log), \`device\` (it needs another device or browser), \`production\` (it runs
+  service), \`log\` (its only result is a line in a log that no service prints: a file, an outside service, the output of a command), \`device\` (it needs another device or browser), \`production\` (it runs
   only in production), \`load\` (it shows only under load).
   There is no “other”: rows that are missing, a state that is long to reach, a refactoring are none of these.
   With it say \`before\` — what the app did — and \`after\` — what it does now, both in the app's words, and name a \`test\` that

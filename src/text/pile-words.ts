@@ -67,7 +67,7 @@ export const READ = {
   testsSilent:
     "Its tests are to prove it. Twinfork has no result of them from both versions yet: they were not run, or could not run on base.",
   testsRed: (files: string[]): string =>
-    `Its tests are to prove it. The test command failed on base for ${files.join(", ")} and named no test: it may not have started there. Set \`test.report\` in .twinfork/config.yml and Twinfork will tell which.`,
+    `Its tests are to prove it. The test command failed on base for ${files.join(", ")} and named no test: it may not have started there. Set \`test.command\` and \`test.report\` in .twinfork/config.yml and Twinfork will tell which.`,
   noSteps: "The agent gave no steps to show it, and no word why.",
   ask: (n: number): string => `Ask the agent to show or explain${n > 1 ? ` · ${n}` : ""}`,
   /** Asked, and not gone yet. */

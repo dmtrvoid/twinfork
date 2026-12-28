@@ -62,6 +62,9 @@ export function dropPage() {
 export const useKeptPage = (): Kept | null =>
   useSyncExternalStore(store.subscribe, () => store.get().kept);
 
-/** The first step of a way, the load of the page it starts from, is not over. */
+/**
+ * The page a way starts from is not drawn in both versions yet: what they show till then — a sign-in, the page it leads to — is no
+ * page of the way.
+ */
 export const startLoads = ({ scenarios, run }: Pick<CompareState, "scenarios" | "run">): boolean =>
-  scenarios.active && run?.status.state === "running" && run.status.step === 0;
+  scenarios.active && run?.status.state === "running" && run.status.step === 0 && !run.status.drawn;

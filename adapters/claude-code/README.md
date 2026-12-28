@@ -22,7 +22,7 @@ CLI. It has no logic of its own: every hook and command calls `npx --no-install 
 Requirements: macOS, Node 22+, git. Twinfork itself must be installed (the hooks never download it):
 
 ```bash
-npm install -g twinfork@0.1.0-beta.6
+npm install -g twinfork@0.1.0-beta.7
 claude plugin marketplace add dmtrvoid/twinfork
 claude plugin install twinfork@twinfork
 ```

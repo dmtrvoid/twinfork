@@ -38,7 +38,6 @@ export function IconTool({
   keyHint,
   pressed,
   word,
-  wordYields = false,
   children,
   className,
   ...rest
@@ -46,8 +45,6 @@ export function IconTool({
   label: string;
   /** The icon's word beside it, where the toolbar has the room (`TOOL_WORD`): a sign nobody reads alone. */
   word?: string;
-  /** The word goes first when the toolbar is crowded (`data-crowded`). */
-  wordYields?: boolean;
   /** What the tooltip says when it is not the label alone («Resetting…», «Logged out»). */
   hint?: ReactNode;
   keyHint?: string;
@@ -72,7 +69,7 @@ export function IconTool({
           {...rest}
         >
           {children}
-          {word && <span className={cn(TOOL_WORD, wordYields && WORD_YIELDS)}>{word}</span>}
+          {word && <span className={TOOL_WORD}>{word}</span>}
         </button>
       </TooltipTrigger>
       <TooltipContent side="bottom">

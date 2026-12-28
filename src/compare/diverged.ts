@@ -204,6 +204,11 @@ export class DivergedVersions {
     );
   }
 
+  /** The page opened with other inputs in the two versions, and that is what they are apart by. */
+  get apartAtStart(): boolean {
+    return this.now?.cause === "start";
+  }
+
   /** `start`: the versions opened apart on another page than `page` — true. */
   leftStart(page: string): boolean {
     return this.now?.cause === "start" && this.page !== page;

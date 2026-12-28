@@ -10,10 +10,27 @@
 import { useEffect, useRef, useState } from "react";
 import { canPlay } from "../../../../compare/answering.js";
 import type { PlayItem } from "../../../../compare/replay.js";
+import { commandsOf } from "../../../../compare/steps.js";
+import { uncheckedLine } from "../../../../compare/unseen-walk.js";
+import type { ResultLine } from "../../../../scenarios/replay-types.js";
 import { REPLAY_YIELD_MS } from "../../../../text/rules.js";
 import { keeper } from "../../../keeper";
 import { useCompare } from "../model";
 import { loadItems, setHash, touchFiles, useLayer } from "./runs";
+
+/** A run of the terminal: what a guest sees is played after the rest, the versions open anew for it (fresh-play.ts). */
+interface Taken {
+  id: string;
+  items: PlayItem[];
+  /** The verdicts of what was played of it already. */
+  told: ResultLine[];
+}
+
+/** What of the run is played at once: all that is seen signed in, else what only a guest sees. */
+const together = (items: readonly PlayItem[]): PlayItem[] => {
+  const signedIn = items.filter((i) => !i.signedOut);
+  return signedIn.length ? signedIn : [...items];
+};
 
 export function useReplayFromCli(hash: string) {
   const { state, actions } = useCompare();
@@ -22,9 +39,9 @@ export function useReplayFromCli(hash: string) {
   const latest = useRef(state);
   latest.current = state;
   /** The CLI run this screen plays: its id, and the summary id it must be newer than. */
-  const waiting = useRef<{ id: string; after: number } | null>(null);
-  /** A run taken and not played yet. */
-  const [taken, setTaken] = useState<{ id: string; items: PlayItem[] } | null>(null);
+  const waiting = useRef<(Taken & { after: number }) | null>(null);
+  /** A run taken and not played yet, or not to its end. */
+  const [taken, setTaken] = useState<Taken | null>(null);
 
   // The pair, and its list: loaded again whenever the files change (`rev`).
   // biome-ignore lint/correctness/useExhaustiveDependencies: `rev` is the trigger
@@ -64,15 +81,20 @@ export function useReplayFromCli(hash: string) {
         const ack = await keeper.replay.ack(hash, id);
         if (!ack.accepted) return;
         // The CLI brought its own (the reasons' scenarios, `twinfork replay --reasons`); else the pair's files.
-        const items =
+        const asked =
           ack.items?.map((i) => ({ ...i, trial: true as const })) ??
           (await loadItems(hash, await keeper.scenarios.list(hash)));
+        // The agent's own check runs no command: that is the person's press.
+        const items = asked.filter((i) => !commandsOf(i.steps).length);
+        const told = asked
+          .filter((i) => commandsOf(i.steps).length)
+          .map((i) => uncheckedLine(i, "command"));
         if (!items.length) {
           const entries = { total: latest.current.entries.length, added: 0 };
-          void keeper.replay.result(hash, id, { results: [], entries }).catch(() => {});
+          void keeper.replay.result(hash, id, { results: told, entries }).catch(() => {});
           return;
         }
-        setTaken({ id, items });
+        setTaken({ id, items, told });
       } catch {
         // The daemon went away or the run expired: nothing to play.
       }
@@ -101,9 +123,9 @@ export function useReplayFromCli(hash: string) {
   useEffect(() => {
     if (!taken || showing || !can) return;
     setTaken(null);
-    const run = { id: taken.id, after: latest.current.scenarios.summary?.id ?? 0 };
+    const run = { ...taken, after: latest.current.scenarios.summary?.id ?? 0 };
     // From the data the review began with, as the person is shown them: else what they saw would be used up for the agent's check.
-    void actions.playAfresh(taken.items, "all").then((played) => {
+    void actions.playAfresh(together(taken.items), "all").then((played) => {
       if (played) waiting.current = run;
       // A change the person opened meanwhile took its place, or the versions did not come back: played after it, once they answer.
       else setTaken(taken);
@@ -116,7 +138,15 @@ export function useReplayFromCli(hash: string) {
     const w = waiting.current;
     if (!w || !summary || summary.id <= w.after) return;
     waiting.current = null;
-    const { results, entries } = summary;
+    const { entries } = summary;
+    const results = [...w.told, ...summary.results];
+    const played = together(w.items);
+    const rest = w.items.filter((i) => !played.includes(i));
+    // Stopped, it is over whole.
+    if (rest.length && summary.results.length === played.length) {
+      setTaken({ id: w.id, items: rest, told: results });
+      return;
+    }
     void keeper.replay.result(hash, w.id, { results, entries }).catch(() => {});
   }, [summary, hash]);
 }

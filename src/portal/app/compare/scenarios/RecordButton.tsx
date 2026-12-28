@@ -146,6 +146,7 @@ export function useRecordingGuard() {
 const GLYPH: Record<Step["type"], string> = {
   goto: "↗",
   click: "●",
+  hover: "○",
   input: "⌨",
   scroll: "↕",
   wait: "⏱",
@@ -154,6 +155,8 @@ const GLYPH: Record<Step["type"], string> = {
   drag: "⇢",
   answer: "⇄",
   data: "≡",
+  date: "⏱",
+  command: "▷",
   request: "⇄",
 };
 

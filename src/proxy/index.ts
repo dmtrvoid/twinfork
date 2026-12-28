@@ -4,6 +4,7 @@
 // namespaced so base and branch (same host, different ports) don't share a jar, and WebSocket
 // upgrades (Vite HMR) pass through untouched. It answers only to its own address (`Host`) and
 // hands the test user's password to the page standing on the login form, never in the HTML.
+import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import {
   Agent,
@@ -21,13 +22,17 @@ import { createProxyServer } from "http-proxy-3";
 import type { AskAgain, Reanswer } from "../backend/types.js";
 import {
   AGENT_ANSWERS_PATH,
+  AGENT_CODE_PATH,
   AGENT_CONFIG_ATTRIBUTE,
   AGENT_LOGIN_PATH,
   AGENT_SCRIPT_PATH,
   AGENT_SERVED_PATH,
   AGENT_SOURCE_PATH,
+  CLOCK_PATH,
+  FIRST_VISIT_PATH,
   LOOK_HEADER,
   markLook,
+  SESSION_PATH,
   UNSERVED,
   unmarkLook,
   VAULT_PATH,
@@ -44,12 +49,13 @@ import { LOOPBACK } from "../text/loopback.js";
 import {
   LOOPBACK_ATTEMPT_MS,
   MAX_JSON_COPY,
+  NETWORK_QUIET_MS,
   REPEAT_TIMEOUT_MS,
   STREAM_AFTER_MS,
 } from "../text/rules.js";
 import { SHEETS_FENCE_PATH, SHEETS_HELD_PATH } from "../text/sheets-fence.js";
 import { ERROR_ANSWER, emptied, multiplied } from "./answers.js";
-import { prefixSetCookie, unprefixCookies } from "./cookies.js";
+import { CookiePaths, prefixSetCookie, unprefixCookies } from "./cookies.js";
 import { blocksAgentScript, metaPolicies, scriptNonce } from "./csp.js";
 import { AgentInjection, aheadOfScripts, injectIntoHtml } from "./inject.js";
 import { type Copied, canDecode, copyJson, copyText, decodersFor, NO_SHAPE } from "./json-copy.js";
@@ -119,7 +125,15 @@ function injection(
   posted = false,
   nonce: string | null = null,
 ): string {
-  const config = safeJson({ ...opts.agent, status, doc, asked, ...(posted ? { posted } : {}) })
+  const clock = opts.answers?.clock();
+  const config = safeJson({
+    ...opts.agent,
+    status,
+    doc,
+    asked,
+    ...(posted ? { posted } : {}),
+    ...(clock ? { clock } : {}),
+  })
     .replace(/&/g, "&amp;")
     .replace(/"/g, "&quot;");
   // The page's own nonce (a strict CSP, csp.ts `scriptNonce`): its policy lets our tag run as it is.
@@ -386,6 +400,7 @@ export async function startSideProxy(opts: SideProxyOptions): Promise<SideProxy>
   };
   /** Where each page served with the agent begins (src/document.ts). */
   const epochs = new Epochs();
+  const cookiePaths = new CookiePaths();
   /**
    * Paths of GETs answered with a success or a 304, the most recent last (the
    * frame's report of its files is checked by them). Bounded: an old path makes room.
@@ -397,6 +412,8 @@ export async function startSideProxy(opts: SideProxyOptions): Promise<SideProxy>
     servedPaths.add(path);
     if (servedPaths.size > MAX_SERVED) servedPaths.delete(servedPaths.values().next().value ?? "");
   };
+  /** The scripts the browser asked for and has not got whole yet, and when the last one ended (`AGENT_CODE_PATH`). */
+  const code = { inflight: 0, last: 0 };
   /** What `track` keeps for a request until its response closes. */
   const flights = new WeakMap<IncomingMessage, Flight>();
   /** The headers of the latest data GET of the browser (its cookies as the server sees them); null — none yet. */
@@ -459,7 +476,11 @@ export async function startSideProxy(opts: SideProxyOptions): Promise<SideProxy>
    * Headers for the browser: upstream's with its own frame blockers replaced by the portal as the
    * only page that may frame the version, with cookies and Location fixed.
    */
-  function outgoingHeaders(from: IncomingHttpHeaders, browser: boolean): OutgoingHttpHeaders {
+  function outgoingHeaders(
+    from: IncomingHttpHeaders,
+    { headers: asked, url = "/" }: IncomingMessage,
+  ): OutgoingHttpHeaders {
+    const browser = fromBrowser(asked);
     const out: OutgoingHttpHeaders = {};
     for (const [name, value] of Object.entries(from)) {
       if (value === undefined || HOP_BY_HOP.has(name) || name === "x-frame-options") continue;
@@ -470,7 +491,9 @@ export async function startSideProxy(opts: SideProxyOptions): Promise<SideProxy>
       } else if (name === "location") {
         out[name] = rewriteLocation(String(value), target, origin);
       } else if (name === "set-cookie" && browser) {
-        out[name] = [value].flat().map((c) => prefixSetCookie(c, opts.agent.cookiePrefix));
+        const cookies = [value].flat().map((c) => prefixSetCookie(c, opts.agent.cookiePrefix));
+        for (const c of cookies) cookiePaths.handed(c, url);
+        out[name] = cookies;
       } else if (name !== "cache-control" && name !== "expires") {
         out[name] = value;
       }
@@ -486,7 +509,7 @@ export async function startSideProxy(opts: SideProxyOptions): Promise<SideProxy>
 
   async function respond(proxyRes: IncomingMessage, req: IncomingMessage, res: ServerResponse) {
     const status = proxyRes.statusCode ?? 502;
-    const headers = outgoingHeaders(proxyRes.headers, fromBrowser(req.headers));
+    const headers = outgoingHeaders(proxyRes.headers, req);
     // The first page of the app on a port new to its version — or the script of a service worker that
     // another version registered here — clears what the browser kept for this origin.
     const clears = (wantsDocument(req) || wantsWorker(req)) && opts.clearSite?.() === true;
@@ -564,7 +587,11 @@ export async function startSideProxy(opts: SideProxyOptions): Promise<SideProxy>
       before: (before) => {
         const nonce = headerNonce ?? scriptNonce(metaPolicies(before));
         const own = nonce ? ` nonce="${nonce}"` : "";
-        return aheadOfScripts(before, `<script${own} src="${SHEETS_FENCE_PATH}"></script>`);
+        const clock = opts.answers?.clock();
+        const moved = clock
+          ? `<script${own} src="${CLOCK_PATH}" data-shift="${clock}"></script>`
+          : "";
+        return aheadOfScripts(before, `${moved}<script${own} src="${SHEETS_FENCE_PATH}"></script>`);
       },
       snippet: (before) => {
         // The page goes out now — this moment is its document's epoch.
@@ -745,6 +772,13 @@ export async function startSideProxy(opts: SideProxyOptions): Promise<SideProxy>
       ...(look ? { look: true as const } : {}),
     };
     flights.set(req, flight);
+    if (req.headers["sec-fetch-dest"] === "script") {
+      code.inflight += 1;
+      flight.closing.push(() => {
+        code.inflight -= 1;
+        code.last = Date.now();
+      });
+    }
     // The proxy's one `close` listener on a response: `pipeline` adds seven of its own, http-proxy
     // one — past ten Node warns on every response.
     res.once("close", () => {
@@ -848,6 +882,73 @@ export async function startSideProxy(opts: SideProxyOptions): Promise<SideProxy>
   }
 
   /**
+   * FIRST_VISIT_PATH: the browser lets go of all the version keeps there, then goes on to the page asked for. Not at another
+   * site's word: a page of one could sign the version out.
+   */
+  function serveFirstVisit(req: IncomingMessage, search: string, res: ServerResponse) {
+    if (req.headers["sec-fetch-site"] === "cross-site") {
+      res.writeHead(403, { "cache-control": "no-store" }).end();
+      return;
+    }
+    const gone = cookiePaths.gone(
+      req.headers.cookie ?? "",
+      opts.agent.cookiePrefix,
+      Number(new URL(origin).port),
+    );
+    servePass(res, search, {
+      "clear-site-data": CLEAR_SITE_DATA,
+      ...(gone.length ? { "set-cookie": gone } : {}),
+    });
+  }
+
+  /** A page of Twinfork's own that does its work, `script`, and goes on to `to`, a page of the app. */
+  function servePass(
+    res: ServerResponse,
+    search: string,
+    headers: OutgoingHttpHeaders,
+    script = "",
+  ) {
+    const to = new URLSearchParams(search).get("to") ?? "/";
+    const nonce = randomUUID();
+    res.writeHead(200, {
+      "content-type": "text/html; charset=utf-8",
+      "cache-control": "no-store",
+      "content-security-policy": `default-src 'none'; script-src 'nonce-${nonce}'; ${frameAncestors(opts.agent.portalOrigin)}`,
+      ...headers,
+    });
+    // An address of the app only: `//host` and `javascript:` are taken as paths of this origin.
+    res.end(
+      `<!doctype html><title>Twinfork</title><script nonce="${nonce}">${script}location.replace(location.origin + ${safeJson(to.startsWith("/") ? to : `/${to}`)})</script>`,
+    );
+  }
+
+  /**
+   * SESSION_PATH: the user's session goes into the browser, then the page asked for opens. To a page of this version only, as the
+   * password (`serveLogin`).
+   */
+  function serveSession(req: IncomingMessage, search: string, res: ServerResponse) {
+    const session = opts.loginSession?.() ?? null;
+    if (!session || req.headers["sec-fetch-site"] !== "same-origin") {
+      res.writeHead(session ? 403 : 404, { "cache-control": "no-store" }).end();
+      return;
+    }
+    const cookies = session.cookies.map((c) =>
+      prefixSetCookie(
+        `${c.name}=${c.value}; Path=${c.path}; SameSite=Lax${c.script ? "" : "; HttpOnly"}`,
+        opts.agent.cookiePrefix,
+      ),
+    );
+    for (const c of cookies) cookiePaths.handed(c, "/");
+    const keep = safeJson([session.localStorage, session.sessionStorage]);
+    servePass(
+      res,
+      search,
+      cookies.length ? { "set-cookie": cookies } : {},
+      `const [l,s]=${keep};for(const k in l)localStorage.setItem(k,l[k]);for(const k in s)sessionStorage.setItem(k,s[k]);`,
+    );
+  }
+
+  /**
    * The address an older agent told its proxy a scenario's answer step at. The page runs
    * the branch's code on this origin and can say whatever the agent says, so the proxy takes no rule from
    * it: the scenario player sets the pair's rules through the keeper (`answer-rules` under the portal's
@@ -931,7 +1032,7 @@ export async function startSideProxy(opts: SideProxyOptions): Promise<SideProxy>
         up.once("error", (e) => failed(req, res, e));
         up.once("end", () => {
           const body = Buffer.concat(chunks);
-          const out = outgoingHeaders(up.headers, fromBrowser(req.headers));
+          const out = outgoingHeaders(up.headers, req);
           const status = up.statusCode ?? 502;
           const isJson = isJsonType(contentType(up)) && canDecode(encodingsOf(up));
           let real: Json | undefined;
@@ -979,6 +1080,10 @@ export async function startSideProxy(opts: SideProxyOptions): Promise<SideProxy>
       void serveAgent(res, join(dirname(opts.agentScript), "sheets-fence.js"));
       return;
     }
+    if (pathname === CLOCK_PATH && req.method === "GET") {
+      void serveAgent(res, join(dirname(opts.agentScript), "clock.js"));
+      return;
+    }
     if (pathname === SHEETS_HELD_PATH) {
       refuseSheets(req, res);
       return;
@@ -986,6 +1091,14 @@ export async function startSideProxy(opts: SideProxyOptions): Promise<SideProxy>
     if (pathname === WORKER_SCRIPT_PATH && req.method === "GET") {
       res.writeHead(200, { "content-type": "text/javascript", "cache-control": "no-store" });
       res.end(PAGES_PAST_WORKER);
+      return;
+    }
+    if (pathname === FIRST_VISIT_PATH && req.method === "GET") {
+      serveFirstVisit(req, search, res);
+      return;
+    }
+    if (pathname === SESSION_PATH && req.method === "GET") {
+      serveSession(req, search, res);
       return;
     }
     if (opts.vault && pathname === VAULT_PATH && req.method === "GET") {
@@ -1005,6 +1118,11 @@ export async function startSideProxy(opts: SideProxyOptions): Promise<SideProxy>
     }
     if (pathname === AGENT_SERVED_PATH && req.method === "GET") {
       serveServed(search, res);
+      return;
+    }
+    if (pathname === AGENT_CODE_PATH && req.method === "GET") {
+      const coming = code.inflight > 0 || Date.now() - code.last < NETWORK_QUIET_MS;
+      res.writeHead(coming ? 202 : 204, { "cache-control": "no-store" }).end();
       return;
     }
     if (pathname === AGENT_SOURCE_PATH && req.method === "GET") {

@@ -103,6 +103,9 @@ function waysOfChange(
       steps: s.steps,
       source: "agent",
       beyond: true,
+      ...(s.screen ? { screen: s.screen } : {}),
+      ...(s.log === undefined ? {} : { log: s.log }),
+      ...(s.signedOut ? { signedOut: s.signedOut } : {}),
       ...(looks.length ? { looks } : {}),
     });
   const name = `${i + 1}. ${r.name}`;

@@ -25,6 +25,7 @@ import {
 import {
   LOOK_COLOURS,
   LOOK_FONT,
+  LOOK_LAYOUT,
   LOOK_MOVING,
   OWN_CODE_MIN_PX,
   SIZE_SLACK_PX,
@@ -271,16 +272,29 @@ export function testidChange(a: SnapNode, b: SnapNode): FieldChange | null {
     : { field: "attr", name: "data-testid", before: a.testid, after: b.testid };
 }
 
-/** What the browser painted (`colours`, `font`), not what the markup says. */
-const isLook = (c: FieldChange) => c.name === LOOK_COLOURS || c.name === LOOK_FONT;
+/** What the browser painted and laid out (`colours`, `font`, `layout`), not what the markup says. */
+const isLook = (c: FieldChange) =>
+  c.name === LOOK_COLOURS || c.name === LOOK_FONT || c.name === LOOK_LAYOUT;
 
 /** A look the capture caught in motion (`LOOK_MOVING`, a transition or an animation of it ran): compared with nothing. */
 const moving = (c: FieldChange) =>
   isLook(c) && (c.before === LOOK_MOVING || c.after === LOOK_MOVING);
 
+/** How the blocks stand is known of one version alone (`LOOK_LAYOUT`): a block came or left there, which is said by that block. */
+const oneLayout = (c: FieldChange) =>
+  c.name === LOOK_LAYOUT && (c.before === undefined || c.after === undefined);
+
+/** The blocks inside an element stand another way in the other version (`LOOK_LAYOUT`). */
+export function layoutChanged(a: SnapNode, b: SnapNode): boolean {
+  const [was, is] = [a.attrs[LOOK_LAYOUT], b.attrs[LOOK_LAYOUT]];
+  return was !== undefined && is !== undefined && was !== is;
+}
+
 /** The attributes of two matched elements, name by name. */
 function attrChanges(a: SnapNode, b: SnapNode): FieldChange[] {
-  const out = namedChanges("attr", a, b, a.attrs, b.attrs).filter((c) => !moving(c));
+  const out = namedChanges("attr", a, b, a.attrs, b.attrs).filter(
+    (c) => !moving(c) && !oneLayout(c),
+  );
   // A name, an id, a role and aria-modal live outside `attrs` (alignment, the key and the dialog rule read them) but
   // are attributes the page sets: said as such. A role that comes with another tag is that tag's. A testid is not
   // (`testidChange`).

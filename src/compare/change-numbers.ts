@@ -3,6 +3,7 @@
 // is lines of the diff, and a change names the lines that are its own. Pure.
 
 import type { EditSubject } from "../review/types.js";
+import type { ToldPair } from "./anchor.js";
 import type { Entry } from "./list.js";
 import type { Place } from "./look-entry.js";
 import type { Row } from "./rows.js";
@@ -27,6 +28,8 @@ export type CodePiece = Omit<Piece, "role">;
 /** A change as the site has to know it. */
 export interface ToldChangeMark {
   n: number;
+  /** What its card is headed. */
+  name?: string;
   accepted: boolean;
   /** The pieces of the diff it is made of. */
   pieces: Piece[];
@@ -35,6 +38,8 @@ export interface ToldChangeMark {
 /** The branch as it was told, and where the person is in it. */
 export interface ChangesTold {
   list: readonly ToldChangeMark[];
+  /** Which element of base is which of the branch, where the telling says it. */
+  same?: readonly ToldPair[];
   /**
    * The open change; null — none is. `look` — the place it is looked at by, once the way there was walked; null — its telling names
    * none, or the way is not over: the page may have another element of those words meanwhile.
@@ -85,8 +90,8 @@ export function changesOfRows(
  * The differences on screen this very code made: by its main lines, for sure, and by no other's. One that may be another edit's, one
  * another change's main lines made as well, one made by lines two changes call their point, one that is its for want of another edit
  * — none of them is its place. Nor is an
- * element with several differences in it (`reworked`): that some of them are this code's says nothing of the others, and the person
- * would be shown the whole of it — the card another change took out, under the name of a section that is not drawn today.
+ * element with several differences in it (`reworked`) unless some of its lines are told to be this very code's: else the person would be
+ * shown the whole of it for nothing — the card another change took out, under the name of a section that is not drawn today.
  */
 export function madeBy(rows: readonly Row[], { own, others }: CodeOf): Entry[] {
   const edits = rows.flatMap((r) => ("edit" in r ? [r.edit] : []));
@@ -99,6 +104,21 @@ export function madeBy(rows: readonly Row[], { own, others }: CodeOf): Entry[] {
             !r.maybe.has(e.uid) && !r.answered.has(e.uid) && !r.edit.byDefault?.includes(e.uid),
         ),
       );
+  /** Of such an element's lines, some are told to be this code's: the difference it made is in there. */
+  const inside = new Set(
+    by(own).flatMap((e) =>
+      edits.some(
+        (r) =>
+          r.edit.lines?.[e.uid]?.own.length &&
+          r.edit.parts.some((x) => own.some((p) => shares(x, p))) &&
+          !r.edit.parts.some((x) => others.some((p) => shares(x, p))),
+      )
+        ? [e.uid]
+        : [],
+    ),
+  );
   const theirs = new Set(by(others).map((e) => e.uid));
-  return [...new Set(by(own))].filter((e) => e.kind !== "reworked" && !theirs.has(e.uid));
+  return [...new Set(by(own))].filter((e) =>
+    e.kind === "reworked" ? inside.has(e.uid) : !theirs.has(e.uid),
+  );
 }

@@ -8,7 +8,9 @@ import type { Anchor } from "../compare/anchor.js";
 import {
   ALL_ANSWERS,
   ANSWER_STATES,
+  dateShift,
   EDIT_KEYS,
+  isKeeperStep,
   isPageKey,
   isStepKey,
   STEP_KEYS,
@@ -114,6 +116,24 @@ const DATA_STEP = {
 };
 export const DataStepSchema = z.object(DATA_STEP);
 
+/** One line, whole before the person who allows it: nothing hides behind a line break or a character nobody sees. */
+const line = z
+  .string()
+  .trim()
+  .min(1, "cannot be empty")
+  .max(300, "at most 300 characters")
+  .regex(/^[^\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+$/u, "one line of plain text");
+/** What a `command` step runs, for the file and for the keeper's routes alike. */
+const COMMAND = {
+  run: line,
+  cwd: line
+    .refine((d) => !d.startsWith("/") && !d.split(/[\\/]/).includes(".."), {
+      message: "a folder of the repository, from its root, e.g. apps/api",
+    })
+    .optional(),
+};
+export const CommandSchema = z.object(COMMAND);
+
 /** The methods a page can send: a browser refuses CONNECT and TRACE. */
 const REQUEST_METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"];
 /** Twinfork's own addresses and headers on a version's origin (src/compare/protocol.ts): no request of the app's. */
@@ -191,6 +211,7 @@ const StepSchema: z.ZodType<Step> = z.discriminatedUnion(
       at: PointSchema.optional(),
       count: z.number().int().min(2).max(3).optional(),
     }),
+    z.object({ type: z.literal("hover"), target: AnchorSchema, at: PointSchema.optional() }),
     z.object({
       type: z.literal("input"),
       target: AnchorSchema,
@@ -276,16 +297,40 @@ const StepSchema: z.ZodType<Step> = z.discriminatedUnion(
       }),
     // Rows put alike into both versions' own databases (src/db/rows.ts).
     z.object({ type: z.literal("data"), ...DATA_STEP }),
+    // The clock of the pages opened next, alike in both versions (src/agent/clock.ts).
+    z.object({
+      type: z.literal("date"),
+      date: z.string().refine((d) => d === "real" || dateShift(d, Date.now()) !== null, {
+        message: "a day “2026-03-01” or a minute of it “2026-03-01T23:55”",
+      }),
+    }),
+    z.object({ type: z.literal("command"), ...COMMAND, when: line }),
     RequestStepSchema,
   ],
   { error: `unknown step type: use ${STEP_TYPES.join(", ")}` },
 );
 
+/** Steps a page feels only once it is opened after them, and why. */
+const NEEDS_GOTO = {
+  date: "a page takes the date as it is opened",
+  command: "a page shows what the command did once it is opened again",
+};
+
 const ScenarioSchema = z.object({
   version: z.literal(1, { error: "format version is 1" }).optional(),
   name: z.string().optional(),
   start: startPath,
-  steps: z.array(StepSchema),
+  steps: z.array(StepSchema).superRefine((steps, ctx) => {
+    // A page that is open keeps the clock it was opened with: a date nothing opens a page after would show nothing.
+    // Nor does it show what a command wrote until it is opened anew.
+    for (const [i, s] of steps.entries())
+      if (s.type in NEEDS_GOTO && steps.slice(i + 1).find((x) => !isKeeperStep(x))?.type !== "goto")
+        ctx.addIssue({
+          code: "custom",
+          path: [i],
+          message: `add a goto after it: ${NEEDS_GOTO[s.type as keyof typeof NEEDS_GOTO]}`,
+        });
+  }),
   marks: z
     .array(
       z.object({
@@ -345,11 +390,13 @@ export type ParseResult = { ok: true; scenario: ScenarioFile } | { ok: false; er
 
 /**
  * Validate a scenario file. `defaults` fills what a hand-written file may leave out: the name
- * (the file name) and the source (the folder it lies in) — the store always says both.
+ * (the file name) and the source (the folder it lies in) — the store always says both. `told` — the steps are a reason's: only
+ * there may a command stand, for only the card of a change asks the person before it runs.
  */
 export function parseScenario(
   json: unknown,
   defaults: { name?: string; source?: ScenarioSource } = {},
+  told = false,
 ): ParseResult {
   if (typeof json !== "object" || json === null || Array.isArray(json)) {
     return { ok: false, error: "The file must be a JSON object: { start, steps, … }" };
@@ -361,6 +408,12 @@ export function parseScenario(
     return { ok: false, error: `${where(issue.path, json)}: ${wording(issue)}` };
   }
   const d = parsed.data;
+  const command = told ? -1 : d.steps.findIndex((s) => s.type === "command");
+  if (command >= 0)
+    return {
+      ok: false,
+      error: `Step ${command + 1} (command): a command stands in the \`scenario\` of a reason in .twinfork/reasons.json — the card of that change asks the person before it runs`,
+    };
   const name = d.name ?? defaults.name;
   if (!name) return { ok: false, error: "Field “name”: missing field" };
   if (name.length > NAME_MAX || !NAME_RE.test(name)) {

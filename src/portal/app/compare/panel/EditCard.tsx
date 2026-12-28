@@ -152,16 +152,19 @@ function useNames(): (pages: readonly string[] | undefined) => string[] {
   return (pages) => [...new Set((pages ?? []).map((p) => pageName(p, links)))];
 }
 
-/** Where an edit not shown was looked for, in words; undefined — none of its pages was open yet, or it is found by now. */
-function useLookedFor(edit: EditSubject): string | undefined {
-  const { looked, unread } = edit;
+/**
+ * Where an edit not shown was looked for, a line each, and what Twinfork cannot read there; none — none of its pages was open
+ * yet, or it is found by now.
+ */
+function useLookedFor(edit: EditSubject): string[] {
+  const { looked } = edit;
   const names = useNames();
   const walk = useWalk(edit);
   const { places } = useCompare().state;
-  if (placesOfEdit(places, edit.uid)?.way) return undefined;
-  if (walk?.state === "done" && walk.tried) return EDIT_WORDS.notBehind(walk.tried);
-  if (unread?.length) return EDIT_WORDS.unread(names(unread));
-  return looked?.length ? EDIT_WORDS.notThere(names(looked)) : undefined;
+  if (placesOfEdit(places, edit.uid)?.way) return [];
+  const cannot = EDIT_WORDS.unread(edit, names);
+  if (walk?.state === "done" && walk.tried) return [EDIT_WORDS.notBehind(walk.tried), ...cannot];
+  return looked?.length ? [EDIT_WORDS.notThere(names(looked)), ...cannot] : cannot;
 }
 
 /** The quiet lines under the name: the kind and the place, whether it was seen, what the round says of it. */
@@ -175,6 +178,8 @@ function EditLines({ row, mark, open }: { row: EditRow; mark: Mark; open: boolea
   const how = howSeen(row);
   const item = useReviewView()?.byId.get(row.uid);
   const lookedFor = useLookedFor(edit);
+  // The page was opened and nothing of it is there: said where, not «not yet».
+  const [looked, ...cannot] = how === "no" ? lookedFor : [];
   return (
     <>
       <Line>
@@ -199,11 +204,11 @@ function EditLines({ row, mark, open }: { row: EditRow; mark: Mark; open: boolea
       {edit.tier !== "nothing" && (
         <Seen
           how={how}
-          // The page was opened and nothing of it is there: said where, not «not yet».
-          looked={how === "no" ? lookedFor : undefined}
+          looked={looked}
           note={toldBy(edit) ?? (how === "no" && maybe > 0 ? EDIT_WORDS.maybe(maybe) : undefined)}
         />
       )}
+      {edit.tier !== "nothing" && cannot.map((line) => <Seen key={line} how="no" looked={line} />)}
       {(edit.notes ?? []).map((n) => (
         <Line key={`${n.file}:${n.line}`} className="text-kind-changed-ink">
           {n.reads ? UNSHOWN.stillRead(n.reads) : n.beyond ? UNSHOWN.beyondTag(n.beyond) : null}
@@ -429,7 +434,7 @@ function Places({ row, at }: { row: EditRow; at: Entry | undefined }) {
 
 /** Its page is open and does not show it: what is left is the person's to do there, or to look for. */
 function NeedsAction({ row: { edit }, row }: { row: EditRow }) {
-  // A page the comparison does not read whole asks for a look, not for an action.
+  // Of a page the comparison does not read whole the card has said why, and its main button asks the agent.
   if (useWay(row)?.kind !== "action" || edit.unread?.length) return null;
   return (
     <p className="m-0 mt-1 text-meta text-muted-foreground">

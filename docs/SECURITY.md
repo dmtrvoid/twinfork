@@ -44,6 +44,11 @@ not `*`; `listenLoopback` in `src/ports.ts`), a version's Postgres — on `local
   refused, but that is not a protection against them: **a local process will set the header itself and get the password**, as it would
   read it in `config.yml` (pinned by a proxy test). So the password must be a test one. The login mode is changed by `POST /api/pairs/<hash>/login` under the token; `GET /view`
   changes nothing.
+- **“Sign in myself”:** what you type goes to the app in a window of its own; the portal hears only that a version is signed in. What the app keeps
+  in that tab (`sessionStorage`) goes to the version's own page over a channel of its origin, not through the portal.
+- **The test user's session**, where the script of `login.create` made one (`TWINFORK_SESSION`), is a file of mode 0600 beside the version's
+  folder. It is put into the browser by a page of the proxy (`/__twinfork/session`) under the same rule as the password: only for a page of that
+  version, not for another site; a local process can ask for it as well. It opens the review's own databases, nothing else.
 - **Agent → portal:** `postMessage` only to the portal's exact origin.
 
 ## What it strips and what it changes in the app's responses

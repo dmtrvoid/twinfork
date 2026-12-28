@@ -31,5 +31,6 @@ export type ManagerPort = Pick<
   | "savePoint"
   | "resetTo"
   | "putRows"
+  | "runCommandStep"
 > &
   ManagerEvents;

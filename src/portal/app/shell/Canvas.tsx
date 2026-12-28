@@ -9,18 +9,24 @@ import type { Side } from "../../../types.js";
 
 export function Canvas({
   version,
+  inUse = false,
   className,
   children,
   ...rest
-}: { version?: Side | null } & ComponentProps<"section">) {
+}: {
+  version?: Side | null;
+  /** The person uses the site itself: the frame says so in white, not in a version's colour. */
+  inUse?: boolean;
+} & ComponentProps<"section">) {
   return (
     <section
       data-testid="canvas"
+      data-in-use={inUse || undefined}
       data-version={version ?? undefined}
       className={cn(
         "relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden",
         WORK_PANE,
-        version && SIDE_RING[version],
+        version && (inUse ? "ring-version ring-foreground" : SIDE_RING[version]),
         !version && "shadow-edge",
         className,
       )}

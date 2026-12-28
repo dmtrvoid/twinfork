@@ -63,6 +63,8 @@ export class WayCheck {
 
   /** What the way comes to. One being tried now is not tried twice; `anew` — one tried before is. */
   check(item: PlayItem, anew = false): Promise<ResultLine> {
+    // The pages here share the test user's session, and the data has that user.
+    if (item.signedOut && this.host.login) return Promise.resolve(uncheckedLine(item, "signedOut"));
     const { name, start, steps, looks } = item;
     const key = JSON.stringify([name, start, steps, looks?.map((x) => [x.name, x.look])]);
     const had = this.told.get(key);

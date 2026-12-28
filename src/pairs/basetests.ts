@@ -55,6 +55,7 @@ import {
   testsDatabaseFromTemplate,
   testsDatabaseUrl,
 } from "../db/testdb.js";
+import { detectTest } from "../detect/index.js";
 import { otherDatabases, otherDatabaseWords } from "../detect/other-db.js";
 import { fsProject } from "../detect/types.js";
 import { buildEnv, databaseService } from "../env.js";
@@ -112,6 +113,8 @@ export class BaseTestsRunner extends EventEmitter<{ change: [string] }> {
   private readonly line = new Serial();
   /** How long each pair's last finished run took, per mode, ms. */
   private readonly durations = new Map<string, Partial<Record<TestsMode, number>>>();
+  /** The command of a pair whose config has no `test` line, by the pair's commits. */
+  private readonly found = new Map<string, { key: string; test: Config["test"] }>();
   /** The pairs' «Run on every commit» set on the screen (on when absent). */
   private readonly auto = new Map<string, boolean>();
   /** A — base's version of a file on base's own code — by base commit, command and file: the same for every pair. */
@@ -142,6 +145,22 @@ export class BaseTestsRunner extends EventEmitter<{ change: [string] }> {
     pairs.on("removed", (hash) => this.drop(hash));
     pairs.beforeStop((pair) => this.takeCopy(pair));
     for (const pair of current) this.look(pair);
+  }
+
+  /** How the pair's tests run; none — they do not: `test: null` in the config, or the project has none. */
+  testOf(pair: Pair, config: Config = this.config()): Config["test"] {
+    if (config.test !== undefined) return config.test;
+    // No line is no word of the person's: the config was written before the field, or when the project had no tests. They run
+    // as `init` would have them run on base today; a branch that brings the first — past a script base does not have.
+    const key = keyOf(pair);
+    const had = this.found.get(pair.hash);
+    if (had?.key === key) return had.test;
+    const { base, branch } = pair.sides;
+    if (!existsSync(base.dir) || !existsSync(branch.dir)) return undefined;
+    const test =
+      detectTest(fsProject(base.dir)) ?? detectTest(fsProject(branch.dir), { past: true });
+    this.found.set(pair.hash, { key, test });
+    return test;
   }
 
   /** The pair's run, if one goes, is cut short and has ended: none of its commands writes to the pair's folder any more. */
@@ -199,10 +218,10 @@ export class BaseTestsRunner extends EventEmitter<{ change: [string] }> {
     } catch {
       return; // a broken config is said by the pair's own steps
     }
-    const test = config.test;
     const up = pair.desired === "running" && pair.status === "ready";
+    const test = up ? this.testOf(pair, config) : undefined;
     const have = this.states.get(pair.hash);
-    if (!test || !up) {
+    if (!test) {
       // Stopped or off: a run in flight is cut short, the state it leaves says «running» no more.
       if (this.runs.has(pair.hash)) this.cut(pair.hash);
       return;
@@ -263,10 +282,11 @@ export class BaseTestsRunner extends EventEmitter<{ change: [string] }> {
   /** The pair is gone (its stop took the copy away): its state is forgotten. */
   private drop(hash: string): void {
     this.states.delete(hash);
+    this.found.delete(hash);
   }
 
   private async run(pair: Pair, config: Config, signal: AbortSignal, wait = false): Promise<void> {
-    const test = config.test;
+    const test = this.testOf(pair, config);
     if (!test) return;
     const key = keyOf(pair);
     const log = logFile(pair);
@@ -635,7 +655,9 @@ export class BaseTestsRunner extends EventEmitter<{ change: [string] }> {
           ...(run?.cases.length ? { passed: passedOf(run) } : {}),
           ...(typeof a === "boolean" ? { a } : {}),
           ...(typeof d === "boolean" ? { d } : {}),
-          ...(a === "unclear" || d === "unclear" ? { unclear: true as const } : {}),
+          // With a report the command that failed and named no test gave no result there (the runner is not on base): what a
+          // report would tell is not asked for again.
+          ...(!report && (a === "unclear" || d === "unclear") ? { unclear: true as const } : {}),
         };
       }
       // A test that differs reaches several changed files, and another test calls some of them the same: those files alone are laid

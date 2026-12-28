@@ -132,6 +132,11 @@ export const SVG_PRINT_ELEMENTS = 1000;
 export const LOOK_COLOURS = "colours";
 /** … and the one that holds its own font: size, weight, style, first family — «20px 700 italic Inter». */
 export const LOOK_FONT = "font";
+/**
+ * … and the one that says how the blocks inside it stand: `row` — side by side, `column` — one under another. None — fewer than two
+ * blocks, or neither (several lines of them): how they stand is not known, compared with nothing.
+ */
+export const LOOK_LAYOUT = "layout";
 /** A look caught in motion — a transition or an animation of it ran as the snapshot was taken: unknown, compared with nothing. */
 export const LOOK_MOVING = "?";
 
@@ -614,6 +619,11 @@ export const WAYS_CHECK_MS = 30_000;
 /** The replay: a route that reached its last step gets this long for its entry to show up on screen. */
 export const LANDING_MS = 2500;
 
+/** The services' log is read by the keeper: it is waited for no longer. */
+export const LOG_READ_MS = 3000;
+/** A difference in the log counts once it stood this long: one version writes its line a moment before the other. */
+export const LOG_REST_MS = 1000;
+
 /** The replay: after the last scenario of a queue the list is recomputed; it gets this long before it is counted. */
 export const QUEUE_SETTLE_MS = 700;
 
@@ -625,6 +635,12 @@ export const SHOW_HOLD_MS = 1300;
 export const SHOW_READ_MS = 1300;
 /** Then the mark presses, and the step is taken this much later: the press is seen before the page changes under it. */
 export const SHOW_TAP_MS = 500;
+/**
+ * A step taken, the window stays a little dim and the page is seen to change: the next place is gone out round no sooner than this…
+ */
+export const SHOW_BREATH_MS = 450;
+/** …and with no next place by then the window comes back: a page that takes long is not looked at through glass. */
+export const SHOW_BETWEEN_MS = 2500;
 /** The line under a step names the element, and what is typed in it, no longer than this. */
 export const SHOW_NAME_MAX = 48;
 /** One version has the element: the other gets this long to say it has it too. */
@@ -633,6 +649,16 @@ export const SHOW_SIDE_WAIT_MS = 600;
 export const SHOW_PLACE_WAIT_MS = 1500;
 /** The place a way led to, once brought into view: what lies over it (a menu closing, a panel sliding in) gets this long to go. */
 export const SIGHT_LOOK_MS = 1500;
+/** How a place is drawn is read of no more elements than this: a page whole is the list's to compare. */
+export const DRAWN_MAX = 300;
+/** Of two versions of a place, a line or a box this many px apart is drawn in the same spot: a font's rounding, a scrollbar. */
+export const DRAWN_APART_PX = 3;
+/** A box scrolled this many px further in one version shows other rows there: less is a rounding, a row a line taller. */
+export const SCROLLED_APART_PX = 20;
+/** What is drawn at a place seen is read once it stood still this long… */
+export const DRAWN_STILL_MS = 150;
+/** …and no later than this: past it nothing is said. */
+export const DRAWN_WAIT_MS = 1500;
 /** Whether it is seen is waited for no longer: found, brought, looked at. */
 export const SIGHT_WAIT_MS = 4500;
 /** A press of the person in the page during a show: this long to hear what it was before the next step. */
@@ -712,6 +738,8 @@ export const TELLING_STRING_MIN = 4;
 
 /** The step engine: how long an agent may look for a step's target. */
 export const STEP_TIMEOUT_MS = 5000;
+/** A command a scenario runs: a job over the review's few rows ends well within it. */
+export const COMMAND_STEP_MS = 60_000;
 
 /**
  * The proxy: a JSON answer larger than this, on the wire or decoded, is not read: its trace has no

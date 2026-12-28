@@ -2,6 +2,7 @@
 // proxies and the backend watching, and a status-only portal answers 503.
 //   POST login      {on}: the login mode of the pair — the versions sign in with the test user (`on`)
 //                   or open anonymous; a change, so a POST under the token. /view only reads it
+//        login/guest {on}: logged out while a change only a guest sees is shown, whatever the mode
 //   GET  view       proxies of both versions for the screen
 //   GET  answers    what each version's proxy last gave a page request (why its agent is silent)
 //   POST answer-rules  {method?, path, state}: a scenario's answer step, from the portal's player — the only way a
@@ -45,7 +46,7 @@ import { isTestsMode, setTestsMode } from "../pairs/tests-mode.js";
 import { parseRule } from "../proxy/answers.js";
 import { NotReadyError, type ProxyRegistry } from "../proxy/registry.js";
 import { type PairCtx, type Route, readJson, send } from "../router.js";
-import { SIDES } from "../types.js";
+import { type Pair, SIDES } from "../types.js";
 import { liveRow } from "./pair-route.js";
 
 /** No observer for the pair: nothing of what it wrote is known. */
@@ -97,10 +98,10 @@ const isObservedAction = (a: unknown): a is ObservedAction => {
   );
 };
 
-/** The project asked for tests of base (the `test` field of its config); a config that does not read says no. */
-function testsOn(root: string): boolean {
+/** The pair's tests run (the config's `test`, or the project's own with no line there); a config that does not read says no. */
+function testsOn(runner: BaseTestsRunner, pair: Pair): boolean {
   try {
-    return !!loadConfig(root).test;
+    return !!runner.testOf(pair);
   } catch {
     return false;
   }
@@ -115,6 +116,12 @@ export function compareRoutes(
       const { on } = (await readJson(req)) as { on?: unknown };
       if (typeof on !== "boolean") return send(res, 400, { error: "on: true or false required" });
       live.proxies.setLogin(pair, loadConfig(root), on);
+      send(res, 200, { ok: true });
+    }),
+    liveRow(compare, "POST", "login/guest", async ({ req, res, pair }, live) => {
+      const { on } = (await readJson(req)) as { on?: unknown };
+      if (typeof on !== "boolean") return send(res, 400, { error: "on: true or false required" });
+      live.proxies.setGuest(pair, loadConfig(root), on);
       send(res, 200, { ok: true });
     }),
     liveRow(compare, "GET", "view", async ({ req, res, pair }, live) => {
@@ -142,6 +149,14 @@ export function compareRoutes(
       const rule = parseRule(await readJson(req));
       if (typeof rule === "string") return send(res, 400, { error: `not an answer rule: ${rule}` });
       if (!live.proxies.setAnswer(pair.hash, rule))
+        return send(res, 409, { error: "the pair's proxies are not running" });
+      send(res, 200, { ok: true });
+    }),
+    liveRow(compare, "POST", "clock", async ({ req, res, pair }, live) => {
+      const { shift } = ((await readJson(req)) ?? {}) as { shift?: unknown };
+      if (shift !== null && !Number.isSafeInteger(shift))
+        return send(res, 400, { error: "shift — how far the clock is moved, ms, or null" });
+      if (!live.proxies.setClock(pair.hash, shift as number | null))
         return send(res, 409, { error: "the pair's proxies are not running" });
       send(res, 200, { ok: true });
     }),
@@ -205,11 +220,15 @@ export function compareRoutes(
     ),
     liveRow(compare, "GET", "basetests", async ({ res, pair }, live) => {
       const state = live.basetests.get(pair.hash);
-      const reply: BaseTestsReply = { on: testsOn(root), ...(state ? { state } : {}) };
+      const reply: BaseTestsReply = {
+        on: testsOn(live.basetests, pair),
+        ...(state ? { state } : {}),
+      };
       send(res, 200, reply);
     }),
     liveRow(compare, "POST", "basetests", async ({ res, pair }, live) => {
-      if (!testsOn(root)) return send(res, 409, { error: "the config has no `test` field" });
+      if (!testsOn(live.basetests, pair))
+        return send(res, 409, { error: "the project has no test command" });
       live.basetests.again(pair);
       send(res, 200, { ok: true });
     }),
@@ -219,7 +238,8 @@ export function compareRoutes(
       send(res, 200, { ok: true });
     }),
     liveRow(compare, "POST", "basetests/mode", async ({ req, res, pair }, live) => {
-      if (!testsOn(root)) return send(res, 409, { error: "the config has no `test` field" });
+      if (!testsOn(live.basetests, pair))
+        return send(res, 409, { error: "the project has no test command" });
       const { mode } = (await readJson(req)) as { mode?: unknown };
       if (!isTestsMode(mode)) return send(res, 400, { error: "mode: all or affected required" });
       setTestsMode(root, mode);

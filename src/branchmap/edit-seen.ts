@@ -61,6 +61,8 @@ export interface Difference {
     name?: string;
     /** Of an element: by what of the component's markup it is on the page, in each version that has it; null — not told there. */
     by?: ElementCode["by"];
+    /** Of an element: the component is not its own, it stands inside the block (`ElementCode.inside`). */
+    inside?: true;
   };
   /** Of an element: the classes one version alone gives it. */
   classes?: readonly string[];
@@ -256,13 +258,24 @@ function wornBy(
   return out;
 }
 
-const textOf = (e: BranchEdit, facts: CodeFacts): string =>
+/** The words and numbers of a text that tell by themselves; not one cut short («Starter…»). */
+const valuesIn = (text: string): string[] =>
+  (text.match(/[\p{L}\p{N}]+(?:[.,_-][\p{L}\p{N}]+)*…?/gu) ?? []).filter(
+    (w) => !w.endsWith("…") && (w.length >= 3 || /\d\d/.test(w)),
+  );
+
+/** The lines the edit has in one version. */
+const textOn = (e: BranchEdit, side: Side, facts: CodeFacts): string =>
   e.parts
-    .flatMap((p) => [
-      ...numbers(p.start, p.end).map((n) => facts.line(p.file, "branch", n)),
-      ...numbers(p.oldStart, p.oldEnd).map((n) => facts.line(p.file, "base", n)),
-    ])
+    .flatMap((p) =>
+      (side === "branch" ? numbers(p.start, p.end) : numbers(p.oldStart, p.oldEnd)).map((n) =>
+        facts.line(p.file, side, n),
+      ),
+    )
     .join("\n");
+
+const textOf = (e: BranchEdit, facts: CodeFacts): string =>
+  `${textOn(e, "branch", facts)}\n${textOn(e, "base", facts)}`;
 
 const numbers = (from: number, to: number): number[] =>
   Array.from({ length: Math.max(0, to - from + 1) }, (_, i) => from + i);
@@ -433,10 +446,44 @@ function tieOf(
     if (d.kind !== "added") for (const b of bodies(other)) held.push(...holding(file, other, b));
     const tie = among("code", held);
     if (!tie) return tie;
+    // A component both versions have, inside a block one alone has: the block shows it with nothing beside it to tell its edit by.
+    if (c.inside && bodies(other).length)
+      return {
+        by: "code",
+        edits: [],
+        maybe: [...tie.edits, ...(tie.maybe ?? [])].sort((a, b) => a - b),
+      };
+    const wrote = byWritten(tie);
+    if (wrote) return wrote;
     const near = tie.edits.filter((i) => d.waits || facts.beside(edits[i]?.parts ?? [], c));
     // The one edit of the branch: what else would it be.
     if (items.length === 1) return near.length ? { ...tie, byDefault: true } : tie;
     return unsureOf(tie, near);
+  };
+  /**
+   * Words that became others in a component one edit draws, and another edit's lines are what says them — the old ones in base,
+   * the new ones in the branch: that one's data made the difference, and the component's edit is a part of it at most.
+   */
+  const byWritten = (drew: Tie): Tie | null => {
+    if (d.kind !== "changed") return null;
+    const [was, now, ...more] = (d.detail ?? "").split(" → ").map(valuesIn);
+    if (!was || !now || more.length) return null;
+    const gone = was.filter((w) => !now.includes(w));
+    const came = now.filter((w) => !was.includes(w));
+    if (!gone.length || !came.length) return null;
+    const says = (i: number, side: Side, value: string) =>
+      wholeWordRe(value).test(textOn(edits[i] as BranchEdit, side, facts));
+    const drawn = [...drew.edits, ...(drew.maybe ?? [])];
+    if (
+      drawn.some(
+        (i) => came.some((w) => says(i, "branch", w)) || gone.some((w) => says(i, "base", w)),
+      )
+    )
+      return null;
+    const wrote = items.filter(
+      (i) => gone.every((w) => says(i, "base", w)) && came.every((w) => says(i, "branch", w)),
+    );
+    return wrote.length === 1 ? { by: "text", edits: wrote, maybe: drawn } : null;
   };
   const byRequest = (): Tie | null => {
     const m = /\b(GET|POST|PUT|PATCH|DELETE)\s+(\/\S+)/.exec(d.label);

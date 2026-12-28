@@ -3,7 +3,7 @@
 import { clip } from "../text/labels.js";
 import { SHOW_NAME_MAX } from "../text/rules.js";
 import type { Anchor } from "./anchor.js";
-import { keysText, keyWords, type Step } from "./steps.js";
+import { commandName, keysText, keyWords, type Step } from "./steps.js";
 
 const cut = (s: string) => clip(s, SHOW_NAME_MAX);
 
@@ -22,6 +22,8 @@ function stepDoing(s: Step, page: string | null): string {
   switch (s.type) {
     case "click":
       return `${PRESSING[s.count ?? 1] ?? "pressing"} ${called(s.target, page)}`;
+    case "hover":
+      return `pointing at ${called(s.target, page)}`;
     case "input":
       return s.secret
         ? `typing the password in ${called(s.target, null)}`
@@ -32,6 +34,8 @@ function stepDoing(s: Step, page: string | null): string {
       return `pressing ${keyWords(s)}`;
     case "drag":
       return `dragging ${called(s.target, page)} to ${called(s.to, null)}`;
+    case "command":
+      return `running «${cut(commandName(s.run))}»`;
     default:
       return "taking a step";
   }

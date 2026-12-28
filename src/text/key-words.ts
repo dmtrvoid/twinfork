@@ -15,13 +15,13 @@ export interface KeyWord {
 export const KEY_WORDS = {
   "toggle-side": { group: "Versions and view", label: "Switch version", note: "base ⇄ branch" },
   "toggle-mode": { group: "Versions and view", label: "Overlay / Side by side" },
-  "toggle-highlight": { group: "Versions and view", label: "Highlights on / off" },
+  "toggle-highlight": { group: "Versions and view", label: "Use the site / back to the changes" },
   "toggle-mirror": { group: "Versions and view", label: "Mirror clicks on / off" },
   record: { group: "Scenarios", label: "Record scenario" },
   "fold-sidebar": { group: "Panels", label: "Fold the sidebar" },
   "fold-toolbar": { group: "Panels", label: "Fold the toolbar" },
   focus: { group: "Panels", label: "Focus: fold everything, press again to bring back" },
-  close: { group: "Panels", label: "Close the comment box or the lens" },
+  close: { group: "Panels", label: "Close the comment box or the lens, back to the change" },
   next: { group: "Items", label: "Next item" },
   prev: { group: "Items", label: "Previous item" },
   "row-next": {
@@ -80,6 +80,7 @@ export const KEY_HINT = {
 
 /** What opens a change from the page (src/agent/pick.ts), in the sheet «?»: presses, not keys of the table. */
 export const PAGE_PRESSES: ReadonlyArray<{ caps: readonly string[][]; label: string }> = [
-  { caps: [["Click"]], label: "On a change’s number: open that change" },
-  { caps: [["⌘", "Click"]], label: "On an outlined place: open its change" },
+  { caps: [["Click"]], label: "On a change: open it" },
+  { caps: [["Click"], ["J", "K"]], label: "Past the changes, or J and K together: frame them all" },
+  { caps: [["⌘", "Click"]], label: "Press the site itself" },
 ];

@@ -112,6 +112,11 @@ export class Mirror {
     if (this.recorder.settleTyping()) this.actionWindow.cut();
   }
 
+  /** The page went to another address by itself: the code of that part of the app may be on its way (Network.codeComes). */
+  moved() {
+    void this.net.codeComes();
+  }
+
   /** The page's network is quiet (Page.drawn). */
   get networkIdle(): boolean {
     return this.net.idle;

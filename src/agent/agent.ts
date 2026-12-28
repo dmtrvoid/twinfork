@@ -3,7 +3,6 @@
 // draws the highlight the portal sends, logs in with the test user and keeps this version's
 // cookies apart. It talks only to the portal origin from its config, only via postMessage.
 // This file only wires the parts together; each part lives in its own module.
-
 import {
   type AgentConfig,
   DATA_FRAME,
@@ -13,6 +12,7 @@ import {
   type PortalMessage,
   PRESS_FRAME,
   SIGN_IN_FRAME,
+  SIGNED_LOOK_FRAME,
   VAULT_FRAME,
   WALK_FRAME,
 } from "../compare/protocol.js";
@@ -21,19 +21,20 @@ import { watchAsking } from "./asking.js";
 import { watchBlocking } from "./blocking.js";
 import { watchShadowRoots } from "./capture.js";
 import { openChannel } from "./channel.js";
+import { realNow, shiftClock } from "./clock.js";
 import { readConfig } from "./config.js";
 import { isolateCookies } from "./cookies.js";
 import { Cursor } from "./cursor.js";
 import { startDataLook } from "./data-look.js";
 import { here } from "./dom.js";
 import { watchFailing } from "./failing.js";
-import { forgetStorage } from "./forget.js";
+import { HandSigning, watchHandSignIn } from "./hand-sign-in.js";
 import { forwardHotkeys } from "./hotkeys.js";
 import { HoverStates } from "./hover-states.js";
 import { locate } from "./locate.js";
 import { AutoLogin, pageEnv } from "./login.js";
 import { Mirror } from "./mirror.js";
-import { DrawnModules, LoadedModules, PassingStates } from "./modules.js";
+import { DrawnModules, LoadedModules } from "./modules.js";
 import { Navigation } from "./navigation.js";
 import { Overlay } from "./overlay.js";
 import { setOwn } from "./own.js";
@@ -64,7 +65,8 @@ const sheets = cfg && installSheetsFence();
 
 if (cfg && window.parent !== window && !(window as { __twinforkAgent?: boolean }).__twinforkAgent) {
   (window as { __twinforkAgent?: boolean }).__twinforkAgent = true;
-  isolateCookies(cfg.cookiePrefix);
+  isolateCookies(cfg.cookiePrefix, cfg.clock);
+  if (cfg.clock) shiftClock(window, cfg.clock);
   // Each sign-in out of sight has a name of its own: the tab keeps what the one before came to.
   const frame = window.name.startsWith(SIGN_IN_FRAME) ? SIGN_IN_FRAME : window.name;
   // Every frame of a version draws from its one sequence; only the one the person sees moves it on (random.ts).
@@ -75,6 +77,7 @@ if (cfg && window.parent !== window && !(window as { __twinforkAgent?: boolean }
     PRESS_FRAME,
     VAULT_FRAME,
     SIGN_IN_FRAME,
+    SIGNED_LOOK_FRAME,
     WALK_FRAME,
   ].includes(frame);
   if (cfg.random) installSameRandom(window, cfg.random, seen);
@@ -90,12 +93,20 @@ if (cfg && window.parent !== window && !(window as { __twinforkAgent?: boolean }
   else if (window.name === PRESS_FRAME) startPressLook(cfg);
   // The test user signs in out of sight, by the agent and the rules of a version on screen.
   else if (frame === SIGN_IN_FRAME) start({ ...cfg, login: cfg.signIn ?? null }, window.name);
-  else {
+  // Opened by the window the person signs in in, which reads it itself.
+  else if (frame === SIGNED_LOOK_FRAME) {
+  } else {
     // A change's way walked out of sight: the same agent too, on a page nothing outlasts.
     const walked = walkAround(window);
     if (walked) keepWalkApart(cfg, walked);
     start(cfg);
   }
+}
+
+// A window of its own: the person's, to sign in in or to look at a version. Its scripts keep cookies where the frames read them.
+if (cfg && window.parent === window) {
+  isolateCookies(cfg.cookiePrefix, cfg.clock);
+  watchHandSignIn();
 }
 
 /** `signIn` — the name of the sign-in out of sight this document is of. */
@@ -115,19 +126,18 @@ function start(cfg: AgentConfig, signIn?: string) {
   sheets?.listen((what) => post({ type: "sheets-held", what }));
   const overlay = new Overlay();
   // Before every other listener here: what opens a change is no press of the page.
-  watchPicks(overlay, (i) => post({ type: "pick", seq: page.seq, i }));
+  watchPicks(overlay, {
+    pick: (p) => post({ type: "pick", seq: page.seq, ...p }),
+    aim: (n) => post({ type: "aim", n }),
+    endsShow: () => pointing.ends(),
+  });
   const preview = new StatePreview(overlay.root);
   const modules = new LoadedModules();
   const drawn = new DrawnModules();
   // A press or a key of the person is a step (a hover is none); a performed step
   // is one from its start — the snapshot it brings may come before its answer.
-  const passing = new PassingStates();
-  // What of that the pointer or the focus brought here.
   const hovering = new HoverStates();
-  const step = () => {
-    passing.step();
-    hovering.step();
-  };
+  const step = () => hovering.step();
   for (const type of ["pointerdown", "keydown"] as const) {
     addEventListener(type, (e) => e.isTrusted && step(), { capture: true, passive: true });
   }
@@ -157,10 +167,12 @@ function start(cfg: AgentConfig, signIn?: string) {
     pageEnv(
       (path) => navigation.go(path),
       () => (unanswered() ? null : answered),
+      cfg.login?.session,
     ),
     (on) => post({ type: "signs-in", on }),
     signIn,
   );
+  const signing = new HandSigning(() => post({ type: "hand-signed" }));
   /** When every request of the page had its answer last (Date.now). */
   let answered = 0;
 
@@ -189,7 +201,6 @@ function start(cfg: AgentConfig, signIn?: string) {
     login: () => login.state,
     unanswered: () => unanswered(),
     publish: (snapshot) => {
-      passing.published(snapshot);
       tell();
       post({
         type: "snapshot",
@@ -197,7 +208,7 @@ function start(cfg: AgentConfig, signIn?: string) {
           ...snapshot,
           ...(ahead() ? { ahead: true as const } : {}),
           // The element shown as in another state (`StatePreview`) is the portal's moment, as a hover is.
-          ...(hovering.published(snapshot, performance.now()) || preview.active
+          ...(hovering.published(snapshot, performance.now(), preview.active)
             ? { hovered: true as const }
             : {}),
         },
@@ -237,7 +248,7 @@ function start(cfg: AgentConfig, signIn?: string) {
     }
     reading = true;
     const at = page.snapshot?.path;
-    const inPassing = passing.take();
+    const by = hovering.take();
     // Both read the tree now, while it is what the snapshot shows.
     const nodes = page.snapshot?.nodes;
     const large = !!page.snapshot?.truncated;
@@ -250,16 +261,16 @@ function start(cfg: AgentConfig, signIn?: string) {
         // What the page drew, for the branch map.
         if (at === undefined) return;
         const cut = large || !!facts.cut;
-        const components = drawn.take(at, facts, inPassing, cut);
+        const components = drawn.take(at, facts, by, cut);
         const elements = places.map(({ nodes: _nodes, ...at }) => at);
-        const fresh = drawn.elements(at, elements, inPassing);
+        const fresh = drawn.elements(at, elements, by);
         if (components || fresh.length)
           post({
             type: "drawn",
             path: at,
             components: components ?? [],
             ...(fresh.length ? { elements: fresh } : {}),
-            ...(inPassing ? { passing: true } : {}),
+            ...(by === "hover" ? { passing: true } : {}),
             ...(cut ? { cut: true } : {}),
           });
       })
@@ -284,10 +295,14 @@ function start(cfg: AgentConfig, signIn?: string) {
       login.led(path);
       navigation.go(path, fresh);
     },
-    onRequest: (r, stack) => react.request(r, stack),
+    pointer: { hold: (el, at) => cursor.hold(el, at), carry: (el, at) => cursor.carry(el, at) },
+    onRequest: (r, stack) => {
+      hovering.asked(performance.now());
+      react.request(r, stack);
+    },
     onChannel: (_kind, _url, stack) => react.channel(stack),
     onAnswered: () => {
-      answered = Date.now();
+      answered = realNow();
       page.answered();
     },
     onScripted: () => page.answered(),
@@ -299,8 +314,12 @@ function start(cfg: AgentConfig, signIn?: string) {
     {
       post,
       page,
-      touched: () => hovering.touch(performance.now(), unanswered()),
+      touched: (byScroll) => hovering.touch(performance.now(), unanswered(), byScroll),
       settled: () => hovering.settled(performance.now(), () => page.capture()),
+      released: () => {
+        step();
+        page.schedule();
+      },
     },
     overlay.root,
   );
@@ -312,6 +331,7 @@ function start(cfg: AgentConfig, signIn?: string) {
       // Caused by an action or a performed step: it travels with that (told at once as its «nav»).
       if (moved && !mirror.absorbNav(path))
         post({ type: "nav", href: location.href, path, at, ...(traversed ? { traversed } : {}) });
+      if (moved) mirror.moved();
       login.check(at);
       page.schedule();
     },
@@ -360,6 +380,8 @@ function start(cfg: AgentConfig, signIn?: string) {
       if (el && m.state) preview.show(el, m.state);
       else preview.clear();
     },
+    soft: (m) => overlay.setSoft(m.on),
+    aimed: (m) => overlay.setAimed(m.n),
     blur: () => {
       picture.reset();
       viewport.blur();
@@ -387,10 +409,7 @@ function start(cfg: AgentConfig, signIn?: string) {
       );
     },
     "login-retry": () => login.retry(),
-    forget: () => {
-      login.forget();
-      forgetStorage();
-    },
+    "hand-sign-in": (m) => signing.wait(m.ask),
     perform: (m) => {
       step();
       overlay.lift();
@@ -416,7 +435,7 @@ function start(cfg: AgentConfig, signIn?: string) {
     "click-tag": (m) => cursor.setClickTag(m.on),
     "cursor-map": (m) => cursor.setMap(m),
     ghost: (m) => cursor.setGhost(m),
-    "ghost-off": (m) => cursor.ghostOff(m.release === true),
+    "ghost-off": (m) => cursor.ghostOff(m.release === true, m.resting === true),
     caret: (m) => cursor.setCaret(m),
     "caret-off": () => cursor.caretOff(),
     // Answered against the snapshot published now — the portal drops an answer of an older one.
@@ -443,6 +462,7 @@ function start(cfg: AgentConfig, signIn?: string) {
     // Back or Forward loaded this document.
     ...(load?.type === "back_forward" ? { traversed: true } : {}),
     ...(login.signsIn ? { signsIn: true } : {}),
+    ...(cfg.clock ? { dated: true } : {}),
   });
   if (cfg.login) setInterval(() => login.check(answered), 1000);
   const go = () => {

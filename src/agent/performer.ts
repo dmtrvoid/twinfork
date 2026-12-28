@@ -17,6 +17,7 @@ import {
   type TypedKey,
   targetOf,
 } from "../compare/steps.js";
+import { isPlainText, TEXT_ANSWER_MAX } from "../compare/text-answer.js";
 import { notDrawnStep } from "../text/not-drawn-words.js";
 import {
   ELEMENT_GONE,
@@ -28,6 +29,7 @@ import {
 import { ACTION_WINDOW_MS, CLICK_SETTLE_MS, CLICK_SETTLE_POLL_MS } from "../text/rules.js";
 import { askedSince } from "./asking.js";
 import { blockedIn, blockedOf } from "./blocking.js";
+import { realNow } from "./clock.js";
 import {
   clickAt,
   drawnText,
@@ -55,6 +57,7 @@ import { failedSince } from "./failing.js";
 import type { Network } from "./network.js";
 import { submitForm } from "./own-dom.js";
 import type { Page } from "./page.js";
+import type { StepPointer } from "./repeat.js";
 import { focusFor } from "./stand-in.js";
 import { secretOf } from "./step-rules.js";
 
@@ -75,6 +78,7 @@ export interface PerformerHost {
   login(): LoginState;
   /** SPA navigation with a real load as fallback; `fresh` — always a real load. */
   navigate(path: string, fresh: boolean): void;
+  pointer: StepPointer;
 }
 
 /** The field a typing step set, and its value at the next step (null — none yet). */
@@ -186,7 +190,7 @@ export class Performer {
       if (el && !not) return el;
       if (not && this.began !== mine) throw not;
       // Signing in takes its time: the deadline waits for it.
-      if (Date.now() > deadline && this.host.login() !== "trying") {
+      if (realNow() > deadline && this.host.login() !== "trying") {
         if (not) throw not;
         const { broken } = now.snapshot;
         // A page that drew nothing has no element to miss. One that is there and hidden is told as it is.
@@ -242,7 +246,7 @@ export class Performer {
   async aimOf(step: Step, timeoutMs: number): Promise<Element | null> {
     const asked: Perform = { type: "perform", act: 0, step, timeoutMs, fresh: false };
     try {
-      return await this.elementFor(asked, Date.now() + timeoutMs, { n: 0 });
+      return await this.elementFor(asked, realNow() + timeoutMs, { n: 0 });
     } catch {
       return null;
     }
@@ -278,9 +282,13 @@ export class Performer {
 
   /**
    * A request step, sent from this page: its origin is the version's proxy, so the request goes to this version's own server
-   * with the session on screen, and its answer is compared as that of any request of the page. Done once the answer is in.
+   * with the session on screen, and its answer is compared as that of any request of the page. Done once the answer is in: its
+   * words, when it is plain text — that comparison reads JSON alone.
    */
-  private async ask(step: Extract<Step, { type: "request" }>, timeoutMs: number) {
+  private async ask(
+    step: Extract<Step, { type: "request" }>,
+    timeoutMs: number,
+  ): Promise<string | undefined> {
     const signal = AbortSignal.timeout(timeoutMs);
     try {
       const answer = await this.host.net.ask(step.path, {
@@ -292,7 +300,11 @@ export class Performer {
         signal,
       });
       // A stream has no end to wait for: that it began is its answer.
-      await answer.arrayBuffer().catch(() => {});
+      const body = await answer.arrayBuffer().catch(() => null);
+      if (!body || body.byteLength > TEXT_ANSWER_MAX) return undefined;
+      return isPlainText(answer.headers.get("content-type") ?? "")
+        ? new TextDecoder().decode(body)
+        : undefined;
     } catch (e) {
       throw signal.aborted ? new Failure("timeout", NO_ANSWER) : e;
     }
@@ -337,29 +349,36 @@ export class Performer {
     return el;
   }
 
+  /** The clock of the pages to come was moved, or put back: this one keeps its own, and the next address is loaded for real. */
+  private dated = false;
+
   async perform(m: Perform) {
     const { act, step } = m;
     // The portal sees the result in the next snapshot; a fresh load ends this document. Not a step in progress: its
     // navigation is told on its own, the run and an opened page's observed load hear of it by that «nav».
-    if (step.type === "goto") return this.host.navigate(step.path, m.fresh);
+    if (step.type === "goto") {
+      this.host.pointer.carry(null);
+      return this.host.navigate(step.path, m.fresh || this.dated);
+    }
     const { net } = this.host;
     // A step came while a typing step's window is open: what that field holds now is the typing's outcome.
     if (this.typed && this.typed.value === null) this.typed.value = fieldValue(this.typed.field);
-    const t0 = Date.now();
+    const t0 = realNow();
     this.performing += 1;
     this.began += 1;
     const before = here();
     const mine: NonNullable<Performer["open"]> = { act, t0, before };
     try {
+      if (step.type === "date") this.dated = true;
       if (isKeeperStep(step)) return this.answer(act, t0);
       if (step.type === "input" && step.secret)
         throw new Failure("secret", "the password is not recorded — the step cannot repeat");
       // A drag still going here has the pointer: this step is the person's next, after it.
       for (let d = dragging(); d; d = dragging()) await d.catch(() => {});
-      const deadline = Date.now() + m.timeoutMs;
+      const deadline = realNow() + m.timeoutMs;
       const waits: Waits = { n: 0 };
       const el = await this.elementFor(m, deadline, waits);
-      const found = Date.now();
+      const found = realNow();
       if (step.type === "input" && !(el && isField(el))) throw new Failure("rejected", NOT_A_FIELD);
       // From here the step does what it does on the page: its window is open.
       this.open = mine;
@@ -368,20 +387,30 @@ export class Performer {
       // What the comparison sees of the page before the click or the keys: they «did something» only if that changed. The
       // focus the click moved in the leader came here first, onto this element: what it set off is the click's.
       const focused = step.type === "click" && el ? this.focusedFirst(el) : null;
-      const content0 = STEP_KINDS[step.type].judged
-        ? (focused?.hash ?? this.host.page.fresh().hash)
-        : "";
+      const pointer = step.type === "click" || step.type === "hover";
+      const content0 =
+        STEP_KINDS[step.type].judged || pointer
+          ? (focused?.hash ?? this.host.page.fresh().hash)
+          : "";
       const since = performance.now();
       const from = focused?.at ?? since;
       let typed: Typed | null = null;
       // The last mark before the event is dispatched (a click: after the scroll).
-      let sent = Date.now();
+      let sent = realNow();
+      let text: string | undefined;
       switch (step.type) {
         case "click":
           if (!el) break;
           el.scrollIntoView({ block: "nearest", inline: "nearest" });
-          sent = Date.now();
+          this.host.pointer.carry(el, step.at);
+          sent = realNow();
           clickAt(el, step.at, step.count);
+          break;
+        case "hover":
+          if (!el) break;
+          el.scrollIntoView({ block: "nearest", inline: "nearest" });
+          sent = realNow();
+          this.host.pointer.hold(el, step.at);
           break;
         case "input":
           if (!el || !isField(el)) break;
@@ -406,7 +435,7 @@ export class Performer {
           if (!el) await sleep(step.ms ?? 0);
           break;
         case "request":
-          await this.ask(step, m.timeoutMs);
+          text = await this.ask(step, m.timeoutMs);
           break;
         case "key":
           if (el) pressKey(el, step.key, !!step.shift, step);
@@ -416,7 +445,8 @@ export class Performer {
           // Where it goes is this version's own element of that name, there and visible.
           const to = await this.find(step.to, deadline, waits, () => null);
           el.scrollIntoView({ block: "nearest", inline: "nearest" });
-          sent = Date.now();
+          this.host.pointer.carry(el, step.at);
+          sent = realNow();
           await dragAlong({ from: el, at: step.at, to, toAt: step.toAt, way: step.way });
           break;
         }
@@ -437,14 +467,14 @@ export class Performer {
         }
       }
       await sleep(ACTION_WINDOW_MS);
-      // A click the page has not answered yet is waited for, as in the person's version (ActionWindow), up to
-      // CLICK_SETTLE_MS from its start — or until another step begins here, whose doing is not this click's.
+      // A click the page has not answered yet is waited for, as in the person's version (ActionWindow), and so is a hover (a
+      // hint comes after a delay), up to CLICK_SETTLE_MS from its start — or until another step begins here, whose doing is not this click's.
       const answered = () =>
         here() !== before ||
         net.starts !== starts ||
         this.host.page.contentChangedSince(from, content0);
-      let done = step.type !== "click" || answered();
-      if (step.type === "click")
+      let done = !pointer || answered();
+      if (pointer)
         while (!done && performance.now() < since + CLICK_SETTLE_MS && this.began === began) {
           await this.host.page.nextChange(CLICK_SETTLE_POLL_MS);
           done = answered();
@@ -461,6 +491,9 @@ export class Performer {
       // never reached, an editor that ignored them).
       const inspection =
         step.type === "click" ? !done : STEP_KINDS[step.type].judged && !answered();
+      // What the step asked for may be code (a part of the app loaded on demand): the snapshot after it says so. The first word
+      // comes in milliseconds; one that is late is late because the browser is busy asking for that very code.
+      await Promise.race([net.codeComes(), sleep(ACTION_WINDOW_MS)]);
       // The page after the step goes first, even unchanged — the portal compares the
       // versions only once this one has a snapshot from after the step.
       this.host.page.capture(true);
@@ -473,6 +506,7 @@ export class Performer {
         t0,
         marks: { arrived: t0, found, sent, waits: waits.n },
         ...(inspection ? { inspection: true as const } : {}),
+        ...(text !== undefined ? { text } : {}),
         ...(net.starts !== starts ? { started: true as const } : {}),
         ...(step.type === "click" && askedSince(since) ? { asked: true as const } : {}),
         ...(step.type === "click" && failedSince(since) ? { failed: true as const } : {}),

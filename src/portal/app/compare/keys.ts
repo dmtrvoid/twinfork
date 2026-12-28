@@ -173,7 +173,7 @@ export function navigate(key: KeyId, state: CompareState, actions: CompareAction
 
 /**
  * Carry out a key of the portal's own document: the panel's, and the screen's own (` version,
- * H highlight, M mirroring, S view); false — not one of them (R is the record button's).
+ * H the site in use, M mirroring, S view); false — not one of them (R is the record button's).
  */
 export function pressKey(key: KeyId, state: CompareState, actions: CompareActions): boolean {
   // A and C work on a selected task as on an entry.

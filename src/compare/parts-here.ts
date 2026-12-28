@@ -3,11 +3,12 @@
 // Twinfork itself found inside the change's place. They are no items of the list: nothing is counted or accepted by them
 // here, the reason they belong to is decided in its own card. Pure.
 import type { Side } from "../types.js";
-import { SIDES } from "../types.js";
+import { otherSide, SIDES } from "../types.js";
 import type { Anchor } from "./anchor.js";
 import type { CodeOf } from "./change-numbers.js";
-import { type ElementEntry, type Entry, isElement } from "./list.js";
-import type { ByCode, Place } from "./look-entry.js";
+import { inside } from "./differs-there.js";
+import { type ElementEntry, type Entry, isElement, onScreen } from "./list.js";
+import { type ByCode, isByCode, type Place, placeOf } from "./look-entry.js";
 import type { ItemKind, Mark, SnapNode } from "./protocol.js";
 import type { ElementBoxes } from "./session.js";
 import type { DiffItem } from "./types.js";
@@ -16,10 +17,20 @@ import type { DiffItem } from "./types.js";
 export interface PartsAsked {
   /** Whose parts they are: another change starts with none chosen. */
   of: string;
+  name: string;
   /** The place of the change whole; null — nobody named one. */
   whole: Place | null;
-  /** `code` — its lines: where it is when its `look` names nothing on the page; absent — it is on a screen of its own. */
-  parts: { name: string; look: Anchor | null; accepted: boolean; code?: CodeOf }[];
+  /**
+   * `code` — its lines: where it is when its `look` names nothing on the page; absent — it is on a screen of its own, and `own` is
+   * its place there.
+   */
+  parts: {
+    name: string;
+    look: Anchor | null;
+    accepted: boolean;
+    code?: CodeOf;
+    own?: Place;
+  }[];
   /** The card lists them: their numbers stand on the site. Else they are only looked for. */
   listed: boolean;
 }
@@ -31,11 +42,21 @@ export interface PartHere {
   boxes: ElementBoxes;
   /** Its place is its code's: its `look` names nothing here. */
   byCode?: ByCode;
+  /** What the lens takes for it. */
+  seat: SeatBox | null;
+}
+
+/** What the lens opens on for a place: an item of the list, or — no item is that very place — the place itself (`partUid`). */
+export interface SeatBox {
+  uid: string;
+  boxes: ElementBoxes;
 }
 
 export interface PartsView {
   of: string;
   whole: ElementBoxes;
+  /** What the lens takes for the change whole; null — its place is not here. */
+  seat: SeatBox | null;
   parts: PartHere[];
   /** The agent named them; false — found by Twinfork inside the place: they are looked at, not decided. */
   named: boolean;
@@ -43,6 +64,8 @@ export interface PartsView {
   chosen: number | null;
   /** The parts on this screen as the lens takes an element (`partUid`). */
   entries: ElementEntry[];
+  /** The places that are no item and no part's number on the site, for the lens alone: the change's own, a part's on its own screen. */
+  places: ElementEntry[];
 }
 
 export type Nodes = Partial<Record<Side, readonly SnapNode[]>>;
@@ -56,7 +79,9 @@ const FOUND_MAX = 9;
 
 const UID = "part:";
 export const partUid = (j: number): string => `${UID}${j}`;
-/** The part a uid names; null — it is an item's. */
+/** The change whole, as a part: its own place in the lens. */
+export const WHOLE = -1;
+/** The part a uid names (`WHOLE` — the change itself); null — it is an item's. */
 export const partOf = (uid: string | null): number | null =>
   uid?.startsWith(UID) ? Number(uid.slice(UID.length)) : null;
 
@@ -93,10 +118,94 @@ const boxesOf = (at: At, nodes: Nodes): ElementBoxes => {
   return { base: box("base"), branch: box("branch") };
 };
 
-function inside(i: number, of: number, nodes: readonly SnapNode[]): boolean {
-  let p = nodes[i]?.parent ?? -1;
-  while (p > of) p = nodes[p]?.parent ?? -1;
-  return p === of;
+/** Which node of the other version is the same thing: `twin` — by the word of who told the branch; `pair` — by the comparison. */
+export interface Mates {
+  twin(side: Side, i: number): number | null;
+  pair(side: Side, i: number): number | null;
+}
+
+/** What answers for a place on the page: the one answer for the lens, the choice, the number and the window. */
+export interface Seat {
+  /** The item of the list; null — none is that very place: the place itself is. */
+  uid: string | null;
+  /** The nodes it is drawn at. */
+  at: At;
+  /** One of the elements the item folds, not the item: what is said of it is drawn at its own nodes. */
+  row: boolean;
+}
+
+/**
+ * The seat of the place `look`, drawn at `drawn`. By its node: the item it is, the row of a fold, the item it stands in — unless the
+ * telling pairs it with another element than the item does. The words of the items are read only where the node says the same, or
+ * where no version draws the place: the same words may be a part of another item's.
+ */
+export function seatOf(
+  look: Place | null,
+  drawn: At,
+  nodes: Nodes,
+  entries: readonly Entry[],
+  mates: Mates,
+): Seat | null {
+  if (!look) return null;
+  const here = entries.filter(onScreen);
+  const byWords = placeOf(look, here);
+  const nodesOf = (e: Entry): At => {
+    const { base, branch } = isElement(e) ? e.item : {};
+    return { ...(base === undefined ? {} : { base }), ...(branch === undefined ? {} : { branch }) };
+  };
+  const lead: Side = drawn.branch !== undefined ? "branch" : "base";
+  const [i, of] = [drawn[lead], nodes[lead]];
+  // By its code it is an item of the list, or — the list has none of it (a box scrolled differently) — the element itself.
+  if (i === undefined || !of || (isByCode(look) && byWords))
+    return byWords && { uid: byWords.uid, at: nodesOf(byWords), row: false };
+  const o = otherSide(lead);
+  const items = here.filter(isElement);
+  const [twin, pair] = [mates.twin(lead, i), mates.pair(lead, i)];
+  const atNodes = (mine: number, theirs: number | null | undefined): At => {
+    const n = nodes[o]?.[theirs ?? -1];
+    const seen = !!n?.visible && n.rect.w > 0 && n.rect.h > 0;
+    return seen ? ({ [lead]: mine, [o]: n.i } as At) : { [lead]: mine };
+  };
+  const own: Seat = { uid: null, at: atNodes(i, twin ?? pair ?? drawn[o]), row: false };
+  /** The item, or the row of a fold, whose own element node `p` is. */
+  const itemAt = (p: number, told: number | null): Seat | null => {
+    const one = items.find((e) => e.item[lead] === p);
+    if (one)
+      return told === null || one.item[o] === told
+        ? { uid: one.uid, at: nodesOf(one), row: false }
+        : null;
+    for (const e of items) {
+      const [mine, theirs] = [e.item.repeat?.[lead] ?? [], e.item.repeat?.[o] ?? []];
+      const k = mine.indexOf(p);
+      if (k < 0) continue;
+      const beside = mine.length === theirs.length ? theirs[k] : undefined;
+      // The lens on a fold shows its first row.
+      const first = k === 0 && (told === null || beside === told);
+      return {
+        uid: first ? e.uid : null,
+        at: atNodes(p, told ?? beside ?? mates.pair(lead, p)),
+        row: true,
+      };
+    }
+    return null;
+  };
+  const exact = itemAt(i, twin);
+  if (exact) return exact;
+  if (twin !== null && twin !== pair) return own;
+  const touches = (e: ElementEntry) =>
+    SIDES.some((side) => {
+      const [a, b, all] = [drawn[side], e.item[side], nodes[side]];
+      return (
+        a !== undefined && b !== undefined && !!all && (inside(a, b, all) || inside(b, a, all))
+      );
+    });
+  if (byWords && isElement(byWords) && touches(byWords))
+    return { uid: byWords.uid, at: nodesOf(byWords), row: false };
+  for (let p = of[i]?.parent ?? -1; p >= 0; p = of[p]?.parent ?? -1) {
+    const round = itemAt(p, null);
+    if (round) return round;
+  }
+  return own;
 }
 
 interface FoundPart {
@@ -162,6 +271,9 @@ export function partsHere(
   chosen: number | null,
   /** What this code made on the page; null — nothing. */
   madeBy: (code: CodeOf) => ByCode | null,
+  mates: Mates,
+  /** Base is left on another page (own-move.ts): what it lacks there is no difference, and nothing has a lens. */
+  leftBehind = false,
 ): PartsView {
   const whole = drawnAt(asked.whole, nodes, resolve);
   const named = asked.parts.length > 0;
@@ -173,48 +285,70 @@ export function partsHere(
       : { name: p.name, at };
   };
   const at = named ? asked.parts.map(place) : asList(foundIn(whole, nodes, entries));
+  const places: ElementEntry[] = [];
+  /** The seat of a place; `j` — whose it is when no item answers for it. */
+  const seat = (look: Place | null, name: string, j: number): SeatBox | null => {
+    const s = leftBehind
+      ? null
+      : seatOf(look, drawnAt(look, nodes, resolve), nodes, entries, mates);
+    if (!s) return null;
+    if (s.uid === null) places.push(...asEntry(j, name, s.at, page));
+    return { uid: s.uid ?? partUid(j), boxes: boxesOf(s.at, nodes) };
+  };
+  const whose = seat(asked.whole, asked.name, WHOLE);
+  const seats = at.map((p, j) => {
+    const of = named ? asked.parts[j] : undefined;
+    return seat(p.byCode ?? of?.look ?? of?.own ?? null, p.name, j);
+  });
   return {
     of: asked.of,
     whole: boxesOf(whole, nodes),
+    seat: whose,
     named,
-    parts: at.map((p) => ({
+    parts: at.map((p, j) => ({
       name: p.name,
       kind: kindOf(p.at),
       boxes: boxesOf(p.at, nodes),
       ...(p.byCode ? { byCode: p.byCode } : {}),
+      seat: seats[j] ?? null,
     })),
     chosen: chosen !== null && chosen < at.length ? chosen : null,
-    entries: at.flatMap((p, j) => {
-      const kind = kindOf(p.at);
-      if (!kind) return [];
-      const item: DiffItem = {
-        id: partUid(j),
-        kind,
-        label: p.name,
-        detail: "",
-        key: "",
-        area: "",
-        ...p.at,
-        changes: [],
-        childCount: 0,
-      };
-      const entry: ElementEntry = {
-        uid: partUid(j),
-        kind,
-        label: p.name,
-        detail: "",
-        page,
-        state: null,
-        route: null,
-        anchor: {},
-        keys: [],
-        live: true,
-        item,
-        signature: "",
-      };
-      return [entry];
-    }),
+    entries: leftBehind ? [] : at.flatMap((p, j) => asEntry(j, p.name, p.at, page)),
+    places,
   };
+}
+
+/** What stands at `at` as the lens takes an element; none — no version draws it. */
+function asEntry(j: number, name: string, at: At, page: string): ElementEntry[] {
+  const kind = kindOf(at);
+  if (!kind) return [];
+  const item: DiffItem = {
+    id: partUid(j),
+    kind,
+    label: name,
+    detail: "",
+    key: "",
+    area: "",
+    ...at,
+    changes: [],
+    childCount: 0,
+  };
+  return [
+    {
+      uid: partUid(j),
+      kind,
+      label: name,
+      detail: "",
+      page,
+      state: null,
+      route: null,
+      anchor: {},
+      keys: [],
+      live: true,
+      item,
+      signature: "",
+    },
+  ];
 }
 
 /** The numbers of the parts on one version's page; the chosen one stands out, the others step back. */

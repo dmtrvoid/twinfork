@@ -5,7 +5,14 @@
 // («the same control there?», «where is this step's target here?») and never see seqs or maps.
 import { HOME_LOOKS_MAX } from "../text/rules.js";
 import { otherSide as other, SIDES, type Side } from "../types.js";
-import { type Anchor, AnchorIndex, sameControl } from "./anchor.js";
+import {
+  type Anchor,
+  AnchorIndex,
+  pairsHere,
+  sameControl,
+  type ToldPair,
+  toldTwin,
+} from "./anchor.js";
 import { Announced } from "./announced.js";
 import { lookOf } from "./compared.js";
 import { diffSnapshots, emptyDiff, HOME_PATH, summarize } from "./diff.js";
@@ -14,7 +21,7 @@ import type { Command } from "./engine.js";
 import type { Reach } from "./hover-repeats.js";
 import { nodeLabel } from "./labels.js";
 import { type LensShift, lensShiftOf } from "./lens-shift.js";
-import { loneSide } from "./lone.js";
+import { loneSide, type ScreenSaid } from "./lone.js";
 import type { OwnCode } from "./own-code.js";
 import {
   type AgentMessage,
@@ -84,6 +91,10 @@ export class Screen {
   private announced = new Announced();
   /** The addresses the versions stand on and will not leave for one (`compareApart`). */
   private apart: string | null = null;
+  /** …and are left on, uncompared (`leaveApart`). */
+  private left: string | null = null;
+  /** The agent's word for the screen the versions stand on; `changed` — base's home drawn there is that page (`HomeLooks`). */
+  private said: ScreenSaid | undefined;
   /** The version's newest snapshot that is no hover's (`Snapshot.hovered`). */
   private kept: Record<Side, Snapshot | null> = { base: null, branch: null };
   /** Both versions were brought to the state a hover shows, and had their moment (`HoverRepeats`). */
@@ -178,6 +189,12 @@ export class Screen {
   private own: OwnCode | undefined;
   private ownKey = "";
 
+  /** The changed file whose component draws the branch's node `i`; undefined — none does, or it is not known of this snapshot. */
+  drawnBy(i: number): string | undefined {
+    const own = this.own?.branch;
+    return own && own.seq === this.snaps.branch?.seq ? own.nodes.get(i) : undefined;
+  }
+
   /**
    * The branch's own code's elements, said again under `key` (what they are made of); built only when the key is new.
    * true — they changed, and so did the diff.
@@ -206,14 +223,16 @@ export class Screen {
     this.silent = false;
     // Versions on different pages are not compared (yet): no diff, no pairs.
     this.wholeDiff =
-      base && branch && (base.path === branch.path || this.apart === addresses(base, branch))
-        ? this.unheard(
-            this.undrawn(
-              this.quiet(diffSnapshots(base, branch, this.home, this.own), base, branch),
-            ),
-            { base: base.nodes, branch: branch.nodes },
-          )
-        : emptyDiff();
+      base && branch && this.left === addresses(base, branch)
+        ? { ...emptyDiff(base, branch), state: "normal" }
+        : base && branch && (base.path === branch.path || this.apart === addresses(base, branch))
+          ? this.unheard(
+              this.undrawn(
+                this.quiet(diffSnapshots(base, branch, this.homes, this.own), base, branch),
+              ),
+              { base: base.nodes, branch: branch.nodes },
+            )
+          : emptyDiff();
     this.withoutNoise();
     this.toOther = {
       base: new Map(this.diff.pairs),
@@ -271,7 +290,7 @@ export class Screen {
       !this.repeated && (base.hovered || branch.hovered) === true && diff.state === "normal";
     if (!this.silent) return diff;
     const { base: was, branch: wasThere } = this.kept;
-    const without = was && wasThere ? diffSnapshots(was, wasThere, this.home, this.own).items : [];
+    const without = was && wasThere ? diffSnapshots(was, wasThere, this.homes, this.own).items : [];
     const known = new Set(without.map((i) => i.id));
     return withItems(
       diff,
@@ -298,6 +317,18 @@ export class Screen {
     return this.brought[side];
   }
 
+  /** What the agent says of the screen the versions stand on; undefined — nothing. */
+  hear(said: ScreenSaid | undefined) {
+    if (said === this.said) return;
+    this.said = said;
+    this.compare();
+  }
+
+  /** What a page that draws the home in place of its own is told by; undefined — none does here. */
+  private get homes() {
+    return this.said === "changed" ? undefined : this.home;
+  }
+
   /** The versions cannot stand on one address (`Apart`): as long as they stand on these, what each shows is compared. */
   compareApart() {
     const { base, branch } = this.snaps;
@@ -305,17 +336,31 @@ export class Screen {
     this.compare();
   }
 
+  /** The versions are left on their two addresses, and nothing of the two pages is compared: that they differ is all there is to say. */
+  leaveApart() {
+    this.compareApart();
+    this.left = this.apart;
+    this.compare();
+  }
+
+  /** They stand on two addresses for good: what each shows is compared (`compareApart`), or left as it is (`leaveApart`). */
+  get standApart(): boolean {
+    const { base, branch } = this.snaps;
+    return !!base && !!branch && this.apart === addresses(base, branch);
+  }
+
   /** The version whose page the other one has not, wherever that one stands now. */
   get lone(): Side | null {
     const { base, branch } = this.snaps;
     return base && branch
-      ? loneSide(diffSnapshots(base, branch, this.home, this.own), false)
+      ? loneSide(diffSnapshots(base, branch, this.homes, this.own), false, this.said)
       : null;
   }
 
   /** Something walks them anew (`Apart.forget`): the addresses given up on are to be waited out again. */
   forgetApart() {
     this.apart = null;
+    this.left = null;
   }
 
   get(side: Side): Snapshot | null {
@@ -383,9 +428,54 @@ export class Screen {
     return this.snaps[side]?.seq ?? null;
   }
 
-  /** Node `i` exists only in `side` (unmatched), by the diff of the current snapshots. */
+  /** Node `i` exists only in `side` (unmatched), by the diff of the current snapshots — and the branch's telling pairs it with none. */
   onlyHere(side: Side, seq: number, i: number): boolean {
-    return this.current(side, seq) && !this.toOther[side].has(i);
+    return this.current(side, seq) && !this.toOther[side].has(i) && this.twinOf(side, i) === null;
+  }
+
+  private told: readonly ToldPair[] = [];
+  /** `told` on the two pages on hand, and which pages those are. */
+  private twins: { of: readonly unknown[]; from: Record<Side, Map<number, number>> } | null = null;
+
+  /** Which element of base is which of the branch, by the word of who told the branch. */
+  tellPairs(told: readonly ToldPair[]) {
+    this.told = told;
+    this.twins = null;
+  }
+
+  /** The other version's node the telling pairs node `i` of `side` with (`toldTwin`); null — it does not say. */
+  twinOf(side: Side, i: number): number | null {
+    if (!this.told.length) return null;
+    const [base, branch] = [this.anchors("base"), this.anchors("branch")];
+    if (!base || !branch) return null;
+    if (this.twins?.of[0] !== base || this.twins.of[1] !== branch) {
+      const there = pairsHere(this.told, base, branch);
+      const back = new Map([...there].map(([a, b]) => [b, a]));
+      this.twins = { of: [base, branch], from: { base: there, branch: back } };
+    }
+    const [here, there] = side === "base" ? [base, branch] : [branch, base];
+    return toldTwin(here, there, this.twins.from[side], i);
+  }
+
+  /**
+   * The node `look` names in `side`. The words are the branch's first: base's element is the one the telling pairs with it, whatever
+   * else has those words there; one paired with another element is not it.
+   */
+  nodeNamed(side: Side, look: Anchor): number | null {
+    const own = this.anchors(side)?.resolve(look)?.i ?? null;
+    if (!this.told.length) return own;
+    const o = other(side);
+    const there = this.anchors(o)?.resolve(look)?.i ?? null;
+    const twin = there === null ? null : this.twinOf(o, there);
+    if (side === "branch") return own ?? twin;
+    if (there === null) return own;
+    if (twin !== null) return twin;
+    return own !== null && this.twinOf("base", own) !== null ? null : own;
+  }
+
+  /** The other version's node the comparison pairs node `i` of `side` with; null — none. */
+  pairedWith(side: Side, i: number): number | null {
+    return this.toOther[side].get(i) ?? null;
   }
 
   /** Node `i` of `side`'s snapshot `seq` as an anchor in the other version: see `sameControl`. */
@@ -394,6 +484,8 @@ export class Screen {
     const here = this.anchors(side);
     const there = this.anchors(o);
     if (!this.current(side, seq) || !here || !there) return null;
+    const twin = this.twinOf(side, i);
+    if (twin !== null) return there.targetOf(twin);
     return sameControl(
       { index: here, pairs: this.toOther[side] },
       { index: there, pairs: this.toOther[o] },
@@ -410,8 +502,20 @@ export class Screen {
   targetIn(side: Side, s: TrailStep): Anchor | null {
     const own = s.targets?.[side] ?? targetOf(s.step);
     if (!own) return null;
-    if (this.anchors(side)?.resolve(own)) return own;
     const o = other(side);
+    if (this.told.length && !s.targets?.[side]) {
+      // Pressed in the other version, the words are that version's; written by an agent, they are the branch's first.
+      const pressed = s.targets?.[o];
+      const there = pressed ? this.anchors(o)?.resolve(pressed)?.i : undefined;
+      const i = pressed
+        ? there === undefined
+          ? null
+          : this.twinOf(o, there)
+        : this.nodeNamed(side, own);
+      if (i !== null && this.twinOf(side, i) !== null)
+        return this.anchors(side)?.targetOf(i) ?? own;
+    }
+    if (this.anchors(side)?.resolve(own)) return own;
     const theirs = s.targets?.[o] ?? targetOf(s.step);
     const r = theirs ? this.anchors(o)?.resolve(theirs) : null;
     const seq = this.snaps[o]?.seq;
@@ -548,11 +652,13 @@ export class Screen {
   ): { command: Command; reach: Reach } {
     const to = other(side);
     const there = this.snaps[to];
+    const resting = m.resting ? { resting: m.resting } : {};
     const alone = (msg: Command["msg"]) => ({
       command: { side: to, msg },
       reach: "alone" as const,
     });
-    if (!there || m.i === null || !this.current(side, m.seq)) return alone({ type: "ghost-off" });
+    if (!there || m.i === null || !this.current(side, m.seq))
+      return alone({ type: "ghost-off", ...resting });
     const reach: Reach = still ? "alone" : "repeated";
     const ghost = {
       type: "ghost" as const,
@@ -561,6 +667,7 @@ export class Screen {
       lead: side,
       down: m.down,
       ...(still ? { still } : {}),
+      ...resting,
     };
     if (m.level === "absent") {
       const node = this.snaps[side]?.nodes[m.i];
@@ -584,7 +691,7 @@ export class Screen {
       };
     }
     const p = this.pairOf(side, m.seq, m.i);
-    if (p === null) return alone({ type: "ghost-off", release: true });
+    if (p === null) return alone({ type: "ghost-off", release: true, ...resting });
     return {
       command: { side: to, msg: { ...ghost, i: p, level: m.level, label: null, kind: null } },
       reach,

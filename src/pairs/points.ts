@@ -6,7 +6,7 @@ import type { DbPoint, Pair, Side } from "../types.js";
 export function notePoint(
   pair: Pair,
   side: Side,
-  point: Pick<DbPoint, "id" | "name" | "auto">,
+  point: Pick<DbPoint, "id" | "name" | "auto" | "guest">,
   sha: string,
   at = Date.now(),
 ) {

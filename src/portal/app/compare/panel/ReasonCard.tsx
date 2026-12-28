@@ -1,22 +1,31 @@
 // The open change of a branch told as reasons: what it is, the way to it, and two rows of buttons — to decide (Accept,
 // Comment) and to look (Show the way or Show again, Lens, Code). Accepted, it can be taken back; not shown, there is no accept: the
 // main button brings the person to it (shown-of.ts, ReasonMainButton.tsx), or how to connect an agent is said.
-import { Code2, Play, Search } from "lucide-react";
+import { Clock, Code2, Play, Search } from "lucide-react";
 import type { ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { type Anchor, anchorName } from "../../../../compare/anchor.js";
 import { isByCode, type Place } from "../../../../compare/look-entry.js";
 import { SHOW_WORDS } from "../../../../compare/show-words.js";
-import { isPointed, type Step } from "../../../../compare/steps.js";
+import {
+  commandName,
+  folderOf,
+  isPointed,
+  type ProjectCommand,
+  type Step,
+} from "../../../../compare/steps.js";
 import { spanOf } from "../../../../reasons/span.js";
 import type { Fragment, Reason, ReasonsFile } from "../../../../reasons/types.js";
-import type { ResultLine } from "../../../../scenarios/replay-types.js";
+import { offPage, type ResultLine } from "../../../../scenarios/replay-types.js";
 import { CHANGE_WORDS } from "../../../../text/change-words.js";
+import { COMMAND_WORDS } from "../../../../text/command-words.js";
 import { LENS_WORDS } from "../../../../text/lens-words.js";
 import { ELEMENT_GONE } from "../../../../text/one-version-words.js";
 import { LADDER_WORDS } from "../../../../text/place-words.js";
 import { OLD_DATA_WORDS, resetFailed } from "../../../../text/points-words.js";
+import { SERVICE_LOG_WORDS } from "../../../../text/service-log-words.js";
+import { TEXT_ANSWER_WORDS } from "../../../../text/text-answer-words.js";
 import type { OldData } from "../fresh-play";
 import { decides } from "../fresh-press";
 import { useCanDecide, useCompare } from "../model";
@@ -72,6 +81,8 @@ function stepWords(s: Step): string {
       return s.path;
     case "click":
       return named(s.target).slice(1, -1);
+    case "hover":
+      return `hover ${named(s.target)}`;
     case "input":
       return `«${s.value}» → ${named(s.target)}`;
     case "wait":
@@ -80,6 +91,12 @@ function stepWords(s: Step): string {
       return "key" in s ? String(s.key) : "key";
     case "scroll":
       return `scroll ${named(s.target ?? undefined)}`;
+    case "request":
+      return (s.method ?? "GET") === "GET" ? `request ${s.path}` : `request ${s.method} ${s.path}`;
+    case "date":
+      return s.date === "real" ? "today" : `date ${s.date.replace("T", " ")}`;
+    case "command":
+      return `run «${commandName(s.run)}»`;
     default:
       return s.type;
   }
@@ -152,6 +169,16 @@ export const wayWords = (reason: Reason, shown: boolean): string | null => {
   return again ? SHOW_WORDS.again : SHOW_WORDS.slow;
 };
 
+/** The commands on the ways of a change. */
+export interface CommandsOf {
+  /** When the app itself runs them, each once. */
+  when: string[];
+  /** Not allowed yet: the person is asked, and the main button is their yes. */
+  asked: ProjectCommand[];
+  /** The versions work on databases Twinfork made. */
+  databases: boolean;
+}
+
 export interface ReasonCardProps {
   /** The change's key. */
   id: string;
@@ -159,6 +186,8 @@ export interface ReasonCardProps {
   verdict: ResultLine | undefined;
   /** What the button that shows it is called (`wayWords`). */
   way: string | null;
+  /** What its way runs, when it runs a command; null — it runs none. */
+  commands: CommandsOf | null;
   /** The step of its way playing now (0-based; −1 — the start page); null — it does not play. */
   playing: number | null;
   isNew: boolean;
@@ -221,8 +250,17 @@ export function ReasonCard(p: ReasonCardProps) {
         </div>
       )}
       {reason.what && <div className="text-meta text-muted-foreground">{reason.what}</div>}
+      {p.commands?.when.map((when) => (
+        <div key={when} data-command-when className="mt-1 flex items-center gap-1.25 text-meta">
+          <Clock aria-hidden className="size-3 shrink-0" /> {COMMAND_WORDS.when(when)}
+        </div>
+      ))}
+      {!!p.commands?.asked.length && p.playing === null && <AskCommand {...p.commands} />}
       {reason.scenario ? (
-        <Way reason={reason} verdict={verdict} now={p.playing} />
+        // Until the person has run it there is nothing to say of its steps.
+        (!p.commands || verdict || p.playing !== null) && (
+          <Way reason={reason} verdict={verdict} now={p.playing} />
+        )
       ) : (
         <div className="mt-2 text-meta text-amber-400">
           No steps to reach it: look for it yourself.
@@ -245,7 +283,17 @@ export function ReasonCard(p: ReasonCardProps) {
           )}
         </div>
       )}
-      {place && p.playing === null && !stopped && (
+      {verdict?.texts && p.playing === null && (
+        <div className="mt-1 text-meta text-foreground">
+          {TEXT_ANSWER_WORDS.differ(verdict.texts)}
+        </div>
+      )}
+      {verdict?.logs && p.playing === null && (
+        <div className="mt-1 text-meta text-foreground">
+          {SERVICE_LOG_WORDS.differ(verdict.logs)}
+        </div>
+      )}
+      {place && !offPage(verdict) && p.playing === null && !stopped && (
         <div className="mt-1 text-meta text-foreground">Look at {placeWords(place)}</div>
       )}
       <Decided decisions={reason.decisions} about={p.about} onPick={p.onDecision} />
@@ -276,6 +324,25 @@ export function ReasonCard(p: ReasonCardProps) {
         )}
         <CodeButton pressed={p.codeOpen} onClick={p.onCode} />
       </div>
+    </div>
+  );
+}
+
+/** What the main button runs, before it does: the command whole, where it runs and what it can reach. */
+function AskCommand({ asked, databases }: CommandsOf) {
+  return (
+    <div data-command-ask>
+      <div className="mt-2 rounded border border-border bg-sunk px-2 py-1.5 text-meta">
+        {COMMAND_WORDS.ask(asked.length)}
+        {asked.map((c) => (
+          <div key={`${folderOf(c)} ${c.run}`} className="mt-1 break-words">
+            <code className="text-foreground">{c.run}</code>
+            {folderOf(c) !== "." && <span className="text-muted-foreground"> · {folderOf(c)}</span>}
+          </div>
+        ))}
+        <div className="mt-1 text-muted-foreground">{COMMAND_WORDS.reach(databases)}</div>
+      </div>
+      <div className="mt-1 text-meta text-muted-foreground">{COMMAND_WORDS.once(asked.length)}</div>
     </div>
   );
 }

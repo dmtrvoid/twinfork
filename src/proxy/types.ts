@@ -2,6 +2,7 @@
 import type { AskAgain, Reanswer, Trace } from "../backend/types.js";
 import type { PageAnswer } from "../compare/answering.js";
 import type { AgentConfig } from "../compare/protocol.js";
+import type { LoginSession } from "../login-session.js";
 import type { Side } from "../types.js";
 import type { AnswerRules } from "./answers.js";
 import type { MarkedLines } from "./marks.js";
@@ -35,6 +36,8 @@ export interface SideProxyOptions {
    * (AGENT_LOGIN_PATH); null — none (no login, or the anonymous mode). Read per request.
    */
   loginPassword?(): string | null;
+  /** The user's session (SESSION_PATH), of the same mode; null — none. Read per request. */
+  loginSession?(): LoginSession | null;
   /**
    * This version has no such service (the branch added it, or removed it): every page answers 404
    * with a plain explanation, the agent injected, instead of a "server does not answer" 502.

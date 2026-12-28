@@ -175,7 +175,7 @@ function CompareView({ hash, strip }: { hash: string; strip: ReactNode }) {
           layout.side === "right" ? "flex-row" : "flex-col",
         )}
       >
-        <Canvas version={down ? null : state.top}>
+        <Canvas version={down ? null : state.top} inUse={!state.highlight}>
           <CanvasChrome hash={hash} narrow={narrow} down={down} strip={strip} />
           {down ? <CanvasStatus hash={hash} /> : <Site />}
           <TestCard />
@@ -188,7 +188,17 @@ function CompareView({ hash, strip }: { hash: string; strip: ReactNode }) {
             layout={layout}
             where={`in the items panel · pair ${hash} · branch ${state.view?.branch ?? "unknown"}`}
           >
-            <ItemPanel />
+            <div
+              className={cn("contents", !state.highlight && "*:opacity-45")}
+              // While the site is in use the list is out of the way: a press in it is the way back, and decides nothing yet.
+              onClickCapture={(e) => {
+                if (state.highlight) return;
+                actions.oneChange();
+                if ((e.target as Element).closest("[data-decides]")) e.stopPropagation();
+              }}
+            >
+              <ItemPanel />
+            </div>
           </PanelBoundary>
         )}
       </div>

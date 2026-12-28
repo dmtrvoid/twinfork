@@ -18,8 +18,11 @@ export type Finding = Base &
     | { kind: "install"; command: string }
     | { kind: "migrate"; command: string }
     | { kind: "seed"; command: string }
-    /** The project's test command, which takes file paths after it; a guess: whether it does, the script cannot say. */
-    | { kind: "test"; command: string }
+    /**
+     * The project's test command, which takes file paths after it; a guess: whether it does, the script cannot say. `report` —
+     * the JUnit XML it writes, relative to the root (`tasks/test-command.ts`); absent — its runner is not known to write one.
+     */
+    | { kind: "test"; command: string; report?: string }
     /** Files that are e2e specs, not unit tests: `test.exclude`, from an e2e runner's config (`e2e.ts`). */
     | { kind: "test-exclude"; patterns: string[] }
     /** A long-running process worth serving. `name` is derived from its folder or target. */

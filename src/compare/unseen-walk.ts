@@ -20,7 +20,7 @@ import { Resting } from "./resting.js";
 import { Screen, settled } from "./screen.js";
 import { Sighting } from "./sight.js";
 import { signInGate } from "./sign-in.js";
-import { isKeeperStep, type Step } from "./steps.js";
+import { commandsOf, isKeeperStep, type Step } from "./steps.js";
 
 /** The line of a way that was not checked. */
 export const uncheckedLine = (item: PlayItem, why: Unchecked, ms = 0): ResultLine => ({
@@ -70,6 +70,7 @@ export class UnseenWalk {
   ) {
     this.t0 = now();
     const { screen, sighting } = this;
+    screen.hear(item.screen);
     const resolve = (side: Side, look: Parameters<typeof isDrawn>[0]) =>
       ("entry" in look ? null : screen.anchors(side)?.resolve(look)?.i) ?? null;
     const nodes = () => ({
@@ -93,9 +94,13 @@ export class UnseenWalk {
       landed: () => [],
       differs: () => true,
       madeBy: () => null,
+      // Nothing is compared here: whether the versions differ there the person's screen tells.
+      differsAt: () => true,
+      readLogs: () => {},
       ended: () => {},
       held: () => this.now() < this.walked + LANDING_MS && SIDES.some((s) => !this.drawn(s)),
       lone: () => screen.lone,
+      leftBehind: () => false,
       drawn: (look) => isDrawn(look, nodes(), resolve),
       bring: (look, anew) => {
         const aim = (side: Side) => {
@@ -122,6 +127,8 @@ export class UnseenWalk {
 
   start(): Command[] {
     const { start, steps } = this.item;
+    if (this.item.log !== undefined) return this.end("log");
+    if (commandsOf(steps).length) return this.end("command");
     if (steps.some(isKeeperStep)) return this.end("data");
     if (steps.some((s) => s.type === "request")) return this.end("writes");
     // The cookies are the version's on screen too: signed out here, the person is.

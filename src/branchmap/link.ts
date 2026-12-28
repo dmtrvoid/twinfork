@@ -9,7 +9,13 @@
 // backend files that define its endpoint — an action's (N+1) to those of the action's requests.
 
 import type { Entry } from "../compare/list.js";
-import { isActionItem, isBackendEntry, isElement, isOffPage } from "../compare/list.js";
+import {
+  isActionItem,
+  isBackendEntry,
+  isElement,
+  isOffPage,
+  isStateLine,
+} from "../compare/list.js";
 import type { PartRead } from "../http-shape/answer-read.js";
 import { judgedFile, judgedPlaces } from "../review/judges.js";
 import { TEST_UID_PREFIX } from "../review/uid.js";
@@ -69,7 +75,7 @@ export interface LinkInput {
   drawn?: Map<string, Set<string>>;
   /**
    * Of `drawn`, the files a page's documents drew only in passing
-   * snapshots (a hover — a state no route reaches, agent's `PassingStates`) or where nothing was compared. Missing — none.
+   * snapshots (a hover — a state no route reaches, agent's `HoverStates`) or where nothing was compared. Missing — none.
    */
   passing?: Map<string, Set<string>>;
   /**
@@ -445,6 +451,22 @@ export function linkFiles(input: LinkInput): BranchMap {
         (fits(f, v.page) || (!f.routes.length && !!input.loaded.get(v.key)?.has(f.path))),
     );
 
+  /**
+   * The addresses a file of handlers (`app.get("/x", …)`) was changed for, when every changed line is in one of them; [] — not
+   * known: a line beside them serves any, and one at «/» of a router whose mount was not found may be at any address.
+   */
+  const handlesOnly = (d: DiffFile): string[] => {
+    const own = input.endpointsOf?.(d.path) ?? [];
+    const beside = (h: DiffFile["hunks"][number]) =>
+      own.some((e) => hunkOverlaps(h, e.lines[0], e.lines[1])) &&
+      !own.some((e) => h.start >= e.lines[0] && h.start + Math.max(h.lines, 1) - 1 <= e.lines[1]);
+    if (!inHandlers(d, own) || d.hunks.some(beside)) return [];
+    const at = own
+      .filter((e) => d.hunks.some((h) => hunkOverlaps(h, e.lines[0], e.lines[1])))
+      .map((e) => e.endpoint.replace(/^\S+ /, ""));
+    return at.includes("/") ? [] : uniq(at);
+  };
+
   const files: WorkFile[] = input.files.map((d) => {
     const v = d.status === "deleted" && input.base ? input.base : input.branch;
     const service = ownerOf(d.path, input.services);
@@ -465,8 +487,9 @@ export function linkFiles(input: LinkInput): BranchMap {
     const places =
       layer === "web" ? placesOf(d.path, d, v) : { routes: [], everywhere: false, linked: false };
     // Next API routes live in the web app but are backend.
-    if (layer === "web" && v.routes.some((r) => r.api && r.files.includes(d.path)))
-      layer = "backend";
+    const placed = v.routes.filter((r) => r.api && r.files.includes(d.path)).map((r) => r.template);
+    if (layer === "web" && placed.length) layer = "backend";
+    const answers = placed.length || layer !== "backend" ? placed : handlesOnly(d);
     const loadedOn = [
       ...new Set(
         visits
@@ -486,6 +509,7 @@ export function linkFiles(input: LinkInput): BranchMap {
       loadedOn,
       ...(Object.keys(reached).length ? { reachedBy: reached } : {}),
       ...(rows.length ? { rowChanges: rows } : {}),
+      ...(answers.length ? { answers } : {}),
       entries: [],
       said: [],
       backend: [],
@@ -502,8 +526,9 @@ export function linkFiles(input: LinkInput): BranchMap {
 
   // Items → files.
   for (const e of input.entries) {
-    // A line of state, no item: that a page was compared in part says nothing was seen of a file (`inPart` below).
-    if (e.kind === "uncompared") continue;
+    // A line of state, no item: that a page was compared in part (`inPart` below), or that the other version did not repeat what
+    // was done on it, says nothing was seen of a file.
+    if (isStateLine(e)) continue;
     // A data root names its place in the code — a server file it stands for: only a
     // verdict that names it (`judgedPlaces`); an unknown root's place is a guess, the file waits by its own place.
     if (e.kind === "data") {

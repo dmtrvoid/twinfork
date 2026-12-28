@@ -194,3 +194,12 @@ export function lookValues(name: string | undefined, v: string | undefined): str
   if (name !== LOOK_COLOURS) return [];
   return [...(v ?? "").matchAll(COLOUR)].flatMap((m) => colourHex(m[0]) ?? []);
 }
+
+/** How the blocks of an element stand (`LOOK_LAYOUT`), as a person says it. */
+const LAYOUT_WORDS: Record<string, string> = { row: "side by side", column: "one under another" };
+
+/** The change of how an element's blocks stand: «one under another → side by side». */
+export function layoutWords(before = "", after = "") {
+  const [was, is] = [LAYOUT_WORDS[before] ?? before, LAYOUT_WORDS[after] ?? after];
+  return { before: was, after: is, line: `${was} → ${is}` };
+}

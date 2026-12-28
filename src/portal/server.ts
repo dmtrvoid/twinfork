@@ -54,15 +54,17 @@ import { packageVersion } from "../version.js";
 import { AwaitedTellings } from "./awaited.js";
 import { branchmapRoutes } from "./branchmap-routes.js";
 import { appLink, chatOf } from "./chat.js";
+import { commandRoutes } from "./command-routes.js";
 import { type CompareServices, compareRoutes, portalOrigin } from "./compare-routes.js";
 import { newToken, refusal, tokenMeta } from "./guard.js";
 import type { ManagerPort } from "./manager-port.js";
 import { mapWrites } from "./map-writes.js";
 import { noiseRoutes } from "./noise-routes.js";
 import { placesRoutes } from "./places-routes.js";
-import { pointRoutes } from "./points-routes.js";
+import { pointRoutes, type Writing } from "./points-routes.js";
 import { reasonsRoutes } from "./reasons-routes.js";
 import { followRounds } from "./round.js";
+import { serviceLogRoutes } from "./service-log-routes.js";
 import { summaryRoutes } from "./summary-routes.js";
 import { rootMeta } from "./token.js";
 import { askedOf, Turns } from "./turns.js";
@@ -283,6 +285,8 @@ export function createPortal(
     : null;
   manager.on("removed", (hash) => places?.forget(hash));
   const ways = waysRoutes();
+  const writing: Writing = (hash, side) =>
+    compare?.backend.observer(hash)?.onWriting(side) ?? (() => {});
   manager.on("removed", ways.forget);
   const recreating = new Set<string>();
   manager.on("removed", (hash) => {
@@ -619,7 +623,9 @@ export function createPortal(
         told: (hash) => awaited.drop(hash),
       },
     }),
-    ...pointRoutes(manager),
+    ...pointRoutes(manager, writing),
+    ...serviceLogRoutes(),
+    ...commandRoutes(manager, meta.root, writing),
     ...branchmapRoutes(branchmaps, maps.written),
     ...placesRoutes(meta.root, places && compare ? { places, proxies: compare.proxies } : null),
     ...ways.routes,

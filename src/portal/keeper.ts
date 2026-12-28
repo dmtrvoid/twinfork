@@ -21,6 +21,8 @@ import type { DeviceChoice } from "../compare/device-choice.js";
 import type { MobileReason } from "../compare/mobile-hint.js";
 import type { DrawnComponent, DrawnElement } from "../compare/protocol.js";
 import type { PlayItem } from "../compare/replay.js";
+import type { LogMarks, PairLogs } from "../compare/service-log.js";
+import type { ProjectCommand } from "../compare/steps.js";
 import type { PairView, ProbeApp } from "../compare/view.js";
 import type { SwapVariant } from "../data/perturb.js";
 import type { NoisyField, NoisyFields, RequestFact } from "../data/types.js";
@@ -62,6 +64,7 @@ import type {
   StepId,
 } from "../types.js";
 import type { TellingBy } from "./awaited.js";
+import type { AllowedCommands } from "./command-routes.js";
 import { metaOf, ROOT_META, TOKEN_HEADER, TOKEN_META } from "./token.js";
 import type { TriedWays } from "./ways-routes.js";
 
@@ -175,6 +178,8 @@ export interface KeeperClient {
    * mode as it is. Throws on an error answer.
    */
   view(hash: string, loginOn?: boolean): Promise<ViewResult>;
+  /** The versions open logged out while a change only a guest sees is shown (`on`), and as they were after it. */
+  asGuest(hash: string, on: boolean): Promise<unknown>;
   /** An action the session observed (its Effect) → what the keeper found of it. */
   observe(hash: string, action: ObservedAction): Promise<ActionFindings>;
   /** What each version wrote over a span of time (writing requests, rows grown; a part not known — null). */
@@ -210,11 +215,21 @@ export interface KeeperClient {
    * gets there (a version's page cannot). Throws on a refusal (the pair's proxies down, a bad rule).
    */
   answerRule(hash: string, rule: AnswerRule): Promise<void>;
+  /** The clock of the pages both versions open from now on, moved by `shift` ms; null — the real one. */
+  setClock(hash: string, shift: number | null): Promise<void>;
   /** A scenario's data step in one version: rows into its own database (`POST data-step`). */
   putRows(
     hash: string,
     step: { side: Side; table: string; rows: Array<Record<string, unknown>> },
   ): Promise<void>;
+  /** The commands scenarios may run by the person's word (`databases` — those of the versions are Twinfork's own copies). */
+  allowedCommands(hash: string): Promise<AllowedCommands>;
+  /** The person's yes to these commands, kept in the project's config. */
+  allowCommands(hash: string, commands: readonly ProjectCommand[]): Promise<AllowedCommands>;
+  /** A scenario's command step in one version, to its end or until `stop`. Throws in the keeper's words. */
+  runCommand(hash: string, side: Side, command: ProjectCommand, stop: AbortSignal): Promise<void>;
+  /** What the services of both versions wrote to their logs since these places; null — only where the logs end. */
+  serviceLogs(hash: string, since: LogMarks | null): Promise<PairLogs>;
   /** The branch's probe ports (one per web service with a changed data file); none — nothing to probe. */
   probe(hash: string): Promise<{ apps: ProbeApp[] }>;
   /** How the probe ports move the data files from now on. Throws when no probe is up. */
@@ -539,8 +554,13 @@ export function createKeeperClient(opts: KeeperClientOptions = {}): KeeperClient
     return data;
   }
   /** A successful answer's JSON; otherwise an Error with the keeper's own message. */
-  async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
-    const res = await raw(method, path, body);
+  async function call<T>(
+    method: string,
+    path: string,
+    body?: unknown,
+    stop?: AbortSignal,
+  ): Promise<T> {
+    const res = await raw(method, path, body, stop);
     const data = (await res.json().catch(() => ({}))) as T & { error?: string; code?: string };
     if (!res.ok) {
       // A refusal's code (a merge's, say) goes with it: the caller decides by the code, not by the words.
@@ -576,6 +596,7 @@ export function createKeeperClient(opts: KeeperClientOptions = {}): KeeperClient
           `/api/branches/known?name=${encodeURIComponent(name)}`,
         )
       ).known,
+    asGuest: (hash, on) => call("POST", `${pair(hash)}/login/guest`, { on }),
     async view(hash, loginOn) {
       if (loginOn !== undefined) await call("POST", `${pair(hash)}/login`, { on: loginOn });
       const res = await raw("GET", `${pair(hash)}/view`);
@@ -614,12 +635,24 @@ export function createKeeperClient(opts: KeeperClientOptions = {}): KeeperClient
       await call("POST", `${pair(hash)}/basetests/auto`, { on });
     },
     answers: (hash) => call("GET", `${pair(hash)}/answers`),
+    setClock: async (hash, shift) => {
+      await call("POST", `${pair(hash)}/clock`, { shift });
+    },
     answerRule: async (hash, rule) => {
       await call("POST", `${pair(hash)}/answer-rules`, rule);
     },
     putRows: async (hash, step) => {
       await call("POST", `${pair(hash)}/data-step`, step);
     },
+    allowedCommands: (hash) => call("GET", `${pair(hash)}/commands`),
+    allowCommands: (hash, commands) =>
+      call("POST", `${pair(hash)}/commands`, {
+        commands: commands.map(({ run, cwd }) => ({ run, cwd })),
+      }),
+    runCommand: async (hash, side, { run, cwd }, stop) => {
+      await call("POST", `${pair(hash)}/command-step`, { side, run, cwd }, stop);
+    },
+    serviceLogs: (hash, since) => call("POST", `${pair(hash)}/service-logs`, { since }),
     probe: (hash) => call<{ apps: ProbeApp[] }>("GET", `${pair(hash)}/probe`),
     probeSwap: async (hash, variant) => {
       await call("POST", `${pair(hash)}/probe-swap`, { variant });

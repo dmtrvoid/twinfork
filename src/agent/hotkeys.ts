@@ -11,12 +11,28 @@
 // a masked field writes the character on its own). So a key waits for its keyup and is forwarded only if it did none of
 // that. A page that cancels every keydown (its own handler of shortcuts) keeps them all: Twinfork's keys do not go from
 // there. Alt+` alone goes at once: the person's word even in a field, kept from it.
-import { siteKey } from "../compare/keytable.js";
-import type { AgentMessage, HotKey } from "../compare/protocol.js";
+//
+// J and K together (compare/chord.ts) are one word, told as the second goes down; neither is told on its own then. Esc is the page's
+// while something of its own is open that Esc closes.
+import { isChord } from "../compare/chord.js";
+import { type SiteKey, siteKey } from "../compare/keytable.js";
+import type { AgentMessage } from "../compare/protocol.js";
+import { OVERLAY_ID } from "./capture.js";
+import { isVisible } from "./dom.js";
+
+/** Something of the page's own that Esc closes is open: a modal, a popover, a menu. */
+function opensOwn(): boolean {
+  const layers = document.querySelectorAll(
+    ":modal, :popover-open, [role=dialog], [role=alertdialog], [role=menu], [role=listbox]",
+  );
+  return [...layers].some((el) => el.id !== OVERLAY_ID && isVisible(el));
+}
 
 export function forwardHotkeys(post: (msg: AgentMessage) => void) {
+  /** Both keys of the chord are down: their repeats and releases say nothing. */
+  let chord = false;
   /** The key down now and not released yet: forwarded on its keyup, unless it did something in the page meanwhile. */
-  let held: { code: string; key: HotKey; down: KeyboardEvent } | null = null;
+  let held: { code: string; key: SiteKey; down: KeyboardEvent; at: number } | null = null;
   const release = () => {
     if (held && !held.down.defaultPrevented) post({ type: "hotkey", key: held.key });
     held = null;
@@ -24,15 +40,26 @@ export function forwardHotkeys(post: (msg: AgentMessage) => void) {
   addEventListener(
     "keydown",
     (e) => {
-      if (!e.isTrusted) return;
+      if (!e.isTrusted || (chord && e.repeat)) return;
+      const first = held;
+      const hot = siteKey(e);
+      if (
+        first &&
+        hot &&
+        !first.down.defaultPrevented &&
+        isChord(first, hot.key, performance.now())
+      ) {
+        held = null;
+        chord = true;
+        return post({ type: "hotkey", key: "overview" });
+      }
       // Down again before it went up (the keyboard's repeat) or another key on top: the one held is told now.
       release();
-      const hot = siteKey(e);
-      if (!hot) return;
+      if (!hot || (hot.key === "close" && opensOwn())) return;
       if (hot.prevent) {
         e.preventDefault();
         post({ type: "hotkey", key: hot.key });
-      } else held = { code: e.code, key: hot.key, down: e };
+      } else held = { code: e.code, key: hot.key, down: e, at: performance.now() };
     },
     true,
   );
@@ -45,6 +72,7 @@ export function forwardHotkeys(post: (msg: AgentMessage) => void) {
   addEventListener(
     "keyup",
     (e) => {
+      if (e.isTrusted) chord = false;
       if (e.isTrusted && e.code === held?.code) release();
     },
     true,

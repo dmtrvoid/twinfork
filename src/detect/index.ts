@@ -13,11 +13,13 @@ import { guessE2e } from "./e2e.js";
 import { detectEnv } from "./env/index.js";
 import { detectStaticSite } from "./static-site.js";
 import { detectTasks } from "./tasks/index.js";
+import { detectTests } from "./tasks/package-json.js";
 import type { Finding, ProjectFiles } from "./types.js";
 
-export function detectAll(project: ProjectFiles): Finding[] {
+/** E2e specs are not the unit command's — out of every run, said where they came from. */
+function e2eExclude(project: ProjectFiles): Finding[] {
   const e2e = guessE2e(project, topLevelApps(project));
-  const exclude: Finding[] = e2e.exclude.length
+  return e2e.exclude.length
     ? [
         {
           kind: "test-exclude",
@@ -27,8 +29,34 @@ export function detectAll(project: ProjectFiles): Finding[] {
         },
       ]
     : [];
-  return [...detectTasks(project), ...detectEnv(project), ...detectStaticSite(project), ...exclude];
 }
+
+export function detectAll(project: ProjectFiles): Finding[] {
+  return [
+    ...detectTasks(project),
+    ...detectEnv(project),
+    ...detectStaticSite(project),
+    ...e2eExclude(project),
+  ];
+}
+
+/** The config's `test` as these findings give it; none — no script says a test command. */
+function testOf(findings: Finding[]): Config["test"] | undefined {
+  const test = ofKind(findings, "test")[0];
+  if (!test) return undefined;
+  const exclude = ofKind(findings, "test-exclude")[0];
+  return {
+    command: test.command,
+    ...(test.report ? { report: test.report } : {}),
+    ...(exclude ? { exclude: exclude.patterns } : {}),
+  };
+}
+
+/** How the project's tests run, as `init` would write it; `past` — a command that needs no `test` script where it can. */
+export const detectTest = (
+  project: ProjectFiles,
+  opts: { past?: boolean } = {},
+): Config["test"] | undefined => testOf([...detectTests(project, opts), ...e2eExclude(project)]);
 
 type Of<K extends Finding["kind"]> = Extract<Finding, { kind: K }>;
 
@@ -137,9 +165,9 @@ export function draftConfig(findings: Finding[], answers: Answers = {}, project 
   // The test command, only where a script says one (a config without `test` reads as before).
   const testFinding = ofKind(findings, "test")[0];
   note("test", testFinding);
-  // E2e specs are not the unit command's — out of every run, said where they came from.
   const testExclude = testFinding ? ofKind(findings, "test-exclude")[0] : undefined;
   if (testExclude) note("test.exclude", testExclude);
+  const test = testOf(findings);
 
   const pick = (kind: "migrate" | "seed") => {
     const all = ofKind(findings, kind);
@@ -370,14 +398,7 @@ export function draftConfig(findings: Finding[], answers: Answers = {}, project 
       database,
       migrate: pick("migrate"),
       seed: pick("seed"),
-      ...(testFinding
-        ? {
-            test: {
-              command: testFinding.command,
-              ...(testExclude ? { exclude: testExclude.patterns } : {}),
-            },
-          }
-        : {}),
+      ...(test ? { test } : {}),
       services,
       routes: routes.length ? routes : ["/"],
       login,

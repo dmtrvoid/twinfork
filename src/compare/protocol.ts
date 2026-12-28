@@ -48,17 +48,19 @@ export interface AgentConfig extends Partial<DocumentStart> {
    * Test user from config.yml; null — no auto login. No password: the page never carries it, the
    * agent asks the proxy for it (AGENT_LOGIN_PATH) when it stands on the login page.
    */
-  login: { path: string; user: string } | null;
+  login: LoginAs | null;
   /**
    * A search port's word on the same test user: only its page that signs in (`SIGN_IN_FRAME`) reads it, every other page
    * there has `login: null` and signs in nowhere.
    */
-  signIn?: { path: string; user: string };
+  signIn?: LoginAs;
   /**
    * The seed both versions of the pair draw their randomness from (config.yml `random: same`, src/agent/random.ts);
    * absent — each version its browser's own.
    */
   random?: string;
+  /** How far the page's clock is moved, ms: a scenario set a date (src/agent/clock.ts). Absent — the real one. */
+  clock?: number;
   /**
    * What this version listens on and runs in (its ports, its folders): the page's text and the
    * proxy's values mask them (src/text/own.ts), so two versions on ports of their own print the same. Absent — a
@@ -101,12 +103,24 @@ export interface PerformMarks {
   waits: number;
 }
 
+/** Who the agent signs in, and where; `session` — made by the project's own code (src/login-session.ts): there is no form to fill. */
+export interface LoginAs {
+  path: string;
+  user: string;
+  session?: true;
+}
+
 /** The attribute of the agent's <script> tag that holds its config (JSON; `dataset.twinforkConfig`). */
 export const AGENT_CONFIG_ATTRIBUTE = "data-twinfork-config";
 /** Path the proxy serves the agent script at, on the app's own origin. */
 export const AGENT_SCRIPT_PATH = "/__twinfork/agent.js";
+/** The path of the page's moved clock as a script of its own, for a page whose code runs before the agent. */
+export const CLOCK_PATH = "/__twinfork/clock.js";
 /** Path the proxy serves the test user's password at, to the page itself only (`{password}`). */
 export const AGENT_LOGIN_PATH = "/__twinfork/login";
+/** A page of the version's proxy that puts the user's session (`LoginAs.session`) into the browser and goes on to `to`, a page of the app. */
+export const SESSION_PATH = "/__twinfork/session";
+export const withSession = (to: string): string => `${SESSION_PATH}?${new URLSearchParams({ to })}`;
 /**
  * Where the agent told its proxy a scenario's answer step. The proxy refuses it — the
  * page could say it as well as the agent; the scenario player sets the pair's rules through the keeper instead.
@@ -119,6 +133,12 @@ export const AGENT_ANSWERS_PATH = "/__twinfork/answers";
 export const AGENT_SOURCE_PATH = "/__twinfork/source";
 /** Where the agent asks its proxy whether the version's server gives a file now (`?url=`) the proxy answered 502 for: 204 — it does. */
 export const AGENT_SERVED_PATH = "/__twinfork/served";
+/**
+ * Where the agent asks its proxy whether the app's code is still on its way to the browser: 202 — a script is, or the last one
+ * went out a moment ago and what it imports is about to be asked for; 204 — none. A module the app imports passes no wrapper in
+ * the page (src/agent/network.ts), and all of them pass the proxy.
+ */
+export const AGENT_CODE_PATH = "/__twinfork/code";
 /** The name in `Server-Timing` by which a page knows the proxy's own 502 for its script or style (src/agent/unserved.ts). */
 export const UNSERVED = "twinfork-unserved";
 /** The file of a Server Component's frame: React names the server's chunk under its own scheme (`about://React/Server/file:///…`). */
@@ -153,10 +173,24 @@ export const PRESS_FRAME = "twinfork-press-look";
 export const VAULT_FRAME = "twinfork-vault";
 export const VAULT_PATH = "/__twinfork/vault";
 /**
+ * A page of the version's proxy that empties the browser of all the version keeps there — storage, cookies, those no script sees too —
+ * and goes on to `to`, a page of the app: it opens as on a first visit.
+ */
+export const FIRST_VISIT_PATH = "/__twinfork/first-visit";
+export const firstVisit = (to: string): string =>
+  `${FIRST_VISIT_PATH}?${new URLSearchParams({ to })}`;
+/**
  * The unseen page of a search port that signs in with the test user, before the changes' ways are walked there and no version is on
  * screen to be signed in as (src/places/page/way-check.ts). The one unseen page that writes: the sign-in is what it is for.
  */
 export const SIGN_IN_FRAME = "twinfork-sign-in";
+/** In the window the person signs in in: the page the app kept closed, tried out of sight (src/agent/hand-sign-in.ts). */
+export const SIGNED_LOOK_FRAME = "twinfork-signed-look";
+/** The person signs in in a window of its own: `at` — the page the app keeps closed until then, `next` — where that window goes after; null — it closes. */
+export interface HandSignIn {
+  at: string;
+  next: string | null;
+}
 /**
  * The unseen page a change's way is walked in (src/places/page/way-check.ts): the agent of the page on screen, kept from
  * everything that would outlast the page (src/agent/walk-apart.ts).
@@ -457,6 +491,10 @@ export interface Mark {
   faint?: true;
   /** The item's number in the portal's list, drawn beside its element (repeats go without). */
   n?: number;
+  /** Of an element that repeats a numbered one: that one's number; it is not drawn. */
+  of?: number;
+  /** What the change is called: said at its frame under the pointer, with all of the page's changes framed. */
+  name?: string;
   /**
    * What the round brought to the item, said at its number; its frame takes the
    * kind's colour (amber changed, blue code, green new), dashed once accepted. Absent — another tab.
@@ -560,6 +598,10 @@ export interface Seam {
   before?: number;
   kind: ItemKind;
   label: string;
+  /** The branch's node it is about: a line of what is not framed is not drawn either. */
+  of?: number;
+  /** Where an element only the other version has would stand: a dashed line with the change's number. */
+  gap?: { n: number };
 }
 
 /** Scroll position expressed by an element both versions share, not by pixels. */
@@ -571,6 +613,9 @@ export interface ScrollAnchor {
   /** Fallback: scrollY / (scrollHeight - innerHeight). */
   ratio: number;
 }
+
+/** What the page frames while a plain click there is Twinfork's: the change in hand, or every change. */
+export type Clicks = "one" | "all";
 
 /**
  * Keys pressed in the site that belong to the portal: the version, the highlight, mirroring, and
@@ -590,7 +635,11 @@ export type HotKey =
   | "fold-sidebar"
   | "fold-toolbar"
   | "focus"
-  | "lens";
+  | "lens"
+  /** Esc, when nothing of the page's own is there to close. */
+  | "close"
+  /** J and K together: every change of the page. */
+  | "overview";
 
 /** The keys that stand for a decision: the portal moves the focus to the item's button, never decides. */
 export type DecisionKey = Extract<HotKey, "accept" | "remark">;
@@ -664,6 +713,13 @@ export interface PictureLook {
  */
 export type Sight = "seen" | "hidden" | "absent";
 
+/** How a place is drawn (src/agent/drawn.ts): what its text says and what its styles do, as digests; `boxes` — x, y, w, h of each element and line, from its corner. */
+export interface Drawn {
+  text: string;
+  looks: string;
+  boxes: number[];
+}
+
 export type AgentMessage =
   /**
    * A new document and where it begins, as its config says (AgentConfig's `DocumentStart`); `traversed` — the browser's
@@ -677,6 +733,8 @@ export type AgentMessage =
       traversed?: true;
       posted?: true;
       signsIn?: true;
+      /** The page's clock is moved (`AgentConfig.clock`). */
+      dated?: true;
     } & Partial<DocumentStart>)
   | { type: "snapshot"; snapshot: Snapshot }
   /**
@@ -705,7 +763,7 @@ export type AgentMessage =
   /**
    * The React components this document drew on the
    * page since the last report there; none — on a page not reported yet: it drew no component of the app.
-   * `passing` — drawn in a passing snapshot only (`PassingStates`, a hover). `elements` — the elements of the app's code a
+   * `passing` — drawn in a passing snapshot only (`HoverStates`, a hover). `elements` — the elements of the app's code a
    * person has before them there, those not told yet; absent — none new. `cut` — the page is larger than is read: it drew more.
    */
   | {
@@ -739,8 +797,14 @@ export type AgentMessage =
    * navigates by it, and A / C point at the item's button in the panel — no focus moved.
    */
   | { type: "hotkey"; key: HotKey }
-  /** The person pressed a change's number, or ⌘ + clicked what is outlined (src/agent/pick.ts): node `i` of snapshot `seq`. */
-  | { type: "pick"; seq: number; i: number }
+  /**
+   * A click of the person's that is Twinfork's, not the site's (src/agent/pick.ts): on a change — its frame's node `i` of snapshot
+   * `seq`, or its number `n` where it has no element here —, else past every frame. `at` — where, in the window; `control` — on
+   * something of the site's own one presses.
+   */
+  | { type: "pick"; seq: number; i: number | null; n?: number; at: Point; control?: true }
+  /** With all changes framed: the number of the one a click here would open; null — none. */
+  | { type: "aim"; n: number | null }
   /**
    * The person asked the portal's view from inside the site (src/agent/view-keys.ts): ⌘ + / ⌘ − / ⌘ 0 (`zoom`), a pinch or
    * ⌘ + wheel at a point of this page's viewport (`wheel`, `dy` in px), space held and let go while the view can be moved
@@ -771,6 +835,8 @@ export type AgentMessage =
    * the page it left, given up, or none was needed. `LoginState` does not tell it: «none» is both «not begun» and «not needed».
    */
   | { type: "signs-in"; on: boolean }
+  /** The person signed in to this version in the window opened for it (`hand-sign-in`). */
+  | { type: "hand-signed" }
   /**
    * The browser began to load another document in place of this one: what is on the page now is not where it will stand.
    * `act` — the performed step whose window was open then, from `t0` on: it was done, and this document may be gone before it
@@ -878,6 +944,8 @@ export type AgentMessage =
        * was one, is an ordinary step of the journal.
        */
       inspection?: true;
+      /** A request step answered in plain text (`isPlainText`), whole: no page shows it, and it is compared by its lines. */
+      text?: string;
       /** The step set off a request here in its window (as an action's `started`, only whether). */
       started?: true;
       /** The page asked the person in a native dialog in the step's window here (src/agent/asking.ts). */
@@ -906,8 +974,10 @@ export type AgentMessage =
       level: CursorLevel;
       /** A mouse button is down: the ghost shows the click circle, the pair looks :active. */
       down: boolean;
+      /** The hand has not moved since a step put the page's pointer elsewhere (a `hover` step): it stays there in both versions. */
+      resting?: true;
     }
-  | { type: "cursor-out" }
+  | { type: "cursor-out"; resting?: true }
   /**
    * The focus came to an element here, or a field's caret moved. `i` null — on an element the snapshot has no node of
    * (yet): it comes again with the next map.
@@ -932,8 +1002,8 @@ export type AgentMessage =
    * page clips of it left out), and its own words. `rect` null — no such element here.
    */
   | { type: "pointed"; n: number; rect: Rect | null; name?: string }
-  /** Reply to `sight` of the same `n`. */
-  | { type: "sighted"; n: number; sight: Sight }
+  /** Reply to `sight` of the same `n`; said again with `drawn` once a place that is seen stands still. */
+  | { type: "sighted"; n: number; sight: Sight; drawn?: Drawn | null }
   /** Reply to `uncover` of the same `n`: where the element stands in the window once the page stopped; null — it is not here. */
   | { type: "uncovered"; n: number; rect: Rect | null }
   /**
@@ -980,7 +1050,16 @@ export type PortalMessage =
        * a switch and a page not compared also put out: the card stays through those.
        */
       off?: true;
+      /**
+       * A plain click here is Twinfork's: `one` — the change in hand is framed, `all` — every change of the page is. Absent — clicks
+       * are the site's.
+       */
+      clicks?: Clicks;
     }
+  /** A hint of the portal's lies over the page: the frames step back under it. */
+  | { type: "soft"; on: boolean }
+  /** The other version's pointer is on the change `n`: its frames stand out here as well; null — on none. */
+  | { type: "aimed"; n: number | null }
   | {
       type: "focus";
       seq: number;
@@ -1034,8 +1113,8 @@ export type PortalMessage =
       by?: { dy: number; x: number; y: number };
     }
   | { type: "login-retry" }
-  /** «Start over»: what the app keeps in this browser (storage, its cookies) is cleared; the frame loads anew right after. */
-  | { type: "forget" }
+  /** Wait for the person to sign in in a window of its own; null — no longer. */
+  | { type: "hand-sign-in"; ask: HandSignIn | null }
   /**
    * Do one step here: a mirrored action, or a step of a route or a scenario. `fresh` on a goto:
    * load the page anew even if it is the current one (a route needs a clean in-memory state). `submit` — a click whose
@@ -1095,12 +1174,14 @@ export type PortalMessage =
       hover?: number;
       /** Mirroring is off, the page hears nothing of it. */
       still?: true;
+      /** The hand rests: the page's pointer stays where a `hover` step put it. */
+      resting?: true;
     }
   /**
    * The ghost goes. `release` — the pointer has really left the pair; without it the portal only cannot name the element
-   * now (a snapshot on its way): what the page was told stays until it can.
+   * now (a snapshot on its way): what the page was told stays until it can. `resting` — as of a ghost.
    */
-  | { type: "ghost-off"; release?: true }
+  | { type: "ghost-off"; release?: true; resting?: true }
   /**
    * Show this version's node `i` as focused and the caret where the leader has it; the page hears the focus come
    * (`Repeat`), unless `still` (mirroring is off). The browser's real focus stays where it is.

@@ -16,9 +16,12 @@ import { isTypingTarget } from "./typing.js";
 /** Held for a chord: no press yet. */
 export const HELD_KEYS: ReadonlySet<string> = new Set(["Shift", "Control", "Alt", "Meta"]);
 
+/** What one key pressed in the site is told as; «overview» is two at once (chord.ts). */
+export type SiteKey = Exclude<HotKey, "overview">;
+
 /** What a key can mean: a key a frame forwards (`HotKey`), or one only the portal's document has. */
 export type KeyId =
-  | HotKey
+  | SiteKey
   | "toggle-mode"
   | "record"
   | "undo-accept"
@@ -111,7 +114,9 @@ const ROWS: readonly KeyRow[] = [
   { id: "focus", code: "KeyF", shift: false, site: { when: "plain" } },
   // Esc folds the comment box and closes the lens: they hear it themselves (a dialog's own Esc),
   // the table has it for the sheet «?»; the portal's listener does nothing with it.
-  { id: "close", key: "Escape" },
+  // From the site too: the page's changes all framed, or the site in use, end by it (src/agent/hotkeys.ts keeps it when the page has
+  // something of its own to close).
+  { id: "close", code: "Escape", key: "Escape", site: { when: "idle" } },
 ];
 
 /** The keys of the item panel (L, Shift+L, A, C, J, K). */
@@ -176,12 +181,12 @@ export function portalKey(e: KeyEventShape & { defaultPrevented: boolean }): Key
  * The key a person pressed in the site that the portal is to hear of: `key` is what to post,
  * `prevent` — the site should not see the key itself (Alt+`), and it goes at once. Null — not forwarded.
  */
-export function siteKey(e: KeyEventShape): { key: HotKey; prevent: boolean } | null {
+export function siteKey(e: KeyEventShape): { key: SiteKey; prevent: boolean } | null {
   const typing = isTypingTarget(e.composedPath(), { roles: false });
   if (e.metaKey || e.ctrlKey || (typing && !e.altKey)) return null;
   const row = ROWS.find((r) => r.site && matches(r, e, false));
   if (!row?.site) return null;
   const { when, prevent } = row.site;
   const free = when === "anywhere" || (!typing && (when === "idle" || !e.altKey));
-  return free ? { key: row.id as HotKey, prevent: prevent === true && e.altKey } : null;
+  return free ? { key: row.id as SiteKey, prevent: prevent === true && e.altKey } : null;
 }

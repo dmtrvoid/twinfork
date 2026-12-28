@@ -6,7 +6,7 @@
 // canvas; the sheet on a narrow one). An iframe keeps the size its view gives it, so its page does not
 // lay itself out anew and the element's rect the agent reported stays true.
 import { type CSSProperties, useEffect, useRef, useState } from "react";
-import { DATA_FRAME, LOOK_FRAME, markLook } from "../../../compare/protocol.js";
+import { DATA_FRAME, firstVisit, LOOK_FRAME, markLook } from "../../../compare/protocol.js";
 import { baseWord } from "../../../text/new-branch-words.js";
 import { branchWord } from "../../../text/older-words.js";
 import { SIDES, type Side } from "../../../types.js";
@@ -46,7 +46,10 @@ import { useCompare } from "./model";
 import { NothingChangedTag } from "./NothingChanged";
 import { ChangeCard } from "./panel/ChangeCard";
 import { FixTurnTag } from "./panel/FixTurn";
+import { ServiceLogs } from "./ServiceLogs";
+import { hasSiteUse, SiteHint, SiteSwitch, SiteUseBar } from "./SiteUse";
 import { useSplitAxis } from "./split-axis";
+import { TextAnswers } from "./TextAnswers";
 import {
   followSelection,
   GLIDE_MS,
@@ -91,7 +94,10 @@ export function Stage() {
   // of the view (the pair came back, its proxies anew) — new iframes, opened where the screen is now.
   const key = app ? `${app.service}:${state.view?.login?.on !== false}:${state.frameLoads}` : "";
   const created = useRef({ key: "", start: "/" });
-  if (key && created.current.key !== key) created.current = { key, start: state.path };
+  if (key && created.current.key !== key) {
+    const first = state.firstVisit?.load === state.frameLoads ? state.firstVisit : null;
+    created.current = { key, start: first ? firstVisit(first.at) : state.path };
+  }
   const start = created.current.start;
   const lensOn = shape !== null;
   // The band waits for the pictures of the pages: they stay in the view until those can take their place.
@@ -380,6 +386,9 @@ export function Stage() {
         >
           <NothingChangedTag />
           <FixTurnTag />
+          {!lensOn && !state.removed && hasSiteUse(state) && (
+            <SiteSwitch short={visible(1).width < 420} />
+          )}
         </div>
       )}
       {/* The version that did not follow: dimmed, with the card — or ringed while the person points (DivergedFrame). */}
@@ -391,9 +400,13 @@ export function Stage() {
       {app && !lensOn && (
         <ZoomMap layout={geo} count={shown.length} lift={onPage ? CHANGE_BAR : 0} />
       )}
+      {app && !lensOn && !state.removed && <SiteUseBar lift={onPage} top={stripUp(state)} />}
+      {app && !lensOn && !state.removed && <SiteHint layout={geo} />}
       {app && !lensOn && !state.removed && <ChangeBar />}
       {app && !state.removed && <ChangeCard layout={geo} />}
       {app && <ZoomGestures layout={geo} lensOn={lensOn} />}
+      {app && !lensOn && !state.removed && <TextAnswers layout={geo} />}
+      {app && !lensOn && !state.removed && <ServiceLogs layout={geo} />}
       {app && !state.removed && <KeptPage layout={geo} />}
       {shape === "band" && <LensBand />}
       {app && !state.removed && <CodeStrip />}

@@ -1,5 +1,5 @@
 // The shapes of a «run all» replay on the wire: what the compare screen posts as its verdict
-// and what the daemon answers for a run. Pure types, shared by the daemon (replay-hub.ts),
+// and what the daemon answers for a run. Types and one question to them, shared by the daemon (replay-hub.ts),
 // the CLI (replay-cli.ts) and the portal's keeper client.
 
 import type { ByCode } from "../compare/look-entry.js";
@@ -27,6 +27,10 @@ export interface ResultLine {
    * option — `ok` is true, the scenario did what it was written for.
    */
   reached?: { at: number; detail: string };
+  /** The way ended at the server's answers in text, and the versions' differ: how many lines, by the request's path. */
+  texts?: { path: string; lines: number }[];
+  /** The services' log tells the versions apart: how many lines, by service. */
+  logs?: { service: string; lines: number }[];
   /** The place it is shown by is its own code's: the words it was named by are on no page (`PlayItem.code`). */
   byCode?: ByCode;
   /**
@@ -37,6 +41,9 @@ export interface ResultLine {
    */
   looks?: { name: string; found: boolean; hidden?: true; byCode?: ByCode; apart?: string }[];
 }
+
+/** The versions differ in what no page shows: an answer in text, a line of a log. */
+export const offPage = (line: ResultLine | undefined): boolean => !!line?.texts || !!line?.logs;
 
 /** What the compare screen reports when it has played every scenario. */
 export interface ReplayResult {

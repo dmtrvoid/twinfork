@@ -13,6 +13,8 @@ import { EventEmitter } from "node:events";
 import { appendFileSync, existsSync, mkdirSync, rmdirSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { startOf } from "../branch-start.js";
+import type { ProjectCommand } from "../compare/steps.js";
+import { allows } from "../config/commands.js";
 import { configStamp, loadConfig } from "../config/load.js";
 import type { Config } from "../config/schema.js";
 import { restorePoint, savePoint } from "../db/points.js";
@@ -53,6 +55,7 @@ import {
   type RoundMemory,
 } from "../round/round.js";
 import { branchHash, deletePairState, loadPairs, pairDir, savePair, sidePaths } from "../state.js";
+import { COMMAND_WORDS } from "../text/command-words.js";
 import { LIFE_WORDS } from "../text/life-words.js";
 import { notBranchCommit } from "../text/older-words.js";
 import { defaultPointName, journalReset, journalSaved } from "../text/points-words.js";
@@ -76,6 +79,7 @@ import {
   wholePoints,
 } from "../types.js";
 import { baseMoved, behindOf } from "./behind.js";
+import { runCommandStep } from "./command-step.js";
 import { notePoint } from "./points.js";
 import { PairPorts } from "./ports.js";
 import { VersionRuns, within } from "./runs.js";
@@ -221,6 +225,8 @@ export class PairManager extends EventEmitter<{
   private readonly ports = new PairPorts(() => this.list());
   /** The step runs of the versions (`runKey`): a new one after the one it replaced has ended. */
   private readonly runs = new VersionRuns();
+  /** The commands of scenarios the versions run now (`runKey`). */
+  private readonly commands = new VersionRuns();
   /** The tail of each queue (`chain`): a pair's by its hash (8 hex digits), "starts". */
   private readonly turns = new Map<string, Promise<unknown>>();
   /** The keeper is going down (`beginShutdown`): no new start, no new run. */
@@ -706,6 +712,39 @@ export class PairManager extends EventEmitter<{
   }
 
   /**
+   * A scenario's command step in one version, its services running. Only a command the person allowed; one version runs one at a
+   * time, and a stop of the pair cuts it short. Refused, or failed, in words the change's card shows.
+   */
+  async runCommandStep(
+    hash: string,
+    side: Side,
+    command: ProjectCommand,
+    /** Nobody waits for it any more: the walk it is a step of was stopped. */
+    gone?: AbortSignal,
+  ): Promise<void> {
+    this.open();
+    const pair = this.must(hash);
+    const config = loadConfig(this.mainRoot);
+    if (!allows(config, command)) throw new HttpError(403, COMMAND_WORDS.notAllowed);
+    if (pair.status !== "ready" || pair.desired !== "running")
+      throw new HttpError(409, `the review is ${pair.status}, not up`);
+    const { mainRoot } = this;
+    let done = false;
+    let failed: unknown;
+    await this.commands.start(runKey(hash, side), async (cut) => {
+      const signal = gone ? AbortSignal.any([cut, gone]) : cut;
+      try {
+        await runCommandStep({ mainRoot, config, pair, side, command, signal });
+        done = true;
+      } catch (e) {
+        failed = e;
+      }
+    });
+    if (failed) throw failed;
+    if (!done) throw new HttpError(409, COMMAND_WORDS.cut);
+  }
+
+  /**
    * Reset both databases of the pair to point `id` and start both versions on them
    * again. A version whose commit moved since its copy was made runs its migrations on it first.
    */
@@ -714,6 +753,7 @@ export class PairManager extends EventEmitter<{
     if (!point) throw new HttpError(404, `no point ${id} in both versions`);
     await this.onDatabases(hash, async (pair, side, inst) => {
       await restorePoint(inst, id);
+      pair.onPoint = id;
       pair.sides[side].filledAt = Date.now();
       const moved = point.sides[side]?.sha !== pair.sides[side].sha;
       return { from: moved ? "migrate" : "start", line: journalReset(point.name) };
@@ -749,6 +789,8 @@ export class PairManager extends EventEmitter<{
       const done = await Promise.allSettled(
         SIDES.map(async (side) => {
           await stopServices(pair, side);
+          // A command still at work would write on into the copy put in place.
+          await this.commands.end([runKey(hash, side)]);
           const t0 = Date.now();
           const r = await act(pair, side, pgInstance(pair, side, url));
           // How long the copy took: what a bigger database costs is read off the journal.
@@ -786,6 +828,7 @@ export class PairManager extends EventEmitter<{
   beginShutdown() {
     this.closing = true;
     this.runs.close();
+    this.commands.close();
   }
 
   private open() {
@@ -881,6 +924,7 @@ export class PairManager extends EventEmitter<{
     // after the stop, and a command cut short is still writing to the pair's folder (so is the tests' copy).
     const late = Promise.all([
       this.runs.end(SIDES.map((side) => runKey(pair.hash, side))),
+      this.commands.end(SIDES.map((side) => runKey(pair.hash, side))),
       ...this.stopping.map((work) =>
         work(pair).catch((e) =>
           console.error(`twinfork: ${pair.branch}: before the stop: ${(e as Error).message}`),
@@ -1509,7 +1553,7 @@ export class PairManager extends EventEmitter<{
         }
       }
     }
-    await this.runs.endAll(graceMs);
+    await Promise.all([this.runs.endAll(graceMs), this.commands.endAll(graceMs)]);
     for (const { pair, step } of cut) {
       markStepInterrupted(step);
       this.changed(pair);

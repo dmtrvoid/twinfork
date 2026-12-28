@@ -117,8 +117,13 @@ export const foldersOf = (config: Config) => [
 ];
 
 /** What one version's commands read. */
-function versionDotenvs(mainRoot: string, config: Config, versionDir: string): Dotenvs {
-  const homes = dotenvHomes(mainRoot, versionDir, foldersOf(config));
+function versionDotenvs(
+  mainRoot: string,
+  config: Config,
+  versionDir: string,
+  folder = ".",
+): Dotenvs {
+  const homes = dotenvHomes(mainRoot, versionDir, [...foldersOf(config), folder]);
   return dotenvsBy((path) => {
     const home = homes.get(path);
     return home && join(home === "version" ? versionDir : mainRoot, path);
@@ -357,15 +362,20 @@ export function buildEnv(
   service?: string,
   /** A line for the step journal: what the environment did to the project's own values. */
   note?: (line: string) => void,
+  /** The folder a command runs in, where it is no service's: its files are read by the command, so they are answered for too. */
+  folder = ".",
 ): Record<string, string> {
   const env: Env = {};
   for (const [k, v] of Object.entries(process.env)) if (!dropped(k)) env[k] = v;
 
-  const dotenvs = versionDotenvs(mainRoot, config, rt.dir);
+  const dotenvs = versionDotenvs(mainRoot, config, rt.dir, folder);
   const rootDotenv = dotenvs(".");
   Object.assign(env, rootDotenv);
   const svc = service ? config.services[service] : undefined;
-  const svcDotenv = svc && svc.cwd !== "." ? dotenvs(svc.cwd) : {};
+  const svcDotenv = {
+    ...(svc && svc.cwd !== "." ? dotenvs(svc.cwd) : {}),
+    ...(folder !== "." ? dotenvs(folder) : {}),
+  };
   Object.assign(env, svcDotenv);
 
   // The user's ports → ours: the project DB, and every service's port as the .env declares it.

@@ -2,8 +2,9 @@
 // requests start and end (nothing about them changes), a form the app does not handle counts as a
 // request, and realtime channels and workers are told of when opened (data past the
 // wrappers).
-import type { Started } from "../compare/protocol.js";
+import { AGENT_CODE_PATH, type Started } from "../compare/protocol.js";
 import { NETWORK_QUIET_MAX_MS, NETWORK_QUIET_MS, PAGE_LOAD_MAX_MS } from "../text/rules.js";
+import { realNow } from "./clock.js";
 import { sleep } from "./dom.js";
 import { formAction, formMethod } from "./own-dom.js";
 import { Polls, pollKey } from "./polls.js";
@@ -21,13 +22,16 @@ export interface NetworkSink {
   channel?(kind: ChannelKind, url: string, stack: string | undefined): void;
   /** The last request in flight ended — every request has its answer now. */
   answered?(): void;
-  /** The last script the page added has come (`Network.scripts`). */
+  /** The app's code has come: the last script the page added (`Network.scripts`), the last module it imports (`codeComes`). */
   scripted?(): void;
 }
 
 /** Ways data reaches the page past fetch, XHR and beacons: realtime channels and workers. */
 export const CHANNELS = ["WebSocket", "EventSource", "Worker", "SharedWorker"] as const;
 export type ChannelKind = (typeof CHANNELS)[number];
+
+/** Between two asks whether the app's modules are still on their way. */
+const CODE_ASK_MS = 100;
 
 export class Network {
   /** Requests in flight the page may wait for: every one but the long polls. */
@@ -37,6 +41,15 @@ export class Network {
    * wrapper here, and until they come the page stands still, as if the click had done nothing.
    */
   private scripts = 0;
+  /**
+   * The app's modules are on their way, or it is not known yet that they are not (`codeComes`). An `import()` shows nowhere in the
+   * page: one drawn by the server stands quiet, its buttons there, long before the code that hears them has come. Until the
+   * document is loaded its code has not even been asked for.
+   */
+  private modules = true;
+  /** The ask for the modules going on; one at a time, asked `again` when something was done to the page meanwhile. */
+  private asking: Promise<void> | null = null;
+  private again = false;
   private polls = new Polls();
   private lastNet = 0;
   /** Requests started so far (fetch, XHR, beacons): a step's window saw one if it grew (Performer). */
@@ -47,6 +60,9 @@ export class Network {
 
   constructor(private sink: NetworkSink) {
     this.watch();
+    const loaded = () => void this.codeComes();
+    if (document.readyState === "complete") loaded();
+    else addEventListener("load", loaded, { once: true });
   }
 
   // ---------- watching ----------
@@ -188,14 +204,48 @@ export class Network {
     setTimeout(end, PAGE_LOAD_MAX_MS);
   }
 
+  /**
+   * What was just done to the page may have asked for more of the app's code: until the proxy, which every module goes through,
+   * says none is on its way, the page is not still. Resolves with its first word. Asked again while there is some, for as long
+   * as a page may load; an answer that is not the proxy's own says nothing, and holds nothing.
+   */
+  codeComes(): Promise<void> {
+    this.again = this.asking !== null;
+    if (this.asking) return this.asking;
+    this.modules = true;
+    const until = performance.now() + PAGE_LOAD_MAX_MS;
+    const coming = () =>
+      this.fetch(AGENT_CODE_PATH, { cache: "no-store" }).then(
+        (r) => r.status === 202,
+        () => false,
+      );
+    const over = () => {
+      this.modules = false;
+      this.asking = null;
+      this.sink.scripted?.();
+    };
+    this.asking = coming().then((some) => {
+      if (!some && !this.again) return over();
+      void (async () => {
+        do {
+          this.lastNet = performance.now();
+          this.again = false;
+          await sleep(CODE_ASK_MS);
+        } while (performance.now() < until && ((await coming()) || this.again));
+        over();
+      })();
+    });
+    return this.asking;
+  }
+
   /** Nothing the page asked for is on its way. */
   private get still(): boolean {
-    return this.inflight === 0 && this.scripts === 0;
+    return this.inflight === 0 && this.scripts === 0 && !this.modules;
   }
 
   /**
-   * A request of the page (fetch, XHR) has no answer yet, or a script it added has not come — what the page shows may still
-   * wait for it. A beacon ends at once, and nothing waits for a long poll (polls.ts): neither counts.
+   * A request of the page (fetch, XHR) has no answer yet, or a script it added or a module it imports has not come — what the
+   * page shows may still wait for it. A beacon ends at once, and nothing waits for a long poll (polls.ts): neither counts.
    */
   get unanswered(): boolean {
     return !this.still;
@@ -214,6 +264,6 @@ export class Network {
       if (this.still && performance.now() - this.lastNet >= NETWORK_QUIET_MS) break;
       await sleep(100);
     }
-    return Date.now();
+    return realNow();
   }
 }

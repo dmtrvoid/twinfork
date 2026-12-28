@@ -31,7 +31,7 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { SIDE_RING, VersionTag } from "@/components/work";
 import { cn } from "@/lib/utils";
 import { type ElementEntry, explainOf } from "../../../compare/list.js";
-import { partOf } from "../../../compare/parts-here.js";
+import { partOf, WHOLE } from "../../../compare/parts-here.js";
 import { isGeometryKind, type Rect } from "../../../compare/protocol.js";
 import { explainDetail } from "../../../compare/rework-words.js";
 import { isTypingTarget } from "../../../compare/typing.js";
@@ -242,9 +242,9 @@ function Head({
   children?: ReactNode;
 }) {
   const item = entry.item;
-  // A part of the open change says whose it is.
+  // A part of the open change says whose it is; the change's own place has its name already.
   const decision = useSiteDecision();
-  const inChange = partOf(entry.uid) === null ? null : decision?.name;
+  const inChange = [null, WHOLE].includes(partOf(entry.uid)) ? null : decision?.name;
   // With the panel folded nothing else names the change that is decided here: the head is of it, not of the element.
   const { state } = useCompare();
   const change = !state.panelOpen && decision?.atPlace ? decision : null;
@@ -1640,7 +1640,8 @@ function NoPicture({
 /**
  * The picture of a page dimmed round the place the lens shows, ringed in the version's colour. The dim closes in (450 ms) from
  * the picture's edges onto the place as the lens opens (the moving edge draws the eye to where the lens cut); a new
- * place — from where it was; with reduced motion asked for, it stands there at once. No place — the picture dimmed whole.
+ * place — from where it was; with reduced motion asked for, it stands there at once. So it does as a show ends: the window is still
+ * dim round that very place (ShowGlass.tsx), and a dim closing in anew would be a second one. No place — the picture dimmed whole.
  */
 function Spotlight({
   side,
@@ -1655,7 +1656,9 @@ function Spotlight({
   still: boolean;
 }) {
   const whole = { x: 0, y: 0, w: area.w, h: area.h };
-  const [at, setAt] = useState(whole);
+  const { showing } = useCompare().state;
+  const [handed] = useState(showing?.phase === "out");
+  const [at, setAt] = useState<typeof to>(null);
   const key = to
     ? `${Math.round(to.x)},${Math.round(to.y)},${Math.round(to.w)},${Math.round(to.h)}`
     : "";
@@ -1666,7 +1669,7 @@ function Spotlight({
     return () => cancelAnimationFrame(raf);
   }, [key]);
   if (!to) return <div aria-hidden className="absolute inset-0 bg-scrim" />;
-  const now = still ? to : at;
+  const now = still ? to : (at ?? (handed ? to : whole));
   return (
     <div
       data-testid={`lens-place:${side}`}

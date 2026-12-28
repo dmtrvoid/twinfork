@@ -9,7 +9,7 @@
 // alike elements of a group say once (`groupLines`). Pure.
 import { EXPLAIN } from "../text/explain-words.js";
 import { clip, plural } from "../text/labels.js";
-import { LAYOUT_INNER_MIN_PX, LOOK_COLOURS, LOOK_FONT } from "../text/rules.js";
+import { LAYOUT_INNER_MIN_PX, LOOK_COLOURS, LOOK_FONT, LOOK_LAYOUT } from "../text/rules.js";
 import { kindsOf, noun } from "./labels.js";
 import type { SnapNode } from "./protocol.js";
 import type { DiffItem, ExplainLine, FieldChange } from "./types.js";
@@ -158,7 +158,7 @@ const isWritten = ({ field, name }: FieldChange): boolean =>
   field === "text" ||
   field === "tag" ||
   field === "state" ||
-  (field === "attr" && name !== LOOK_COLOURS && name !== LOOK_FONT);
+  (field === "attr" && name !== LOOK_COLOURS && name !== LOOK_FONT && name !== LOOK_LAYOUT);
 
 /** The sizes and colours in the element's look that base did not have: «#1a5fb4», «600». */
 const cameInLook = (changes: DiffItem["changes"]): string[] =>

@@ -25,6 +25,8 @@ export const ResultSchema: z.ZodType<ReplayResult> = z.object({
       cancelled: z.literal(true).optional(),
       unchecked: z.string().optional(),
       reached: z.object({ at: z.number().int().min(0), detail: z.string() }).optional(),
+      texts: z.array(z.object({ path: z.string(), lines: z.number().int().min(1) })).optional(),
+      logs: z.array(z.object({ service: z.string(), lines: z.number().int().min(1) })).optional(),
       byCode: ByCodeSchema.optional(),
       looks: z
         .array(

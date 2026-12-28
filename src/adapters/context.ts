@@ -2,6 +2,8 @@
 // the pair keeper is started when needed, the review is read from its draft or the branch.
 
 import { existsSync, mkdirSync, realpathSync } from "node:fs";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
 import { startOf } from "../branch-start.js";
 import { folderNow, shownSince } from "../chat-work.js";
 import { atSignIn } from "../compare/answering.js";
@@ -14,6 +16,7 @@ import {
   codeMoved,
   commitsAhead,
   commitsBetween,
+  fileAt,
   fullMainRef,
   isAncestor,
   localName,
@@ -26,7 +29,10 @@ import {
 import { mainRootByFiles } from "../git/main-root.js";
 import { SNAPSHOT_FAILED, snapshotFailed, snapshotOf } from "../git/snapshot.js";
 import { earlierWork } from "../new-branch.js";
+import { readAgentReasons } from "../reasons/agent.js";
+import { fragmentsOf } from "../reasons/fragments.js";
 import { toldOf } from "../reasons/telling.js";
+import { workDiff } from "../reasons/work.js";
 import { branchReviewNow, stateAtTip } from "../review/branch-review.js";
 import type { Told } from "../review/changes.js";
 import { conflictRefusal, earlierRefusal } from "../review/merge.js";
@@ -40,7 +46,7 @@ import { adapterStateDir, branchHash, configPath, loadPairs, readDaemon } from "
 import { NO_COMMITS } from "../text/entry-words.js";
 import { reviewAddress } from "../text/review-address.js";
 import { MERGE_HOLD } from "../text/review-words.js";
-import { OWN_FILES } from "../twinfork-files.js";
+import { AGENT_REASONS, OWN_FILES } from "../twinfork-files.js";
 import { opensRounds } from "../types.js";
 import { agentsBlock } from "./agents-block.js";
 import { sessionProcess } from "./session-process.js";
@@ -338,6 +344,20 @@ export function adapterContext(): AdapterContext {
 
     async codeMoved(cwd, from, to) {
       return codeMoved((await repoInfo(cwd)).mainRoot, from, to);
+    },
+
+    async partsWithoutWay(cwd) {
+      const { mainRoot, currentRoot, currentBranch: branch } = await repoInfo(cwd);
+      if (!branch || !projectReasonsOn(mainRoot)) return [];
+      const text = await readFile(join(currentRoot, AGENT_REASONS), "utf8").catch(() => "");
+      if (!text) return [];
+      // The review's own reading, from the commit it compares with: the check the agent is sent to says the same.
+      const base = loadPairs(mainRoot).find((p) => p.branch === branch)?.sides.base?.sha;
+      if (!base) return [];
+      const { diff, head } = await workDiff(currentRoot, base);
+      const before = await fileAt(currentRoot, base, AGENT_REASONS);
+      const read = readAgentReasons(text, fragmentsOf(diff), { branch, base, head }, before);
+      return read.ok ? read.unled : [];
     },
 
     async stateDir(cwd, agent) {

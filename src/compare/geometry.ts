@@ -4,7 +4,8 @@
 // - a width comes from above: a box that keeps to its parent's width follows it, the outermost box says it;
 // - a height comes from below: a box that keeps hugging what is inside it follows that, the element that grew says it;
 // - a place is the place among the neighbours: an element that keeps its relation to an earlier neighbour or to its
-//   parent's edge follows them, one a later neighbour grew against gave way to it, the first one that did neither says it.
+//   parent's edge follows them, one a later neighbour grew against gave way to it, the first one that did neither says it;
+// - blocks put side by side that stood one under another take new places and widths together: their parent says it.
 // What changed in the content (a text, an element added, moved or removed) explains the geometry around it: that
 // change is its own item already. `compared.ts` cannot hold this: it sees one element at a time; here are the trees and
 // the pairs. The agent only measures (`SnapNode.place`), and the fingerprint only has to notice.
@@ -18,6 +19,7 @@ import {
   GEOMETRY_SMALL_MIN_SHARE,
   OWN_CODE_MIN_PX,
 } from "../text/rules.js";
+import { layoutChanged } from "./compared.js";
 import { fieldWords, noun } from "./labels.js";
 import type { GeometryKind, SnapNode } from "./protocol.js";
 import type { FieldChange } from "./types.js";
@@ -103,6 +105,8 @@ interface Flow {
   dP: Spot;
   /** Its own words changed: the elements among them stand where the words now end. */
   words: boolean;
+  /** The branch's own code draws the holder: how far apart its elements stand is said there. */
+  own: boolean;
   members: Member[];
 }
 
@@ -177,6 +181,9 @@ function holdsMatched(t: Laid, map: ReadonlyMap<number, number>): boolean[] {
   return has;
 }
 
+/** Whether the branch's own code draws the element (its base and branch index). */
+type OwnBy = (a: number, b: number) => boolean;
+
 /** Reads the trees once: every holder's flow, and what changed in the content. */
 function flowsOf(
   A: Laid,
@@ -184,6 +191,7 @@ function flowsOf(
   b2r: ReadonlyMap<number, number>,
   r2b: ReadonlyMap<number, number>,
   moved: ReadonlySet<number>,
+  own: OwnBy | undefined,
 ): { flows: Flow[]; causes: Causes } {
   const content = new Set<number>();
   const mark = (a: number) => {
@@ -270,6 +278,7 @@ function flowsOf(
       PB,
       dP: { x: PB.rect.w - PA.rect.w, y: PB.rect.h - PA.rect.h },
       words: (A.n[pa] as SnapNode).text !== (B.n[pb] as SnapNode).text,
+      own: own?.(pa, pb) === true,
       members: list,
     };
   });
@@ -438,10 +447,11 @@ function gaveWay(n: Member, axis: Axis, k: number, f: Flow, c: Causes): boolean 
 
 /**
  * The room between the element and its nearest earlier neighbour on its line along the axis — the one that stands before
- * it in both versions — opened by as much as a change of place. Not a room that closed: an element that grew toward its
- * neighbour keeping its far edge (a right-aligned button wider by its words) looks just the same as a gap gone.
+ * it in both versions — opened by as much as a change of place; or closed so in a holder the branch's own code draws. By
+ * geometry alone a room that closed is not told: an element that grew toward its neighbour keeping its far edge (a
+ * right-aligned button wider by its words) looks just the same. With nothing new inside it, the holder's code closed it.
  */
-function gapOpened(n: Member, axis: Axis, k: number, f: Flow, t: Fineness): boolean {
+function gapChanged(n: Member, axis: Axis, k: number, f: Flow, c: Causes, t: Fineness): boolean {
   const side = SIDE[axis];
   const o = f.members
     .slice(0, k)
@@ -455,7 +465,7 @@ function gapOpened(n: Member, axis: Axis, k: number, f: Flow, t: Fineness): bool
   if (!o) return false;
   const was = n.at[axis] - o.at[axis] - o.x.rect[side];
   const now = n.to[axis] - o.to[axis] - o.y.rect[side];
-  return now - was > 0 && t.off(now - was);
+  return t.off(now - was) && (now > was || (f.own && !c.content.has(n.a)));
 }
 
 /**
@@ -476,9 +486,9 @@ function placeFollows(n: Member, axis: Axis, k: number, f: Flow, c: Causes, t = 
   const [w0, w1] = [n.x.rect[side], n.y.rect[side]];
   // The parent's padding: its first child, in a parent that grew by more and says so itself.
   if (k === 0 && d * dp > 0 && Math.abs(d) <= Math.abs(dp) && t.sizeOff(pa, pb)) return true;
-  // A gap opened before it: an element stretched to the far edge keeps that edge — the parent's and its neighbours' —
+  // The gap before it changed: an element stretched to the far edge keeps that edge — the parent's and its neighbours' —
   // whatever pushed its near edge, so only its near edge says why it moved (80 px inside a window).
-  const near = gapOpened(n, axis, k, f, t);
+  const near = gapChanged(n, axis, k, f, c, t);
   // The far edge or the middle of the parent. Of a parent that grew it says nothing: a hugging one keeps to its last
   // child whatever moved it.
   if ((axis === "x" || !t.off(dp)) && !near) {
@@ -582,9 +592,9 @@ export function ownGeometry(
   b2r: ReadonlyMap<number, number>,
   r2b: ReadonlyMap<number, number>,
   moved: ReadonlySet<number>,
-  own?: (a: number, b: number) => boolean,
+  own?: OwnBy,
 ): Map<number, OwnGeometry> {
-  const { flows, causes } = flowsOf(A, B, b2r, r2b, moved);
+  const { flows, causes } = flowsOf(A, B, b2r, r2b, moved, own);
   const carried = (a: number) => {
     for (let p = a; p >= 0; p = (A.n[p] as SnapNode).parent) if (moved.has(p)) return true;
     return false;
@@ -592,7 +602,9 @@ export function ownGeometry(
   const out = new Map<number, OwnGeometry>();
   for (const f of flows) {
     if (carried(f.pa)) continue;
+    const relaid = layoutChanged(f.PA, f.PB);
     f.members.forEach((m, k) => {
+      if (relaid && !own?.(m.a, m.b)) return;
       // Wholly above or left of the page in both versions (a skip link kept at `top: -100%` until focused): no one sees
       // it move — a page grown below it carried it further off (bakerydemo, 2026-12-13).
       if (offPage(m.x.rect) && offPage(m.y.rect)) return;

@@ -1,6 +1,6 @@
 // A task in the list — what the person asked for, not a change: the pencil on the sunk level,
 // no kind colour, no red. Its card: «Rename to “…”», «Task <n> · <element> · <tool> · agent done», what the comparison
-// found at its element as a word (500, no box — «No change in markup · styles not compared»), and inside, on the sunk
+// found at its element as a word (500, no box — «No change found — …»), and inside, on the sunk
 // level, the changes found at it (`children`); selected, «Comment» / «Accept anyway» / «? Question».
 // Clicking the head selects the task and, its page not on screen, opens that page.
 

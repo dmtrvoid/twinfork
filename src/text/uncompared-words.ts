@@ -47,9 +47,11 @@ const BLIND_NAMES: Record<keyof Blind, (n: number) => string> = {
 /** In the frame's order. */
 const BLIND_ORDER: Array<keyof Blind> = ["closed", "frames", "canvases", "svgText"];
 
-/** The kinds present (count above zero) as the row says them: «2 web components», «1 iframe». */
-export const blindNames = (u: Blind): string[] =>
-  BLIND_ORDER.filter((k) => u[k] > 0).map((k) => BLIND_NAMES[k](u[k]));
+/** The kinds present (count above zero), in the frame's order. */
+export const blindKinds = (u: Blind): Array<keyof Blind> => BLIND_ORDER.filter((k) => u[k] > 0);
+
+/** The same as the row says them: «2 web components», «1 iframe». */
+export const blindNames = (u: Blind): string[] => blindKinds(u).map((k) => BLIND_NAMES[k](u[k]));
 
 /** What makes the page one compared in part, as its line says it; null — it is whole. */
 export function partDetail(cut: Cut | undefined, blind: Blind | undefined): string | null {

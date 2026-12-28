@@ -116,6 +116,7 @@ export function editSubjects(
     const title = editTitle(e.words, { ...e.name, kind: said?.kind ?? e.name.kind }, said?.title);
     const at = placesOf(e, around.mapped);
     const { looked, unread } = lookedOn(e, around.mapped, open);
+    const blind = blindOn(unread, items);
     const had = byId.get(e.uid)?.subject;
     // A review kept before answers were told apart has them in `shown`.
     const answered = new Set(e.answered?.map((a) => a.uid));
@@ -191,6 +192,7 @@ export function editSubjects(
         ...(sought ? { sought: true as const } : {}),
         ...(!seen.length && looked.length ? { looked } : {}),
         ...(!seen.length && unread.length ? { unread } : {}),
+        ...(!seen.length && blind.length ? { blind } : {}),
         maybe: [...(e.maybe ?? [])],
         ...(e.byDefault ? { byDefault: e.byDefault } : {}),
         ...(guessedOn ? { guessedOn } : {}),
@@ -402,6 +404,21 @@ function lookedOn(
     for (const page of on) (masked || inPart.has(page) ? unread : looked).add(page);
   }
   return { looked: [...looked].filter((p) => !unread.has(p)), unread: [...unread] };
+}
+
+/** What the comparison reads nothing of on these pages, by the review's lines «compared in part». */
+function blindOn(
+  pages: readonly string[],
+  items: readonly ReviewItem[],
+): NonNullable<EditSubject["blind"]> {
+  return pages.flatMap((page) => {
+    const has = items.flatMap(({ subject: s, gone }) =>
+      s.kind === "uncompared" && gone === undefined && pathname(s.page) === page
+        ? (s.blind ?? [])
+        : [],
+    );
+    return has.length ? [{ page, has: [...new Set(has)] }] : [];
+  });
 }
 
 /** The runs of the edit's lines the map warns of: the screen cannot prove them, or other code reads what they took out. */

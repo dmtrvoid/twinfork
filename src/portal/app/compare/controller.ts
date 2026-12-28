@@ -26,7 +26,7 @@ import type { Command } from "../../../compare/engine.js";
 import type { PointedGroup } from "../../../compare/highlight.js";
 import { type FrameIntent, frameIntent, isLastWord } from "../../../compare/inbound.js";
 import { MIRROR_TIMING_GLOBAL, type MirrorTimingGlobal } from "../../../compare/mirror-timing.js";
-import type { Effect } from "../../../compare/observation.js";
+import type { Effect, LogsAsk } from "../../../compare/observation.js";
 import { type PartsAsked, partOf } from "../../../compare/parts-here.js";
 import {
   type AgentMessage,
@@ -43,8 +43,9 @@ import {
   type SelfCheckWroteGlobal,
 } from "../../../compare/self-check.js";
 import { CompareSession } from "../../../compare/session.js";
+import { closedPage } from "../../../compare/sign-in.js";
 import { sayAlong } from "../../../compare/step-cause.js";
-import { isKeeperStep } from "../../../compare/steps.js";
+import { dateShift, isKeeperStep } from "../../../compare/steps.js";
 import type { UncoverAsk } from "../../../compare/uncover.js";
 import type { PairView } from "../../../compare/view.js";
 import type { NoisyField } from "../../../data/types.js";
@@ -64,12 +65,14 @@ import {
 import { PAUSED_ACCEPT_HINT } from "../../../text/unavailable-words.js";
 import { type Pair, reviewedCommit, SIDES, type Side, seededPoint } from "../../../types.js";
 import { type AgentHere, type KeeperClient, keeper, type ReviewState } from "../../keeper.js";
+import { marks } from "../lib/remembered";
 import { modalLayerOpen } from "../shell/layers";
 import { openChange } from "./auto-lens";
 import { DataProbe } from "./data-probe";
 import { DecideJournal } from "./decide-journal";
 import { aroundOf, takeWay, wayOf } from "./edit-way";
 import { FreshPlay } from "./fresh-play";
+import { HandSignInFlow } from "./hand-sign-in";
 import { keyPressed } from "./key-hint";
 import { navigate } from "./keys";
 import { onSnapSend, snapped } from "./lens-snap";
@@ -96,6 +99,7 @@ import { editsOf, Opening, pageCompared } from "./review/state";
 import { unseenOf } from "./review/unseen";
 import { comparingNow } from "./screenSays";
 import { selfCheckSnap } from "./self-check-snap";
+import { closeSiteHint, onSiteHint, showSiteHint, siteHint, siteUsed } from "./site-hint";
 import { setStandRect } from "./stand-rect";
 
 /** A turn past its moment is no longer said to run (`AgentTurn.until`). */
@@ -131,6 +135,9 @@ const PERSON_ACTS: ReadonlySet<string> = new Set([
 
 /** …and of their doing something that may write to its data. */
 const PERSON_WRITES: ReadonlySet<string> = new Set(["action", "step", "echo"]);
+
+/** The reviews the person signed in to by hand: the browser keeps that sign-in longer than this page lives. */
+const handSigned = marks("twinfork.signed-by-hand:", "yes");
 
 // The iframes register here (Stage renders them, the controller talks to them).
 const frames: Record<Side, HTMLIFrameElement | null> = { base: null, branch: null };
@@ -225,10 +232,13 @@ export function createCompareController(
   let frameLoaded: (side: Side) => void = () => {};
   let onMessage: (e: MessageEvent) => void = () => {};
   let unsubscribe: () => void = () => {};
+  let hintGone: (() => void) | null = null;
   let listen: () => () => void = () => () => {};
   let disposeProbe: () => void = () => {};
   /** A way being prepared (fresh-play.ts) is not to be played any more. */
   let dropPlay: () => void = () => {};
+  /** The window the person signs in in is closed with the screen. */
+  let dropSigning: () => void = () => {};
   /** The search of a record an edit shows on (place-search.ts): made as the screen comes up, it needs the page. */
   let searcher: PlaceSearch | null = null;
   /** When the person last acted in a version or on the screen: the search waits that long after. */
@@ -250,8 +260,8 @@ export function createCompareController(
      * stay — `/schema` is read once per view.
      */
     const resetList = (path: string, service: string | null, anew = false) => {
-      if (anew) session.startOver(path, service);
-      else session.reset(path, service);
+      const lifted = anew ? session.startOver(path, service) : session.reset(path, service);
+      if (lifted.length) run(lifted);
       if (schema) session.setSchema(schema);
       if (baseTests) session.setBaseTests(baseTests);
       opening.unfollow();
@@ -283,6 +293,28 @@ export function createCompareController(
       const all = await keeperClient.answers(hash).catch(() => null);
       if (!all || !service) return;
       set({ answers: { base: all.base[service] ?? null, branch: all.branch[service] ?? null } });
+    };
+    /** The sign-in the browser keeps for this review is of the test user the config names, or of none. */
+    const handKey = () => `${hash}:${get().view?.login?.user ?? ""}`;
+    const byHand = (on: boolean) => {
+      if (on) handSigned.set(handKey());
+      else handSigned.drop(handKey());
+      set({ signedByHand: on });
+    };
+    /** While a play is prepared (fresh-play.ts) whatever loads the frames opens them as on a first visit, on this page. */
+    let emptied: string | null = null;
+    /** The stage makes both frames anew on a new count (stage.tsx), opened where the screen is now or, `at`, as on a first visit. */
+    const nextLoad = (at = emptied) => {
+      const load = get().frameLoads + 1;
+      return { frameLoads: load, ...(at === null ? {} : { firstVisit: { load, at } }) };
+    };
+    /** Who the frames open as from their next load on, said to the keeper after the view was read; null — as the view says. */
+    let opensAs: PairView["login"] = null;
+    /** The view the next load of the frames goes by. */
+    const nextView = (view: PairView): PairView => {
+      const login = opensAs ?? view.login;
+      opensAs = null;
+      return { ...view, login };
     };
     /** The frames load anew from the view: their hellos count from here. */
     const framesAnew = (type: "frames" | "again" = "frames") => {
@@ -367,6 +399,11 @@ export function createCompareController(
      * nothing, a message goes at once.
      */
     const held: Record<Side, Promise<void> | null> = { base: null, branch: null };
+    /** The scenario's commands the keeper runs now, by their acts: left once the walk that asked for one waits for it no more. */
+    const commands = new Map<number, AbortController>();
+    const leaveCommands = () => {
+      for (const [act, stop] of commands) if (!session.awaits(act)) stop.abort();
+    };
     /**
      * A scenario's answer step, and its rows of data, are done by the portal itself — the keeper's route under the token, never the
      * page (its code is the branch's) — and its agent hears the step once the rule holds; what comes for that version
@@ -381,6 +418,16 @@ export function createCompareController(
         try {
           if (step.type === "data")
             await keeperClient.putRows(hash, { side, table: step.table, rows: step.rows });
+          else if (step.type === "command") {
+            // The walk was stopped while the version was at what came before it.
+            if (!session.awaits(msg.act)) return;
+            const stop = new AbortController();
+            commands.set(msg.act, stop);
+            await keeperClient
+              .runCommand(hash, side, step, stop.signal)
+              .finally(() => commands.delete(msg.act));
+          } else if (step.type === "date")
+            await keeperClient.setClock(hash, dateShift(step.date, Date.now()));
           else
             await keeperClient.answerRule(hash, {
               method: (step.method ?? "GET").toUpperCase(),
@@ -388,8 +435,13 @@ export function createCompareController(
               state: step.state,
             });
         } catch (e) {
-          const what = step.type === "data" ? "put the rows" : "set the answer";
-          const detail = `the portal did not ${what} (${(e as Error).message})`;
+          const what = {
+            data: "the portal did not put the rows",
+            date: "the portal did not set the date",
+            answer: "the portal did not set the answer",
+            command: `the command did not run through in ${side}`,
+          }[step.type];
+          const detail = `${what} (${(e as Error).message})`;
           return run(
             session.onAgent(side, {
               type: "performed",
@@ -498,14 +550,20 @@ export function createCompareController(
     /** Carry out the session's commands and mirror its state into the screen's store. */
     const run = (cmds: Command[]) => {
       for (const { side, msg } of cmds) deliver(side, msg);
+      leaveCommands();
       const switched = session.state.top !== get().top;
       set(session.state);
       fresh.tick();
+      // A guest who signs in on a page made to be seen by one is signed out again with it.
+      if (session.signedByHand && !get().view?.login?.guest && !handSigned.has(handKey()))
+        byHand(true);
       syncParted();
       tellDrawn();
       tellLanded();
       // Backend observation of finished actions: the keeper compares their requests and queries.
       for (const e of session.drainEffects()) void observe(e);
+      const logs = session.drainLogsAsk();
+      if (logs) void readLogs(logs);
       // A document no observed action led to — its requests are read now.
       const ask = session.drainRequestsAsk();
       if (ask) void readRequests(ask);
@@ -531,20 +589,63 @@ export function createCompareController(
       goWanted();
       lookAtLed();
       probe?.tick();
-      searcher?.tick();
+      // As a guest, on data without the user, a record looked for is not where the person will be shown it.
+      if (!get().view?.login?.guest) searcher?.tick();
     };
     fresh = new FreshPlay({
       get,
       set,
       subscribe: (fn) => store.subscribe(fn),
-      writer: () => session.writer,
+      // What a sign-in writes is no entry of the person's: the agent's own is not either.
+      writer: () => (get().handSignIn ? "nobody" : session.writer),
       stops: () => session.stops,
       dataWas: (whose, settle) => keeperClient.dataWas(hash, whose, settle),
       resetTo: (point) => keeperClient.pairs.resetTo(hash, point),
+      signedByHand: () => handSigned.has(handKey()),
+      empties: () => session.signsInAgain && !handSigned.has(handKey()),
+      emptying: (at) => {
+        emptied = at;
+      },
+      guest: () => !!get().view?.login?.guest,
+      canBeGuest: () => loginOn && !!get().view?.login,
+      openAs: async (guest) => {
+        const login = get().view?.login;
+        await keeperClient.asGuest(hash, guest);
+        if (!login) return;
+        const { user, path } = login;
+        opensAs = { user, path, on: !guest && loginOn, ...(guest ? { guest: true as const } : {}) };
+        session.openedAnother();
+      },
+      loadAnew: () => {
+        const { view } = get();
+        set({ ...(view ? { view: nextView(view) } : {}), ...nextLoad() });
+        framesAnew("again");
+        run(session.leaveShow());
+      },
       stop: () => run(session.stopRun()),
-      play: (items, mode) => run(session.playScenarios(items, mode)),
+      play: (items, mode, opened) => run(session.playScenarios(items, mode, false, opened)),
     });
     dropPlay = () => fresh.drop();
+    const signing = new HandSignInFlow({
+      set: (handSignIn) => {
+        set({ handSignIn });
+        fresh.tick();
+      },
+      tell: deliver,
+      open: (url) => window.open(url, "_blank", "popup,width=960,height=720"),
+      done: (behind) => {
+        const { selection } = get();
+        byHand(true);
+        session.signedInMyself();
+        resetList(behind, get().app);
+        set({ ...nextLoad(), handSigned: get().handSigned + 1 });
+        framesAnew("again");
+        // What was in hand was out of reach: it is gone to once its page is here.
+        wanted = selection?.uid ?? null;
+        run([]);
+      },
+    });
+    dropSigning = () => signing.cancel();
     probe = new DataProbe({
       hash,
       service: () => get().app ?? undefined,
@@ -682,6 +783,11 @@ export function createCompareController(
         // What each version's document fetched so far, values and all.
         readRequests(session.requestWindows()),
       ]);
+    const readLogs = ({ n, since }: LogsAsk) =>
+      keeperClient.serviceLogs(hash, since).then(
+        (logs) => run(session.logsTold(n, logs)),
+        () => run(session.logsTold(n, null)),
+      );
     const readRequests = (windows: Windows) =>
       keeperClient.requests(hash, windows).then(
         (requests) => run(session.setRequests(requests, windows)),
@@ -756,10 +862,11 @@ export function createCompareController(
       loaded("branchmap", true);
     };
     const beginAgain = () => {
+      byHand(false);
       const path = get().view?.routes[0] ?? "/";
       resetList(path, get().app, true);
       run([]);
-      set({ dataBand: null, frameLoads: get().frameLoads + 1 });
+      set({ dataBand: null, ...nextLoad(path) });
       framesAnew("again");
     };
     const loadReview = async () => {
@@ -912,8 +1019,7 @@ export function createCompareController(
         schema = null;
         baseTests = null;
         set({ baseTests: null });
-        session.reset(get().path, get().app);
-        run([]);
+        run(session.reset(get().path, get().app));
       }
       set({ pair: p });
       // The keeper's run on another commit than the one the line of state is about (a new round): read it.
@@ -959,7 +1065,7 @@ export function createCompareController(
         base: { ...view.sides.base, sha: p.sides.base.sha },
         branch: { ...view.sides.branch, sha: p.sides.branch.sha },
       };
-      set({ view: { ...view, subject: p.subject, sides }, frameLoads: get().frameLoads + 1 });
+      set({ view: { ...nextView(view), subject: p.subject, sides }, ...nextLoad() });
       framesAnew();
       run(session.leaveShow());
       void loadSchema();
@@ -983,9 +1089,14 @@ export function createCompareController(
       setTop: (side: Side) => run(session.setTop(side)),
       toggleTop: () => run(session.toggleTop()),
       toggleHighlight: () => run(session.toggleHighlight()),
+      toggleOverview: (on?: boolean) => run(session.toggleOverview(on)),
+      oneChange: () => run(session.oneChange()),
       select: (id: string | null, back?: boolean) => {
         goTo(id, () => session.select(id, back));
         leadOn();
+      },
+      dropTexts: () => {
+        if (get().scenarios.texts || get().scenarios.logs) run(session.dropTexts());
       },
       selectShown: (id: string) => {
         // The person is where it is: no way is owed to anything chosen before.
@@ -1018,6 +1129,7 @@ export function createCompareController(
       setLogin: async (on: boolean) => {
         if (on === loginOn) return;
         loginOn = on;
+        if (get().view?.login?.guest) await fresh.signIn(get().path);
         // The proxies switch first, then the stage loads both versions anew on this page.
         const res = await keeperClient.view(hash, on).catch(() => null);
         if (res?.state !== "ready") return;
@@ -1047,6 +1159,21 @@ export function createCompareController(
       },
       playAfresh: (items: PlayItem[], mode: "all" | "step", putBack?: boolean) =>
         fresh.play(items, mode, putBack),
+      signInAgain: () => fresh.signIn(get().path),
+      signInMyself: () => {
+        const s = get();
+        const a = app();
+        if (s.handSignIn) return signing.again();
+        if (!a) return;
+        fresh.drop();
+        if (s.scenarios.active) run(session.stopRun());
+        const at = s.path + s.hash;
+        signing.begin({
+          signIn: { base: a.base + at, branch: a.branch + at },
+          behind: closedPage(s.path, s.redirects, s.view?.routes ?? []),
+        });
+      },
+      cancelSignIn: () => signing.cancel(),
       showPlace: (place: Anchor) => run(session.showPlace(place)),
       placeParts: (asked: PartsAsked | null) => run(session.placeParts(asked)),
       tellChanges: (told: ChangesTold | null) => {
@@ -1064,7 +1191,7 @@ export function createCompareController(
       },
       stopRecording: () => {
         const r = session.stopRecording();
-        run([]);
+        run(session.repaint());
         return r;
       },
       say: async (about: string, input: SayInput) => {
@@ -1105,8 +1232,9 @@ export function createCompareController(
         decides();
         fresh.drop();
         set({ decisionPoint: null });
-        // The apps' own data first: should the databases not reset, the review is as it was.
-        run(SIDES.map((side) => ({ side, msg: { type: "forget" as const } })));
+        // The databases first: should they not reset, the review is as it was. What the apps keep in the browser goes as the
+        // pages begin again (`beginAgain`).
+        if (get().view?.login?.guest) await fresh.signIn(get().path);
         const seeded = seededPoint(get().pair);
         if (seeded) await keeperClient.pairs.resetTo(hash, seeded.id);
         await keeperClient.review.startOver(hash);
@@ -1180,9 +1308,8 @@ export function createCompareController(
       setTestsAuto: (on: boolean) => {
         void keeperClient.baseTestsAuto(hash, on).then(() => void loadBaseTests());
       },
-      // The stage makes both frames anew on a new count (stage.tsx), opened where the screen is now.
       reloadFrames: () => {
-        set({ frameLoads: get().frameLoads + 1 });
+        set(nextLoad());
         framesAnew();
         run([]);
       },
@@ -1270,6 +1397,11 @@ export function createCompareController(
       // While a dialog, a sheet or a menu is open the person's keys are its own, from a frame too.
       const intent = frameIntent(e.data, { holdsFocus, layerOpen: modalLayerOpen() });
       if (intent?.kind === "session") {
+        const { type } = intent.msg;
+        // The page moved under the hint, or the person pressed the site by the key.
+        if (type === "scroll" || type === "hotkey") closeSiteHint();
+        if (intent.msg.type === "step" && intent.msg.step.type === "click" && get().clicks)
+          siteUsed();
         if (PERSON_ACTS.has(intent.msg.type)) acted();
         // A step the agent does itself is no «step» of its own: these are the person's.
         if (PERSON_WRITES.has(intent.msg.type)) fresh.acted();
@@ -1304,18 +1436,40 @@ export function createCompareController(
           navigate(intent.key, get(), actions);
           keyPressed(intent.key);
           return;
-        // A change's number pressed on the page, or what is outlined ⌘ + clicked.
+        // A click on a change of the page, or past them all.
         case "pick": {
           acted();
+          closeSiteHint();
+          // On a button of the site's own: how to press it is said there, until the person knows.
+          const told = () => !!intent.control && showSiteHint({ side, at: intent.at });
+          if (intent.i === null) {
+            if (intent.n === undefined) {
+              run(session.toggleOverview(told() || undefined));
+              return;
+            }
+            const of = session.uidOfNumber(intent.n);
+            run(session.oneChange());
+            if (isTold(hash)) openChangeNow(intent.n);
+            else if (of) openChange(of, get(), actions);
+            return;
+          }
+          // The frame of the change in hand, not its number: there is nothing to open.
+          const inHand = intent.n === undefined && !get().overview && session.hasInHand();
+          if (inHand && told()) return;
           const uid = session.changeAt(side, intent.seq, intent.i);
           const part = partOf(uid);
+          if (inHand && part === null) return;
           const change = session.changeNumberAt(side, intent.seq, intent.i);
+          run(session.oneChange());
           if (part !== null) partHandsNow()?.choose(part);
           // The number is a change's: that change opens, as by its tile.
           else if (change !== null) openChangeNow(change);
           else if (uid) openChange(uid, get(), actions);
           return;
         }
+        case "hand-signed":
+          signing.signed(side);
+          return;
         // Where the open change's place stands now.
         case "stands":
           if (side === "branch" && session.isStand(intent.seq, intent.i)) setStandRect(intent.rect);
@@ -1330,6 +1484,7 @@ export function createCompareController(
             answered({ type: "hello", side });
             // A document just loaded knows nothing of the scale it is drawn at.
             sendZoom?.(side);
+            signing.hello(side);
           }
           run(session.onAgent(side, intent.msg));
       }
@@ -1346,6 +1501,7 @@ export function createCompareController(
           return;
         }
         const body = res.view;
+        opensAs = null;
         if (!body.apps.length) {
           if (body.waiting.length) return waitFor(body);
           throw new Error("No branch service answers HTML at “/” — nothing to show.");
@@ -1360,8 +1516,9 @@ export function createCompareController(
           discarded: false,
           view: body,
           app: service,
-          frameLoads: get().frameLoads + 1,
+          ...nextLoad(),
         });
+        set({ signedByHand: handSigned.has(handKey()) });
         framesAnew();
         // The versions loaded anew (a new round, a restart): the probe asks for its ports and judges again.
         probe?.reset();
@@ -1455,12 +1612,13 @@ export function createCompareController(
       });
     pollTimer = window.setInterval(() => tick(), POLL_MS);
     loadListeners.add(frameLoaded);
-    onSnapSend((side, msg) => {
+    const tellFrame = (side: Side, msg: PortalMessage) => {
       const { view, app } = store.get();
       const a = view?.apps.find((x) => x.service === app);
       const w = frames[side]?.contentWindow;
       if (w && a) w.postMessage({ twinfork: 1, pair: hash, side, ...msg }, a[side]);
-    });
+    };
+    onSnapSend(tellFrame);
     sendZoom = (side) => {
       const { view, app } = store.get();
       const a = view?.apps.find((x) => x.service === app);
@@ -1480,6 +1638,14 @@ export function createCompareController(
         );
     };
     unsubscribe = listen();
+    // The hint lies over the page: its frames step back under it.
+    let soft = false;
+    hintGone = onSiteHint(() => {
+      const on = siteHint() !== null;
+      if (on === soft) return;
+      soft = on;
+      for (const side of SIDES) tellFrame(side, { type: "soft", on });
+    });
     // The pair was not ready when the screen went away (or before it came), or no web app had
     // answered yet and the wait was not over: ask again.
     const { status, appWait } = store.get();
@@ -1493,10 +1659,13 @@ export function createCompareController(
     window.removeEventListener("keydown", acted, true);
     // The screen went away: its search ends with it (what it found stays the keeper's).
     dropPlay();
+    dropSigning();
     searcher?.stop();
     searcher = null;
     loadListeners.delete(frameLoaded);
     onSnapSend(null);
+    hintGone?.();
+    closeSiteHint();
     sendZoom = null;
     unsubscribe();
     clearTimeout(showTimer);

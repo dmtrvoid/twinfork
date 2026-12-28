@@ -1,6 +1,6 @@
 // The canvas's toolbar, 34 px: the version pill («Before · base / After · branch»; in
 // Side by side — «Leader», an indicator), the mode icons (Overlay, Side by side, Stacked), mirroring, the address (the app, the path, the page's
-// state, ↻ «Reload both» before it), the site's window (the device button), the zoom «− N % + · Fit», Highlights, Reset DBs, Play, Record, the login, «⋯» (the lens that opens by itself,
+// state, ↻ «Reload both» before it), the site's window (the device button), the zoom «− N % + · Fit», Reset DBs, Play, Record, the login, «⋯» (the lens that opens by itself,
 // «About environments») and the fold chevron (T). The words that the frames leave to the icons are their names and hints. Folded (T), the toolbar leaves
 // the floating pill (`FloatingBar`): the versions, the path, «0/5» and the chevron. «Shortcuts ?» and the theme are at
 // the sidebar's foot (shell/Sidebar.tsx), «Environment status» in the decision's «⋯» of the review panel; the narrow
@@ -15,7 +15,6 @@ import {
   Plus,
   RotateCw,
   Rows2,
-  Sparkles,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
@@ -26,7 +25,6 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { Kbd } from "@/components/ui/kbd";
 import { Popover, PopoverAnchor, PopoverContent } from "@/components/ui/popover";
 import {
   Select,
@@ -37,7 +35,6 @@ import {
 } from "@/components/ui/select";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { cn } from "@/lib/utils";
-import { capOf } from "../../../compare/keytable.js";
 import type { PairView } from "../../../compare/view.js";
 import { NOT_DRAWN_CHIP } from "../../../text/not-drawn-words.js";
 import { ZOOM_WORDS } from "../../../text/zoom-words.js";
@@ -59,6 +56,7 @@ import { NothingChangedTag } from "./NothingChanged";
 import { FixTurnTag } from "./panel/FixTurn";
 import { ResetDbsButton, useHasDbs } from "./ResetDbs";
 import { useCount, useReviewView } from "./review/state";
+import { hasSiteUse, SiteSwitch } from "./SiteUse";
 import { PlayButton } from "./scenarios/PlayButton";
 import { RecordButton } from "./scenarios/RecordButton";
 import { splitAxis, useSplitAxis } from "./split-axis";
@@ -339,8 +337,8 @@ function PathField() {
     requestAnimationFrame(() => el.setSelectionRange(ask.path.length, ask.path.length));
   }, [ask]);
   const ready = state.status === "ready";
-  // The page's route and the fragment of its address (`#…`: a hash router's state), as one address.
-  const shown = state.path + state.hash;
+  // The server's answer stands over the pages: it is what is looked at. Else the page's route and the fragment of its address (`#…`: a hash router's state), as one address.
+  const shown = state.scenarios.texts?.[0]?.path ?? state.path + state.hash;
   const commit = () => {
     const path = (draft ?? shown).trim();
     setDraft(null);
@@ -407,7 +405,7 @@ function PillPath() {
   const { state } = useCompare();
   return (
     <span className="max-w-60 truncate px-0.5 font-mono text-meta text-muted-foreground">
-      {state.path}
+      {state.scenarios.texts?.[0]?.path ?? state.path}
     </span>
   );
 }
@@ -450,13 +448,13 @@ export function FloatingBar() {
 const SCENARIO_TOOL = "h-5.5 rounded-md border-0 bg-transparent shadow-none";
 
 export function Toolbar() {
-  const { state, actions } = useCompare();
+  const { state } = useCompare();
   const { view, diff } = state;
   // A screen only the branch has, at an address base has too: nothing of base's is rewritten there.
-  const fresh = diff.state === "rewritten" && state.lone === "branch";
+  const fresh = diff.state !== "new-page" && state.lone === "branch";
   const chip =
     state.status !== "ready" ? undefined : fresh ? "new screen" : SPECIAL_CHIP[diff.state];
-  // The databases' reset and the choice of an app stand here too: «Highlights» leaves its word to the address.
+  // The databases' reset and the choice of an app stand here too: the tools leave their words to the address.
   const hasDbs = useHasDbs();
   const crowded = hasDbs || (view?.apps.length ?? 0) > 1;
 
@@ -486,7 +484,8 @@ export function Toolbar() {
         <FixTurnTag className="hidden min-[1440px]:inline-flex @max-[979px]:group-data-crowded/toolbar:hidden" />
       )}
       <ZoomControl />
-      <HighlightSwitch on={state.highlight} toggle={() => actions.toggleHighlight()} />
+      {/* Side by side it stands over the versions, on their labels' line (stage.tsx). */}
+      {state.mode !== "split" && hasSiteUse(state) && <SiteSwitch short />}
       <ResetDbsButton />
       <PlayButton className={SCENARIO_TOOL} />
       <RecordButton word className={SCENARIO_TOOL} />
@@ -494,47 +493,5 @@ export function Toolbar() {
       <MoreTools view={view} />
       <FoldToggle of="toolbar" />
     </div>
-  );
-}
-
-/**
- * Highlights (H) — the clean view: off, nothing of Twinfork is drawn
- * over the site, the selected item's card included. Off, the icon is struck through and a chip beside it says so — in the
- * toolbar, not over the canvas: in Overlay the site starts right under the toolbar.
- */
-function HighlightSwitch({ on, toggle }: { on: boolean; toggle: () => void }) {
-  const key = capOf("toggle-highlight");
-  return (
-    <>
-      <IconTool
-        label="Highlights"
-        word="Highlights"
-        wordYields
-        keyHint={key}
-        id="highlight-switch"
-        pressed={on}
-        onClick={toggle}
-      >
-        <span className="relative grid place-items-center">
-          <Sparkles />
-          {!on && (
-            <span
-              aria-hidden
-              data-struck
-              className="absolute h-px w-4 -rotate-45 rounded-full bg-current"
-            />
-          )}
-        </span>
-      </IconTool>
-      {!on && (
-        <span
-          data-testid="highlights-off"
-          className="inline-flex h-5 shrink-0 items-center gap-1 rounded-full border border-dashed border-border px-2 text-meta whitespace-nowrap text-muted-foreground"
-        >
-          Highlights off
-          <Kbd variant="quiet">{key}</Kbd>
-        </span>
-      )}
-    </>
   );
 }

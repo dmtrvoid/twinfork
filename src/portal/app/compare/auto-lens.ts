@@ -149,7 +149,8 @@ const largest = (boxes: readonly { w: number; h: number }[]) => ({
 
 /**
  * The screen may take the verdict now: the page is opened and compared, the versions show the same state, and nothing plays or
- * records — what the person sees then is not the element's to judge, and the page may still go elsewhere.
+ * records — what the person sees then is not the element's to judge, and the page may still go elsewhere. The window coming back
+ * after a show is no play: the lens takes over from it.
  */
 export const lensMayCall = (
   s: Pick<
@@ -168,7 +169,7 @@ export const lensMayCall = (
 ): boolean =>
   !comparingNow(s) &&
   !s.recording &&
-  !s.showing &&
+  (!s.showing || s.showing.phase === "out") &&
   !s.diverged &&
   !s.scenarios.active &&
   !(s.run && s.run.status.state === "running");

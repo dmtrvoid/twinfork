@@ -14,6 +14,7 @@ import { keepBrowserToItself } from "./own-browser.js";
 import { Page } from "./page.js";
 import { Performer } from "./performer.js";
 import { clickedOf, ReactFacts } from "./react.js";
+import { probePointer } from "./repeat.js";
 import { keepApart } from "./second-look.js";
 
 /** How long one step may look for its target: the state it was found in is there by then, or it is not. */
@@ -87,6 +88,7 @@ export function startPressLook(cfg: AgentConfig) {
     },
     page,
     net,
+    pointer: probePointer(),
     login: () => "none",
     navigate: () => {
       failure = true;

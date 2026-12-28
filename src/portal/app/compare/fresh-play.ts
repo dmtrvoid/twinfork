@@ -5,11 +5,20 @@
 //
 // Whose the writes are is the keeper's count (src/backend/data-ledger.ts); this says whose the time was, a stretch at a time, as
 // it ends: a play's, nobody's (an auto login), or the person's — theirs also when they acted on a page during another's.
+//
+// What the apps keep in the browser is not the person's to keep: before each play both versions are opened as on a first visit,
+// the test user signs in by itself, and the person sees what the agent saw, each time alike. It stays only where the agent could
+// not sign in: the person did with their own hand, and nothing would sign them in again. The databases stay then too, unless
+// the person says otherwise: the sign-in may be a row there, or live in a server that starts again with them.
+//
+// A change only a guest sees (`PlayItem.signedOut`) is played logged out, on the databases as they were before the review's user was
+// made, and what is shown next is signed in again, on its own data: what was entered there as a guest goes with that data, and the
+// screen says so beforehand (LoginMenu.tsx).
 import { type DataFacts, type DataWriter, UNKNOWN_DATA } from "../../../backend/types.js";
 import { canPlay } from "../../../compare/answering.js";
 import type { PlayItem } from "../../../compare/replay.js";
 import { Serial } from "../../../serial.js";
-import { SIDES, seededPoint } from "../../../types.js";
+import { guestPoint, SIDES, seededPoint } from "../../../types.js";
 import type { CompareState } from "./model";
 
 /** A way was played on other data than the review began with (`sure` — else it may have been); `refused` — it was to be put back. */
@@ -35,13 +44,30 @@ export interface FreshPlayHost {
   stops(): number;
   dataWas(whose: DataWriter, settle: boolean): Promise<DataFacts | null>;
   resetTo(point: string): Promise<unknown>;
+  /** What the versions keep in the browser may go: a sign-in there, if any, comes back by itself. */
+  empties(): boolean;
+  /** The person signed in with their own hand: databases put back would sign them out, and nobody would sign them in again. */
+  signedByHand(): boolean;
+  /** From now on the frames load as on a first visit, on the page `at`, whoever loads them; null — no longer. */
+  emptying(at: string | null): void;
+  /** The versions are open logged out for a change only a guest sees. */
+  guest(): boolean;
+  /** The versions can be opened logged out and signed in again: a test user signs in by itself. */
+  canBeGuest(): boolean;
+  /** Logged out, or signed in again, from the next load of the frames on. */
+  openAs(guest: boolean): Promise<unknown>;
+  /** Both frames load anew. */
+  loadAnew(): void;
   stop(): void;
-  play(items: PlayItem[], mode: "all" | "step"): void;
+  /** `opened` — both frames were just loaded on the page the first way starts from, as on a first visit. */
+  play(items: PlayItem[], mode: "all" | "step", opened: boolean): void;
 }
 
 interface Back {
   up: boolean;
   refused: string | undefined;
+  /** The versions stand on the page the play starts from, loaded as on a first visit. */
+  opened: boolean;
 }
 
 export class FreshPlay {
@@ -123,19 +149,35 @@ export class FreshPlay {
     if (!mine()) return false;
     let old: OldData | null =
       facts && (facts.own !== false || facts.shown) ? { sure: facts.own !== null } : null;
-    const point = seededPoint(host.get().pair);
-    if (point && (putBack || (facts?.shown && facts.own === false))) {
-      host.set({ preparing: { names, back: true } });
-      const { up, refused } = await this.back(point.id);
+    const guest = !!items[0]?.signedOut && (host.guest() || (host.canBeGuest() && host.empties()));
+    const seeded = seededPoint(host.get().pair);
+    const point = (guest && guestPoint(host.get().pair)) || seeded;
+    const atGuests = this.onGuestData();
+    // On the other data than it is to be played on. What was entered as a guest goes with that data; the person's own stays (above).
+    const other = !!point && (point === seeded ? atGuests : host.get().pair?.onPoint !== point.id);
+    const theirs = facts?.own !== false && !(atGuests && !guest);
+    let opened = false;
+    const data =
+      point && (putBack || (!host.signedByHand() && !theirs && (facts?.shown || other)))
+        ? point.id
+        : null;
+    if (data !== null || guest !== host.guest() || host.empties()) {
+      if (data !== null) host.set({ preparing: { names, back: true } });
+      const back = await this.anew(data, items[0]?.start ?? "/", guest);
+      const { up, refused } = back;
       if (!mine()) return false;
       if (!up) {
         this.done();
         return false;
       }
-      old = refused === undefined ? null : { sure: old?.sure ?? true, refused };
-      // What the pages wrote as they opened on the new data is nobody's; what the person did there meanwhile is theirs.
+      opened = back.opened;
+      if (data !== null) old = refused === undefined ? null : { sure: old?.sure ?? true, refused };
+      // What the pages wrote as they opened on the new data is nobody's; what the person did there meanwhile is theirs — and the
+      // page is no longer as it opened.
+      opened &&= !this.hands;
       await this.end("show", true);
       if (!mine()) return false;
+      opened &&= !this.hands;
     }
     const oldData = Object.fromEntries(
       Object.entries(host.get().oldData).filter(([n]) => !names.includes(n)),
@@ -143,21 +185,50 @@ export class FreshPlay {
     if (old) for (const n of names) oldData[n] = old;
     host.set({ oldData });
     this.at = null;
-    host.play(items, mode);
+    host.play(items, mode, opened);
     this.done();
     return true;
   }
 
-  /** Both databases go back, and both versions answer on them — or do not come back: the screen says why itself. */
-  private back(point: string): Promise<Back> {
+  private onGuestData(): boolean {
+    const { pair } = this.host.get();
+    return !!pair?.onPoint && guestPoint(pair)?.id === pair.onPoint;
+  }
+
+  /** Nothing only a guest sees is shown any more: signed in again on the page `at`, on the data the review began with. */
+  async signIn(at: string): Promise<void> {
+    if (!this.host.guest() || this.putting) return;
+    this.drop();
+    const seeded = seededPoint(this.host.get().pair);
+    await this.anew(seeded && this.onGuestData() ? seeded.id : null, at, false);
+  }
+
+  /**
+   * Both versions begin again, on the databases of `point` (null — on the ones they have), and answer — or do not come back: the
+   * screen says why itself. On the page the play starts from: the one on screen may count its visits, and the play would begin
+   * from what that left. `guest` — logged out from then on, or signed in.
+   */
+  private anew(point: string | null, start: string, guest: boolean): Promise<Back> {
+    const { host } = this;
     this.whose = "nobody";
     this.putting = (async (): Promise<Back> => {
+      const other = guest !== host.guest();
       let refused: string | undefined;
-      await this.host.resetTo(point).catch((e: Error) => {
-        refused = e.message;
-      });
-      return { up: await this.answers(), refused };
+      if (other)
+        await host.openAs(guest).catch((e: Error) => {
+          refused = e.message;
+        });
+      const empties = other || host.empties();
+      host.emptying(empties ? start : null);
+      if (point !== null && refused === undefined)
+        await host.resetTo(point).catch((e: Error) => {
+          refused = e.message;
+        });
+      // On databases put back the versions start again, and their pages with them.
+      if (empties && (point === null || refused !== undefined)) host.loadAnew();
+      return { up: await this.answers(), refused, opened: empties };
     })().finally(() => {
+      host.emptying(null);
       this.putting = null;
     });
     return this.putting;

@@ -34,12 +34,13 @@ export interface Seg {
 
 export function kindOf(s: Step): StepKind {
   if (s.type === "input") return s.enter ? "enter" : "input";
-  // All three are about the server, and touch no element.
-  if (s.type === "data" || s.type === "request") return "answer";
+  // These are about the server, and touch no element.
+  if (s.type === "data" || s.type === "request" || s.type === "command") return "answer";
+  if (s.type === "date") return "wait";
   // Keys typed into an editor are typing, as a field's value is.
   if (s.type === "keys") return "input";
-  // A drag is a press of the pointer, as a click is.
-  if (s.type === "drag") return "click";
+  // A drag is a press of the pointer, as a click is; a hover is the pointer too.
+  if (s.type === "drag" || s.type === "hover") return "click";
   return s.type;
 }
 

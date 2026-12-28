@@ -1,9 +1,12 @@
 // How an element looks, as the snapshot keeps it: the colours an svg paints its shapes in, and an
 // ordinary element's own colours and font — beside the attributes, so the diff reads them as it reads any attribute
 // (`compared.ts`). What only CSS decides and the markup does not say; computed by the browser, read once per capture.
+
+import type { Rect } from "../compare/protocol.js";
 import {
   LOOK_COLOURS,
   LOOK_FONT,
+  LOOK_LAYOUT,
   LOOK_MOVING,
   MOTION_MAX_MS,
   SVG_COLOUR_SHAPES,
@@ -146,4 +149,39 @@ export function ownLook(
   if (parts.length) look[LOOK_COLOURS] = parts.join(", ");
   if (up?.font !== passes.font) look[LOOK_FONT] = passes.font;
   return { look, passes };
+}
+
+/** What of a style says how a block stands among the others of its parent. */
+type Standing = Pick<CSSStyleDeclaration, "display" | "position" | "float">;
+
+/** A block its parent lays out: not a word of a line, not one taken out of the flow, nor one that follows the scroll (sticky). */
+export const isLaidOut = (cs: Standing): boolean =>
+  !/^(?:inline|contents|none|ruby)/.test(cs.display) &&
+  !/^(?:absolute|fixed|sticky)$/.test(cs.position) &&
+  cs.float === "none";
+
+/** Less than this over each other is a rounding, not an overlap. */
+const TOUCH_PX = 1;
+
+/**
+ * How the blocks inside an element stand, by their boxes on the screen (`LOOK_LAYOUT`): whatever style puts them so — `flex-direction`,
+ * `display`, a grid's columns. A row that ran out of width and put its blocks one under another says nothing: longer words do that.
+ */
+export function layoutOf(
+  cs: Pick<CSSStyleDeclaration, "display" | "flexDirection">,
+  kids: readonly Rect[],
+): Record<string, string> {
+  if (kids.length < 2) return {};
+  const inOrder = (from: "x" | "y", size: "w" | "h") => {
+    const line = [...kids].sort((a, b) => a[from] - b[from]);
+    return line.every((k, i) => {
+      const before = line[i - 1];
+      return !before || k[from] >= before[from] + before[size] - TOUCH_PX;
+    });
+  };
+  const top = Math.max(...kids.map((k) => k.y));
+  const bottom = Math.min(...kids.map((k) => k.y + k.h));
+  if (top < bottom && inOrder("x", "w")) return { [LOOK_LAYOUT]: "row" };
+  const wrapped = /flex$/.test(cs.display) && cs.flexDirection.startsWith("row");
+  return !wrapped && inOrder("y", "h") ? { [LOOK_LAYOUT]: "column" } : {};
 }

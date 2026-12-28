@@ -10,6 +10,7 @@
 //   POST   replay/:id/result          the screen's verdict: {results, entries}
 //   GET    replay/:id[?wait=1]        {state: waiting-screen | running | done, results?, entries?}
 // The replay's life is the ReplayHub's; here only HTTP.
+import { SCREEN_SAID } from "../compare/lone.js";
 import type { PlayItem } from "../compare/replay.js";
 import { HttpError } from "../http-error.js";
 import { type PairCtx, type Route, readJson, send } from "../router.js";
@@ -55,17 +56,20 @@ export function playItemsOf(body: unknown): PlayItem[] | undefined {
       start?: unknown;
       steps?: unknown;
       beyond?: unknown;
+      screen?: unknown;
+      signedOut?: unknown;
+      log?: unknown;
       looks?: unknown;
     };
     if (typeof it?.name !== "string" || !it.name.trim() || it.name.length > 200)
       throw new HttpError(400, `items[${i}].name: the reason's name, 1–200 characters`);
-    const checked = parseScenario({
-      start: it.start,
-      steps: it.steps,
-      name: "item",
-      source: "agent",
-    });
+    const checked = parseScenario(
+      { start: it.start, steps: it.steps, name: "item", source: "agent" },
+      {},
+      true,
+    );
     if (!checked.ok) throw new HttpError(400, `items[${i}] «${it.name}»: ${checked.error}`);
+    const screen = SCREEN_SAID.find((x) => x === it.screen);
     const looks = looksOf(it.looks, `items[${i}] «${it.name}»`, codeOf);
     return {
       name: it.name,
@@ -73,6 +77,9 @@ export function playItemsOf(body: unknown): PlayItem[] | undefined {
       steps: checked.scenario.steps,
       source: "agent",
       ...(it.beyond === true ? { beyond: true as const } : {}),
+      ...(screen ? { screen } : {}),
+      ...(typeof it.log === "string" && it.log.trim() ? { log: it.log } : {}),
+      ...(it.signedOut === true ? { signedOut: true as const } : {}),
       ...(looks ? { looks } : {}),
     };
   });

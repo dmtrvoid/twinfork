@@ -18,7 +18,7 @@ When the person asks for this kind of comparison or review:
    `.twinfork/config.yml` as that command says).
 3. If `npx --no-install twinfork` says the package is not installed, do not run a bare `npx`
    (it would download an unrelated package). Tell the person to install it first:
-   `npm install -g twinfork@0.1.0-beta.6`, then continue.
+   `npm install -g twinfork@0.1.0-beta.7`, then continue.
 4. When the person sends comments back, `/twinfork-feedback` works through them.
 
 Twinfork never edits the project under review: only `.twinfork/` is written.

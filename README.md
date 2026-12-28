@@ -79,7 +79,7 @@ bring me to my first review. Do not edit the project's code: Twinfork only adds 
 
 ## Quick start
 ```bash
-npm install -g twinfork@0.1.0-beta.6   # a pre-release: name the exact version
+npm install -g twinfork@0.1.0-beta.7   # a pre-release: name the exact version
 cd your-project
 npx twinfork                           # the portal: the “Branches” screen, a review of any branch by a button
 ```
@@ -170,7 +170,7 @@ password) — in [docs/SECURITY.md](docs/SECURITY.md).
   If the project cannot start without code edits, Twinfork says so and stops.
 - Web only, the local machine only. Postgres only: another database gets no server of the review's
   own, and `migrate` and `seed` are refused for it.
-- Styles and pictures are not compared — markup, the size and place of elements, their colours and fonts, and the backend's behaviour are.
+- Shadows, gradients, opacity and pictures are not compared — markup, the size and place of elements, their colours and fonts, and the backend's behaviour are.
 - base is `git merge-base`, not the current main (or the point where the branch began, if `twinfork branch` made it on unmerged work); Twinfork does not connect to a running instance of main.
 
 More — [What Twinfork does not do](docs/guide.md#what-twinfork-does-not-do) in the guide.

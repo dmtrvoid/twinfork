@@ -5,6 +5,7 @@
 
 import { ALL_NAMED, type DrawnComponent, type DrawnElement } from "../compare/protocol.js";
 import type { FrontFacts } from "../data/types.js";
+import type { ShownBy } from "./hover-states.js";
 
 /** Resource Timing keeps 250 entries by default; a dev server's module graph is larger. */
 const BUFFER = 20_000;
@@ -88,8 +89,8 @@ export class LoadedModules {
  * «/src/components/X.tsx» — and the line), told once each per page — the branch map tells «loaded, not drawn» from «drawn,
  * nothing differs» by them, component by component: a file with a page and its closed dialog drew the page alone. One whose file
  * the page does not know is told by its name alone (`FrontFacts.unplaced`), and that all are named — by `ALL_NAMED`. Facts of
- * a passing snapshot (`PassingStates`) tell their new components as passing; one told so is told again once a kept
- * snapshot draws it.
+ * a hover's snapshot (`HoverStates.take`) tell their new components as passing; one told so is told again once a kept
+ * snapshot draws it — not one `beside` the hover, which draws the hover's own as well.
  */
 export class DrawnModules {
   /** Page → component → told only as passing so far. */
@@ -100,14 +101,14 @@ export class DrawnModules {
   private toldElements = new Map<string, Map<string, boolean>>();
 
   /**
-   * What to report on `page` after these facts: the components not told there yet (`passing` — the facts are of a passing
-   * snapshot; else also the files told there only as passing); on a page not reported yet, even none (it drew no
+   * What to report on `page` after these facts: the components not told there yet (`by` — what the snapshot shows; one of the
+   * page itself tells also those told there only as passing); on a page not reported yet, even none (it drew no
    * component of the app), nor on one `cut` — larger than is read — for the first time. Null — nothing to report, or no sources to tell (a production build, no React).
    */
   take(
     page: string,
     facts: Pick<FrontFacts, "react" | "comps" | "unplaced">,
-    passing = false,
+    by: ShownBy = "kept",
     cut = false,
   ): DrawnComponent[] | null {
     if (facts.react !== "dev") return null;
@@ -121,15 +122,15 @@ export class DrawnModules {
     const { names = [], all } = facts.unplaced ?? {};
     const named = names.map((c) => ({ file: "", ...c }));
     const drew = [...placed, ...named, ...(all ? [ALL_NAMED] : [])];
-    const fresh = untold(this.told, page, drew, passing);
+    const fresh = untold(this.told, page, drew, by);
     const news = cut && !this.cut.has(page);
     if (news) this.cut.add(page);
     return had && !fresh.length && !news ? null : fresh;
   }
 
-  /** Of the elements drawn on `page` (`ReactFacts.written`), those not told there yet; `passing` — as in `take`. */
-  elements(page: string, drawn: readonly DrawnElement[], passing = false): DrawnElement[] {
-    return untold(this.toldElements, page, drawn, passing);
+  /** Of the elements drawn on `page` (`ReactFacts.written`), those not told there yet; `by` — as in `take`. */
+  elements(page: string, drawn: readonly DrawnElement[], by: ShownBy = "kept"): DrawnElement[] {
+    return untold(this.toldElements, page, drawn, by);
   }
 }
 
@@ -138,60 +139,15 @@ function untold<T>(
   all: Map<string, Map<string, boolean>>,
   page: string,
   drawn: readonly T[],
-  passing: boolean,
+  by: ShownBy,
 ): T[] {
   const told = all.get(page) ?? new Map<string, boolean>();
   all.set(page, told);
   return drawn.filter((d) => {
     const key = JSON.stringify(d);
     const was = told.get(key);
-    if (was === false || (was === true && passing)) return false;
-    told.set(key, passing);
+    if (was === false || (was === true && by !== "kept")) return false;
+    told.set(key, by === "hover");
     return true;
   });
-}
-
-/**
- * Which snapshots of this document show a state a
- * route can reach — kept: the page while it is drawn and as it opens once drawn (`Snapshot.loading` gone), a state after
- * a step of the person or of the portal — and which are passing: changed after the page was drawn with no step since
- * (a hover, a tooltip). Scenarios have no hover step, so what only a passing snapshot draws is on no screen the review
- * keeps. Facts are read for the newest snapshot, several at once when a reading was busy: a reading that covers a kept
- * snapshot is kept — never a component of the page as it opens told as passing. A route
- * is drawn anew from its first snapshot (`path`, as `here()`: path and search), not only from a `loading` one — a route
- * the app drew before the debounced capture has none.
- */
-export class PassingStates {
-  /** The page has been drawn since its route last changed: the first snapshot without `loading` came. */
-  private drawn = false;
-  /** A step since then. */
-  private acted = false;
-  /** A kept snapshot was published since the last reading. */
-  private kept = false;
-  /** The route of the last snapshot. */
-  private path: string | undefined;
-
-  /** The person pressed or typed here, or the portal performs a step. */
-  step(): void {
-    this.acted = true;
-  }
-
-  published(snapshot: { path: string; loading?: true }): void {
-    // Another route: drawn anew, even with no `loading` snapshot of it.
-    if (snapshot.path !== this.path) this.drawn = false;
-    this.path = snapshot.path;
-    if (snapshot.loading) this.drawn = false;
-    else if (!this.drawn) {
-      this.drawn = true;
-      this.acted = false;
-    } else if (!this.acted) return;
-    this.kept = true;
-  }
-
-  /** Facts are read now: true — every snapshot since the last reading was passing. */
-  take(): boolean {
-    const passing = !this.kept;
-    this.kept = false;
-    return passing;
-  }
 }

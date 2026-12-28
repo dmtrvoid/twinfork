@@ -165,6 +165,11 @@ export interface MapFile extends Omit<DiffFile, "plus" | "minus"> {
   service?: string;
   /** Route templates the import graph leads to; a layout's is «/prefix/*». */
   routes: string[];
+  /**
+   * The only addresses whose requests run what the branch changed in a server file: it answers by where it stands (a Next
+   * `route.ts`, `pages/api/…`), or every changed line is in a handler of its own. Absent — not known: any request may.
+   */
+  answers?: string[];
   /** Above every route (app shell, root layout, entry): shows on any page. */
   everywhere: boolean;
   /** Visited addresses whose documents loaded it. */
